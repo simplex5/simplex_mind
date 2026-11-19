@@ -223,6 +223,46 @@ def check_projects_yaml(root: Path) -> dict:
     return _result("projects.yaml", OK, f"{n} project(s), machine {data.get('machine')}")
 
 
+INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
+
+
+def check_instruction_files(root: Path) -> dict:
+    """SIMP-D1-242: a project's ref file is its only instruction file. A CLAUDE.md or
+    AGENTS.md beside it is an extra, unless the ref file has the line
+    '- Upstream file kept: `<name>`' (an upstream's file kept in a fork)."""
+    try:
+        projects = _parsed_yaml(root).get("projects") or {}
+    except Exception:   # unparseable: check_projects_yaml reports it
+        return _result("instruction files", OK, "no projects")
+    if not projects:
+        return _result("instruction files", OK, "no projects")
+    extras, checked = [], 0
+    for name in sorted(projects, key=str):
+        cfg = projects[name] if isinstance(projects[name], dict) else {}
+        path, ref_file = cfg.get("path"), cfg.get("ref_file")
+        if not path or not ref_file or not Path(path).expanduser().exists():
+            continue
+        checked += 1
+        proj = Path(path).expanduser()
+        try:
+            ref_text = (proj / ref_file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            ref_text = ""
+        for fname in INSTRUCTION_FILES:
+            if fname == ref_file or not (proj / fname).exists():
+                continue
+            marker = f"- Upstream file kept: `{fname}`"
+            if any(line.startswith(marker) for line in ref_text.splitlines()):
+                continue
+            extras.append(f"{name}: {fname}")
+    if extras:
+        return _result("instruction files", WARN, "; ".join(extras),
+                       "a project's ref file is its only instruction file (CLAUDE.md, Ref files are agent-agnostic): "
+                       "fold anything still needed into the ref file, then git rm the extra file in that project, "
+                       "or, for an upstream's file in a fork, add the line '- Upstream file kept: `<name>`' to the ref file")
+    return _result("instruction files", OK, f"{checked} project(s), ref file only")
+
+
 def check_ticket_dbs(root: Path) -> dict:
     brain_db = root / "database" / "tickets.db"
     if not brain_db.exists():
@@ -469,12 +509,13 @@ def check_hooks(root: Path) -> dict:
     required = ["session_digest.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py", "pip_guard.py",
                 "rm_guard.py", "memory_recall.py", "evidence_capture.py", "verification_stop.py",
-                "agent_guard.py"]
+                "agent_guard.py", "doctor_stop.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
     return _result("hooks", OK, "digest, gate, memory-recall, ingest, ticket-gate, push-guard, "
-                                "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard registered")
+                                "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard, "
+                                "doctor-stop registered")
 
 
 def check_db_integrity(root: Path) -> dict:
@@ -533,6 +574,42 @@ def check_hook_events(root: Path) -> dict:
     except sqlite3.Error as e:
         return _result("hook events", FAIL, f"hooks.db unreadable ({e})",
                        "delete database/hooks.db — it is rebuilt on the next prompt")
+
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def check_tab_project(root: Path) -> dict:
+    """Whether Claude Code hands the SessionStart hook its process id
+    (SIMP-D2-211): a tab keeps its project across /clear only through
+    CLAUDE_PID, an undocumented variable. Reads the newest SessionStart trace
+    row of the last 7 days written after a /clear by a real session (a UUID
+    session id; a hand-run hook's made-up id is ignored). Never FAIL."""
+    name = "tab project"
+    db = root / "database" / "hooks.db"
+    if not db.exists():
+        return _result(name, OK, "no hooks.db yet (created on first hook run)")
+    try:
+        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT session_id, reason FROM hook_events WHERE hook = 'session_digest' "
+                "AND check_name = 'session_start' AND reason LIKE 'source=clear %' "
+                "AND created_at > datetime('now', '-7 days') ORDER BY id DESC").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return _result(name, WARN, f"hooks.db unreadable ({e})", "see the hook events line")
+    reason = next((r for s, r in rows if isinstance(s, str) and _UUID_RE.fullmatch(s)), None)
+    if reason is None:
+        return _result(name, OK, "no /clear seen in 7 days")
+    words = dict(w.split("=", 1) for w in str(reason).split() if "=" in w)
+    if words.get("pid") == "missing" or words.get("why") == "no-process-key":
+        return _result(name, WARN,
+                       "Claude Code did not hand the SessionStart hook a usable CLAUDE_PID: a tab takes "
+                       "the machine setting at /clear (SIMP-D2-211)",
+                       "check the newest session_digest / session_start row in database/hooks.db")
+    return _result(name, OK, f"newest /clear had CLAUDE_PID (why={words.get('why', 'unknown')})")
 
 
 def check_git_identity(root: Path) -> dict:
@@ -1443,6 +1520,7 @@ def check_local_ci(root: Path) -> dict:
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
+    check_instruction_files,
     check_ticket_dbs,
     check_closure_guard,
     check_memory_db,
@@ -1455,6 +1533,7 @@ CHECKS = [
     check_venv,
     check_hooks,
     check_hook_events,
+    check_tab_project,
     check_claude_code_version,
     check_local_ci,
     check_db_integrity,
@@ -1477,9 +1556,13 @@ CHECKS = [
 ]
 
 
-def run_checks(root: Path = REPO_ROOT) -> list:
+def run_checks(root: Path = REPO_ROOT, skip=()) -> list:
+    """Every check in CHECKS but those in `skip` (check functions): the Stop hook
+    doctor_stop.py leaves out check_local_ci, the one check that calls the network."""
     results = []
     for check in CHECKS:
+        if check in skip:
+            continue
         try:
             found = check(root)
             results.extend(found if isinstance(found, list) else [found])   # a check may give one result per file

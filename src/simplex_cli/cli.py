@@ -10,15 +10,22 @@ repo checkout.
 
 `simplex project use <name>` writes the local `active_project` setting in
 database/config.json (project layer, SIMP-D1-121) and never runs git
-checkout; `--clear` removes the setting only. Since plan step C8
+checkout; `--clear` removes the setting only. Run inside a Claude Code
+session (CLAUDE_PID set), either one also writes that tab's waiting switch
+in hooks.db, which the tab's next /clear takes; other open tabs keep their
+project (SIMP-D2-211). Since plan step C8
 (SIMP-D2-179) it first refuses a project whose old brain branch still
 carries more than its systems.md section (project_relay/changeover.py), then
 generates the project's agents, skills and MCP servers from its manifest
 (project_relay/generator.py), writing the setting last. Several projects'
-generated files sit side by side (plan step C12a, SIMP-D1-131);
-`simplex project clean <name> | --all` removes them. The way back to branch
-mode is `simplex project use --clear`, then `simplex project clean --all`,
-then `git checkout <branch>`. `simplex project add` (plan step C13a,
+generated files sit side by side (plan step C12a, SIMP-D1-131). Leaving a
+project is `simplex project use --clear` or `simplex project use <other>`;
+`simplex project clean <name> | --all` removes generated files, only right
+before a `git checkout` of a brain branch and on the user's word: it refuses
+while a session of the project was active in the last 24 hours unless
+`--user-confirmed "<the user's words>"` is given (SIMP-D1-259). The way back
+to branch mode is `simplex project use --clear`, then that clean, then
+`git checkout <branch>`. `simplex project add` (plan step C13a,
 SIMP-D1-139) registers a project the project-layer way: a projects.yaml entry
 with no `branch:`, and the project's ref file, simplex-systems.md and
 tickets.db in its own folder; it never touches a brain branch.
@@ -88,12 +95,15 @@ COMMANDS = {
 def _print_usage(file=None):
     file = file or sys.stdout
     print("simplex — simplex_mind brain CLI\n", file=file)
-    print("  simplex project use <name>   set the active project (database/config.json) and generate "
-          "its agents, skills and MCP servers", file=file)
-    print("  simplex project use --clear  clear the setting only; back to branch mode: then "
-          "simplex project clean --all, then git checkout <branch>", file=file)
-    print("  simplex project clean <name> | --all   remove one project's or every project's generated "
-          "files", file=file)
+    print("  simplex project use <name>   set the project new sessions start on (database/config.json), "
+          "and this tab's after /clear when run inside a session; generate its agents, skills and MCP "
+          "servers", file=file)
+    print("  simplex project use --clear  clear the setting only (inside a session: this tab has no project "
+          "after /clear); this is all leaving a project needs", file=file)
+    print("  simplex project clean <name> | --all [--user-confirmed \"<words>\"]   remove one project's or "
+          "every project's generated files, only right before a git checkout of a brain branch and on the "
+          "user's word; refused while a session of the project was active in the last 24 hours unless "
+          "--user-confirmed gives the user's words", file=file)
     print("  simplex project list         the setting, then registered projects, active one starred", file=file)
     print("  simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   register a "
           "project with no brain branch and create its ref file, simplex-systems.md and tickets.db", file=file)
@@ -132,7 +142,7 @@ def _dispatch(module_name: str, args: list, label: str) -> int:
 
 
 _USE_USAGE = "usage: simplex project use <name> | --clear"
-_CLEAN_USAGE = "usage: simplex project clean <name> | --all"
+_CLEAN_USAGE = "usage: simplex project clean <name> | --all [--user-confirmed \"<the user's words>\"]"
 _ADD_USAGE = "simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]"
 
 
@@ -197,6 +207,52 @@ def _had_outputs(active) -> bool:
     return bool(active.get("files") or active.get("dirs")
                 or (active.get("mcp_json") or {}).get("servers")
                 or local.get("enabledMcpjsonServers") or local.get("enabledPlugins"))
+
+
+def _seed_tab(hook_state, pid: str) -> None:
+    """Give tab `pid` its record before a waiting switch is written
+    (SIMP-D2-211, F14): a tab open before records existed whose first act is
+    `! simplex project use` (a `!` command fires no prompt hook, so the gate has
+    not seeded it) would otherwise hold the switch alone, and a compaction with
+    a new session id would take the setting. Seeded with the project of the
+    SessionStart stamp of CLAUDE_CODE_SESSION_ID's session ("" for none); no
+    variable or no stamp, no seed. The seed never changes an existing row; its
+    result is ignored."""
+    try:
+        own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if not own:
+            return
+        stamp = hook_state.get_state(hook_state.SESSION_HOOK, hook_state._clean_session(own))
+        if not isinstance(stamp, dict) or not stamp.get("session_start"):
+            return
+        project = stamp.get("project")
+        hook_state.seed_process_record(pid, project if isinstance(project, str) else "")
+    except Exception:
+        pass
+
+
+def _switch_tab(project_resolver, name: str, label: str) -> None:
+    """The lines after a successful `project use` (SIMP-D2-211). Inside a
+    Claude Code session (hook_state.claude_pid()) it writes this tab's waiting
+    switch (`name`, "" for no project), which the tab's next /clear takes;
+    outside one it writes nothing and says how to switch an open tab. `label`
+    is the project as printed (`Y` or `no project`)."""
+    hook_state = project_resolver._hook_state()
+    pid = hook_state.claude_pid()
+    new = (f"new sessions start on {name}" if name
+           else "new sessions start with no project (branch mode: the brain's branch picks the project)")
+    if pid is None:
+        again = f"simplex project use {name}" if name else "simplex project use --clear"
+        print(f"OK {new}; open sessions keep their project - to switch one, run this inside it "
+              f"(! {again}), then /clear")
+        return
+    _seed_tab(hook_state, pid)
+    if hook_state.set_process_pending(pid, name):
+        print(f"OK this session's tab: {label} after /clear; other open sessions keep their project; {new}")
+    else:
+        print(f"OK {new}")
+        print("WARN this tab's switch could not be recorded in database/hooks.db; the tab keeps its project "
+              "at /clear - run simplex doctor")
 
 
 def _project_use(args: list) -> int:
@@ -267,9 +323,9 @@ def _project_use(args: list) -> int:
         print(f"OK active_project already {name}"
               + (f"; generated files refreshed{counts} — start a new session (/clear or a fresh claude) "
                  "for them to take effect" if has_manifest else ""))
+        _switch_tab(project_resolver, name, name)
     else:
-        print(f"OK active_project: {name} — start a new session (/clear or a fresh claude) for it to "
-              "take effect; a resumed session keeps its project")
+        _switch_tab(project_resolver, name, name)
         if has_manifest:
             print(f"OK generated for {name}{counts}")
     if not has_manifest and before.get("project") == name and _had_outputs(before):
@@ -313,38 +369,63 @@ def _project_clear(project_resolver) -> int:
         except _SettingError as e:
             _setting_refused(e)
             return 1
-    if had:
-        print("OK active_project cleared — branch mode (the brain's branch picks the project); "
-              "start a new session (/clear or a fresh claude)")
-    else:
+    if not had:
         print("OK no active_project set — already branch mode")
+    _switch_tab(project_resolver, "", "no project")
     if damaged is not None:
         print(f"WARN database/generated.json is damaged ({damaged}); the setting was cleared but which "
               "generated files remain is unknown: run simplex doctor")
     elif remaining:
-        print(f"NOTE generated files remain for {', '.join(remaining)}: run simplex project clean --all "
-              "before any git checkout of a brain branch")
+        print(f"NOTE generated files remain for {', '.join(remaining)} for the sessions still using them; "
+              "leave them. Only right before a git checkout of a brain branch, and on the user's word: "
+              "simplex project clean --all")
     return 0
 
 
 def _project_clean(args: list) -> int:
-    everything = "--all" in args
-    names = [a for a in args if a != "--all"]
-    if (args.count("--all") > 1 or (everything and names) or (not everything and len(names) != 1)
-            or any(n.startswith("-") for n in names)):
+    """Refused while a session of a project it would remove was active in the
+    last 24 hours (or hooks.db cannot be read) unless --user-confirmed carries
+    the user's words (SIMP-D1-259): REFUSED lines on stdout, exit 1."""
+    rest, confirmed, flags = [], None, 0
+    i = 0
+    while i < len(args):
+        if args[i] == "--user-confirmed":
+            flags += 1
+            value = args[i + 1] if i + 1 < len(args) else None
+            confirmed = None if value in ("--all", "--user-confirmed") else value   # a flag is not the words
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    everything = "--all" in rest
+    names = [a for a in rest if a != "--all"]
+    if (rest.count("--all") > 1 or (everything and names) or (not everything and len(names) != 1)
+            or any(n.startswith("-") for n in names)
+            or (flags and (flags > 1 or confirmed is None or not confirmed.strip()))):
         print(_CLEAN_USAGE, file=sys.stderr)
         return 2
     _ensure_skills_path()
     from project_relay import generator
     try:
-        removed, warnings = generator.clean(None if everything else names[0], all=everything)
+        removed, warnings = generator.clean(None if everything else names[0], all=everything,
+                                            confirmed=confirmed)
+    except generator.InUseError as e:
+        for line in e.lines:
+            print(line)
+        print("To leave a project, simplex project use --clear (or simplex project use <name>) is enough: "
+              "generated files stay for the sessions using them")
+        print("Clean only right before a git checkout of a brain branch, and only on the user's word: "
+              f"simplex project clean {'--all' if everything else names[0]} "
+              "--user-confirmed \"<the user's words>\"")
+        return 1
     except Exception as e:
         _generator_refused(e)
         return 1
     for line in warnings:
         print(line)
+    suffix = f' (user confirmed: "{confirmed}")' if confirmed else ""
     for name in removed:
-        print(f"OK removed the generated files of {name}")
+        print(f"OK removed the generated files of {name}{suffix}")
     if not removed:
         print("OK nothing generated" if everything else f"OK {names[0]} has nothing generated")
     return 0
@@ -354,14 +435,17 @@ def _project_list() -> int:
     _ensure_skills_path()
     import project_resolver
     setting = project_resolver.get_active_setting()
+    # Two labelled lines (SIMP-D2-213): the machine setting and this tab's own project can
+    # differ since a tab keeps its project across /clear (SIMP-D2-211).
     if not setting:
-        print("active_project: none (branch mode)")
+        print("active_project: none (branch mode) - the setting: a new claude starts on it")
     elif project_resolver.is_valid_project_name(setting):
-        print(f"active_project: {setting}")
+        print(f"active_project: {setting} - the setting: a new claude starts on it")
     else:
         print(f"active_project: {setting} (ignored: not a registered project or not a slug)")
     active = project_resolver.get_active_project()
     active_name = active["name"] if active else None
+    print(f"* = this tab's project: {active_name or 'none'}")
     for proj in project_resolver.get_all_projects():
         marker = "*" if proj["name"] == active_name else " "
         commits = ", commits its databases" if project_resolver.commits_db(proj["name"]) else ""
@@ -637,7 +721,8 @@ def _project_add(args: list) -> int:
             where = shlex.quote(str(folder))
             out.append(f"git -C {where} add {' '.join(shlex.quote(f) for f in wrote)} && "
                        f"git -C {where} commit -m \"{_ADD_COMMIT_MESSAGE}\"")
-    out.append(f"Next: simplex project use {name}, then start a new session (/clear or a fresh claude)")
+    out.append(f"Next: simplex project use {name} (inside a session: ! simplex project use {name}, then /clear; "
+               "or start a fresh claude after it)")
     for line in out:
         print(line)
     return 0

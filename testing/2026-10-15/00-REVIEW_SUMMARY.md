@@ -23,3 +23,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - SIMP-L3-032 — Memory tree piece 3: backfill (simplex memory tree draft / apply)
 
+## 01-2026-10-15_scratch-folder-in-repo-manual-tests.md — 2026-11-17 04:10
+
+**Result:** Closed as outdated on the user's word, not reviewed step by step: the agent pass marked all 12 steps pass and none is left for the user; papers in <repo>/.work/<TICKET-ID>/ have been in daily use since October (every delegated ticket's briefs and reports live there).
+
+**Tickets:**
+- SIMP-D1-088 — Scratch folder moves inside each repo: <repo>/.work/<TICKET-ID>/, git-ignored, instead of ~/.simplex-work
+

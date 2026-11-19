@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Thirteen checks per prompt, read-only on every protocol database:
+Fourteen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -42,11 +42,16 @@ Thirteen checks per prompt, read-only on every protocol database:
    while drifted, with a `[branch-drift: …]` marker — branch switches are
    session boundaries. When the session's stamp names a project
    (SIMP-D1-121), routing stays with that project and the demand says so.
-6b. Setting drift (SIMP-D1-121) — the active_project setting in
-   database/config.json differs from the project this session's
-   SessionStart stamp recorded: the context belongs to the start. Fires
-   EVERY prompt while drifted, with a `[setting-drift: …]` marker. A setting
-   that names no registered project counts as none here; instead it gets a
+6b. Setting drift (SIMP-D1-121) — the project this session's SessionStart
+   stamp recorded is not where this tab goes next. In a tab with a readable
+   process record (SIMP-D2-211): its waiting switch (`simplex project use`
+   run inside the tab) names another project than the stamp, and the marker
+   is `[setting-drift: this tab moves to <Y|no project> at /clear]`; a switch
+   made in another tab or a terminal says nothing here. Without a record
+   (no CLAUDE_PID, none yet, unreadable): the active_project setting in
+   database/config.json differs from the stamp, since a /clear takes the
+   setting then. Fires EVERY prompt while drifted. A setting that names no
+   registered project counts as none here; instead it gets a
    once-per-session demand with a `[setting-invalid: …]` marker.
 7. Pending distiller candidates — the memory distiller queued candidates
    that await the user's approve/reject (SIMP-D2-046) -> re-surface them
@@ -76,6 +81,16 @@ Thirteen checks per prompt, read-only on every protocol database:
    `clear_context_tokens`) -> demand the HAND-OVER: note and tell the user
    to /clear. No hook can run /clear itself. Once per completed piece; an
    unreadable transcript is silent.
+12. Mode word (SIMP-D2-207, not a demand) — reads only the start of the
+   prompt's first line. A mode word (careful, debug, talk, quick, optionally
+   followed by "mode") with a colon or the end of the line after it switches
+   the session's mode: stored in hooks.db MODE_HOOK ({"mode", "set_at"}) for
+   the ticket gate, marker `[mode: <word> - you typed it]` and one context
+   line. The word followed by anything else gets `[mode: unchanged - …]` and
+   switches nothing; a mode word later in the message, or one typed in ALL
+   CAPITALS (`DEBUG: connection refused`, a pasted log line), does nothing. Its
+   marker and line come before the demands' and its name is never in
+   `[protocol-gate: …]`.
 Plus one measurement that never demands: cadence_followup logs whether a
 cadence demand was followed by a memory write within two prompts (the
 evidence a Stop-hook block mode would need).
@@ -461,26 +476,50 @@ def check_branch_drift(state: dict, stamped: str = None) -> str:
     )
 
 
-def check_setting_drift(state: dict, stamped: str = None) -> str:
-    """The active_project setting differs from the project this session was
-    stamped with (SIMP-D1-121) -> demand every prompt, like branch drift.
-    A setting that names no registered project counts as none: sessions
-    ignore it, so a restart would not change anything (check_setting_invalid
-    says so instead)."""
+def check_setting_drift(state: dict, stamped: str = None, process_key: str = None) -> str:
+    """Where this tab goes next differs from the project this session was
+    stamped with -> demand every prompt, like branch drift.
+    With a process key and a readable process record (SIMP-D2-211): only the
+    tab's own waiting switch (`pending`, written by `simplex project use` run
+    inside the tab) counts, compared with the stamp ("" and no project are
+    equal), never with the record's `current`, so a record holding `pending`
+    alone needs no special case. A switch made elsewhere moves new sessions
+    only, so it is not this tab's drift. With no key, no record or an
+    unreadable one: the active_project setting, which a /clear then takes
+    (SIMP-D1-121). A setting that names no registered project counts as none:
+    sessions ignore it, so a restart would not change anything
+    (check_setting_invalid says so instead). state["setting_drift"] is
+    [start, target, "tab" | "setting"]."""
+    start = stamped or None
+    status, record = hook_state.read_process_record(process_key) if process_key else ("none", {})
+    if status == "ok":
+        if "pending" not in record:
+            return ""
+        target = record["pending"] or None
+        if target == start:
+            return ""
+        state["setting_drift"] = [start, target, "tab"]
+        here = f"'{start}'" if start else "no project"
+        return (
+            f"- SETTING DRIFT: this tab has a waiting switch to {target or 'no project'} "
+            f"(`simplex project use` was run in it). It takes effect at /clear: the next session in "
+            f"this tab starts on {target or 'no project'}. Until then tickets, memory and hooks stay "
+            f"with this session's project, {here}, and the context (its ref file, its agents) "
+            f"belongs to it. Other open tabs keep their project."
+        )
     live = project_resolver.get_active_setting()
     if not project_resolver.is_valid_project_name(live):
         live = None
-    start = stamped or None
     if start == live:
         return ""
-    state["setting_drift"] = [start, live]
+    state["setting_drift"] = [start, live, "setting"]
     if start:
         routing = (f"Hooks and shell-run brain tools keep routing tickets and memory to this "
                    f"session's project '{start}' for as long as this session lasts, a resumed "
                    f"session included.")
     else:
-        routing = ("This session started with no project, so hooks now follow the new setting "
-                   "while the context does not.")
+        routing = ("This session started with no project and keeps none: its hooks and shell-run "
+                   "brain tools do not follow the new setting.")
     return (
         f"- SETTING DRIFT: the active_project setting changed after this session started "
         f"(started with {start or 'no project'}, setting now {live or 'none'}). The session's "
@@ -592,6 +631,59 @@ def check_preference(prompt: str, last_mem, state: dict, reasons: dict) -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# Mode words (SIMP-D2-206/207, user ruling 2026-11-16): only the start of the
+# first line counts. The word (optionally followed by "mode") switches when a
+# colon or the end of the line comes next; any other continuation of the word
+# as a whole word is ordinary speech and only gets a hint.
+MODE_WORDS = ("careful", "debug", "talk", "quick")
+_MODE_SWITCH_RE = re.compile(r"(" + "|".join(MODE_WORDS) + r")(?:\s+mode)?\s*(?::|$)")
+_MODE_WORD_RE = re.compile(r"(" + "|".join(MODE_WORDS) + r")(?!\w)")
+
+
+def match_mode(prompt: str):
+    """("switch", word), ("hint", word) or None for the prompt's first line,
+    case-insensitive except that a word in ALL CAPITALS (DEBUG: ..., a pasted
+    log line) is None. A mode word anywhere but the start of the first line is
+    None."""
+    lines = (prompt or "").strip().splitlines()
+    if not lines:
+        return None
+    raw = lines[0].strip()
+    first = raw.lower()
+    m = _MODE_SWITCH_RE.match(first) or _MODE_WORD_RE.match(first)
+    if not m:
+        return None
+    word = m.group(1)
+    if raw[:len(word)].isupper():
+        return None   # DEBUG:, TALK - a pasted log line or a shout, never a command (review of SIMP-D2-207)
+    return ("switch" if m.re is _MODE_SWITCH_RE else "hint", word)
+
+
+def check_mode(session_id: str, prompt: str):
+    """The mode word that starts the user's message (SIMP-D2-207): a switch is
+    stored in hooks.db MODE_HOOK for the ticket gate and announced; a hint
+    switches nothing. Not a demand. Returns (marker, context line, outcome,
+    reason) or None. Raises when the switch cannot be stored, so no "you typed
+    it" marker is shown for a mode that was not set."""
+    found = match_mode(prompt)
+    if not found:
+        return None
+    kind, word = found
+    if kind == "switch":
+        if not hook_state.set_state(hook_state.MODE_HOOK, session_id, {"mode": word, "set_at": _now()}):
+            raise RuntimeError("mode state not written")
+        return (f"[mode: {word} - you typed it]",
+                f"<mode> The user's message starts with the mode word \"{word}\": this session's mode is now "
+                f"{word}, typed by the user, and stays on until they type another mode word (CLAUDE.md, "
+                f"Modes). The rest of the message is the request. </mode>",
+                "fired", f"set:{word}")
+    return (f"[mode: unchanged - \"{word}\" starts this message but not as a command; to switch, "
+            f"type \"{word}:\" first]",
+            f"<mode> The message starts with the word \"{word}\" but not as a mode command (no colon): "
+            f"the session's mode is unchanged. </mode>",
+            "skipped", f"unchanged:{word}")
 
 
 def _ticket_columns(con) -> set:
@@ -825,6 +917,24 @@ def check_clear_due(session_id: str, transcript_path, state: dict, reasons: dict
     )
 
 
+def seed_process_record(session_id: str, process_key: str) -> bool:
+    """Give a Claude Code process with no record one (SIMP-D2-211): a tab that
+    was open before records existed has none, so its next /clear would take the
+    setting. Seeded with the project of this session's SessionStart stamp (""
+    when it names none); an existing row is never changed. Returns True when
+    the seed was attempted for a stamped session (seeded or the row already
+    there), False when the session has no stamp yet (nothing seeded; tried
+    again at the next prompt). Raises on a failed write: main() lists it as
+    `process_seed`."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    if not isinstance(stamp, dict) or not stamp.get("session_start"):
+        return False
+    project = stamp.get("project")
+    if not hook_state.seed_process_record(process_key, project if isinstance(project, str) else ""):
+        raise RuntimeError("hooks.db write failed")
+    return True
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
@@ -867,6 +977,15 @@ def main() -> int:
     last_mem_global = None
     last_mem_cadence = None
     errors = []  # (check name, error type)
+    # This Claude Code process's key for its record (SIMP-D2-211), computed once:
+    # the seed below uses it, and the checks run where it is in scope.
+    process_key = hook_state.process_key(session_id)
+    if process_key and not state.get("process_seeded"):
+        try:
+            if seed_process_record(session_id, process_key):
+                state["process_seeded"] = True
+        except Exception as e:
+            errors.append(("process_seed", type(e).__name__))
     active = None
     stamped = None
     try:
@@ -900,7 +1019,7 @@ def main() -> int:
         ("ref_drift", lambda: check_ref_drift(state, active, session_id)),
         ("ref_unread", lambda: check_ref_unread(session_id, state)),
         ("branch_drift", lambda: check_branch_drift(state, stamped)),
-        ("setting_drift", lambda: check_setting_drift(state, stamped)),
+        ("setting_drift", lambda: check_setting_drift(state, stamped, process_key)),
         ("setting_invalid", lambda: check_setting_invalid(state)),
         ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
         ("delegation", lambda: check_delegation(session_id, state, reasons)),
@@ -912,6 +1031,13 @@ def main() -> int:
                 demands.append((name, msg))
         except Exception as e:  # each check fails open independently — but visibly
             errors.append((name, type(e).__name__))
+
+    # The mode word (SIMP-D2-207): not a demand, its own marker and context line.
+    mode = None
+    try:
+        mode = check_mode(session_id, prompt)
+    except Exception as e:
+        errors.append(("mode", type(e).__name__))
 
     # A permanently-broken check must be distinguishable from a quiet one:
     # surface each erroring check once per session (SIMP-D2-022).
@@ -925,6 +1051,8 @@ def main() -> int:
     # summary carrying duration. All fail-open inside hook_state.
     for n, _ in demands:
         hook_state.log_event("protocol_gate", session_id, n, "fired", reason=reasons.get(n, ""))
+    if mode:
+        hook_state.log_event("protocol_gate", session_id, "mode", mode[2], reason=mode[3])
     for n, t in errors:
         hook_state.log_event("protocol_gate", session_id, n, "degraded", reason=t)
     hook_state.log_event(
@@ -952,11 +1080,14 @@ def main() -> int:
                     f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
                     f" or tickets and memory may be filed under the wrong project]")
         if any(n == "setting_drift" for n, _ in demands):
-            a, b = state.get("setting_drift", [None, None])
-            out["systemMessage"] += (
-                f" [setting-drift: session started with {a or 'no project'}, setting now"
-                f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
-                f" session keeps its project)]")
+            a, b, by = (list(state.get("setting_drift") or []) + [None, None, None])[:3]
+            if by == "tab":
+                out["systemMessage"] += f" [setting-drift: this tab moves to {b or 'no project'} at /clear]"
+            else:
+                out["systemMessage"] += (
+                    f" [setting-drift: session started with {a or 'no project'}, setting now"
+                    f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
+                    f" session keeps its project)]")
         if any(n == "setting_invalid" for n, _ in demands):
             out["systemMessage"] += (
                 f" [setting-invalid: {state.get('setting_invalid')} is not a registered project;"
@@ -966,6 +1097,14 @@ def main() -> int:
             "additionalContext": (
                 PREAMBLE + "\n".join(m for _, m in demands) + "\n</protocol-gate>"
             ),
+        }
+    if mode:
+        # The mode marker and line come first, before the demands (SIMP-D2-207).
+        out["systemMessage"] = (mode[0] + " " + out.get("systemMessage", "")).strip()
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": mode[1] + ("\n" + ctx if ctx else ""),
         }
     if fresh_errors:
         degraded = ("[protocol-gate degraded: "

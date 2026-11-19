@@ -138,6 +138,15 @@ def _config():
 
 
 NO_MANIFEST = "OK alpha has no manifest (simplex.yaml): nothing to generate\n"
+# SIMP-D2-211: what a successful run says about open tabs, outside and inside a session
+OUTSIDE = ("OK new sessions start on alpha; open sessions keep their project - to switch one, run this inside "
+           "it (! simplex project use alpha), then /clear\n")
+INSIDE = ("OK this session's tab: alpha after /clear; other open sessions keep their project; new sessions "
+          "start on alpha\n")
+NO_PROJECT = "new sessions start with no project (branch mode: the brain's branch picks the project)"
+OUTSIDE_CLEAR = (f"OK {NO_PROJECT}; open sessions keep their project - to switch one, run this inside it "
+                 "(! simplex project use --clear), then /clear\n")
+INSIDE_CLEAR = f"OK this session's tab: no project after /clear; other open sessions keep their project; {NO_PROJECT}\n"
 
 
 def test_project_use_writes_the_setting_and_never_checks_out(fake_projects, on_branch, no_checkout, capsys):
@@ -146,8 +155,7 @@ def test_project_use_writes_the_setting_and_never_checks_out(fake_projects, on_b
     _config().write_text(json.dumps({"onboarding_complete": True}), encoding="utf-8")
     assert cli.main(["project", "use", "alpha"]) == 0
     out = capsys.readouterr().out
-    assert out == ("OK active_project: alpha — start a new session (/clear or a fresh claude) for it to "
-                   "take effect; a resumed session keeps its project\n" + NO_MANIFEST)
+    assert out == OUTSIDE + NO_MANIFEST
     assert json.loads(_config().read_text(encoding="utf-8")) == {
         "onboarding_complete": True, "active_project": "alpha"}
 
@@ -157,7 +165,7 @@ def test_project_use_same_name_says_already(fake_projects, on_branch, no_checkou
     project_resolver.set_active_setting("alpha")
     before = _config().read_bytes()
     assert cli.main(["project", "use", "alpha"]) == 0
-    assert capsys.readouterr().out == "OK active_project already alpha\n" + NO_MANIFEST
+    assert capsys.readouterr().out == "OK active_project already alpha\n" + OUTSIDE + NO_MANIFEST
     assert _config().read_bytes() == before
 
 
@@ -165,7 +173,7 @@ def test_project_use_off_develop_warns_and_still_writes(fake_projects, on_branch
     on_branch("alpha-branch")
     assert cli.main(["project", "use", "alpha"]) == 0
     out = capsys.readouterr().out
-    assert out.splitlines()[0].startswith("OK active_project: alpha")
+    assert out.splitlines()[0] + "\n" == OUTSIDE
     assert ("WARN the brain is on branch alpha-branch; the setting overrides that branch's project. "
             "The project layer expects develop: git checkout develop") in out
     assert project_resolver.get_active_setting() == "alpha"
@@ -182,15 +190,13 @@ def test_project_use_clear_removes_the_setting_and_keeps_other_keys(fake_project
     _config().write_text(json.dumps({"onboarding_complete": True, "active_project": "alpha"}),
                          encoding="utf-8")
     assert cli.main(["project", "use", "--clear"]) == 0
-    assert capsys.readouterr().out == ("OK active_project cleared — branch mode (the brain's branch "
-                                       "picks the project); start a new session (/clear or a fresh "
-                                       "claude)\n")
+    assert capsys.readouterr().out == OUTSIDE_CLEAR
     assert json.loads(_config().read_text(encoding="utf-8")) == {"onboarding_complete": True}
 
 
 def test_project_use_clear_with_no_setting(fake_projects, no_checkout, capsys):
     assert cli.main(["project", "use", "--clear"]) == 0
-    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n"
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n" + OUTSIDE_CLEAR
     assert not _config().exists()   # a missing config.json is not created
     _config().parent.mkdir(parents=True)
     # compact JSON, which a rewrite would reformat to indent=2 (F7)
@@ -198,7 +204,7 @@ def test_project_use_clear_with_no_setting(fake_projects, no_checkout, capsys):
     before = _config().read_bytes()
     os.utime(_config(), (1_600_000_000, 1_600_000_000))
     assert cli.main(["project", "use", "--clear"]) == 0
-    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n"
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n" + OUTSIDE_CLEAR
     assert _config().read_bytes() == before
     assert _config().stat().st_mtime == 1_600_000_000
 
@@ -339,9 +345,7 @@ def test_project_use_generates_then_writes_the_setting(fake_projects, on_branch,
     _seed_config()
     assert cli.main(["project", "use", "alpha"]) == 0
     assert capsys.readouterr().out == (
-        "OK active_project: alpha — start a new session (/clear or a fresh claude) for it to take effect; "
-        "a resumed session keeps its project\n"
-        "OK generated for alpha: 1 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s)\n")
+        OUTSIDE + "OK generated for alpha: 1 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s)\n")
     assert project_resolver.get_active_setting() == "alpha"
     assert "name: alpha--builder" in _agent().read_text(encoding="utf-8")
     assert json.loads(_record().read_text(encoding="utf-8"))["generated"]["alpha"]["project"] == "alpha"
@@ -357,7 +361,7 @@ def test_project_use_of_the_active_project_regenerates(fake_projects, on_branch,
     assert cli.main(["project", "use", "alpha"]) == 0
     assert capsys.readouterr().out == ("OK active_project already alpha; generated files refreshed: "
                                        "1 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s) — start a new "
-                                       "session (/clear or a fresh claude) for them to take effect\n")
+                                       "session (/clear or a fresh claude) for them to take effect\n" + OUTSIDE)
     assert "name: alpha--builder" in _agent().read_text(encoding="utf-8")
     assert _config().read_bytes() == config
 
@@ -374,11 +378,11 @@ def test_project_use_after_the_manifest_is_gone_says_its_files_were_removed(fake
     capsys.readouterr()
     assert cli.main(["project", "use", "alpha"]) == 0
     assert capsys.readouterr().out == (
-        "OK active_project already alpha\n"
+        "OK active_project already alpha\n" + OUTSIDE +
         "OK removed the generated files of alpha — start a new session (/clear or a fresh claude)\n" + NO_MANIFEST)
     assert not _agent().exists()
     assert cli.main(["project", "use", "alpha"]) == 0          # nothing left to remove: no such line
-    assert capsys.readouterr().out == "OK active_project already alpha\n" + NO_MANIFEST
+    assert capsys.readouterr().out == "OK active_project already alpha\n" + OUTSIDE + NO_MANIFEST
 
 
 @pytest.mark.parametrize("already", [False, True])
@@ -407,16 +411,15 @@ def test_project_use_with_an_unreadable_record_afterwards_never_says_no_manifest
                           "(unreadable: OSError); …); the counts are unavailable\n")
     if already:
         assert out.endswith("OK active_project already alpha; generated files refreshed — start a new session "
-                            "(/clear or a fresh claude) for them to take effect\n")
+                            "(/clear or a fresh claude) for them to take effect\n" + OUTSIDE)
     else:
-        assert out.endswith("a resumed session keeps its project\nOK generated for alpha\n")
+        assert out.endswith(OUTSIDE + "OK generated for alpha\n")
     assert _agent().is_file()
 
 
-CLEARED = ("OK active_project cleared — branch mode (the brain's branch picks the project); start a new "
-           "session (/clear or a fresh claude)\n")
-NOTE = ("NOTE generated files remain for alpha: run simplex project clean --all before any git checkout of a "
-        "brain branch\n")
+CLEARED = OUTSIDE_CLEAR
+NOTE = ("NOTE generated files remain for alpha for the sessions still using them; leave them. Only right before a "
+        "git checkout of a brain branch, and on the user's word: simplex project clean --all\n")
 
 
 def test_project_use_clear_clears_only_the_setting_and_notes_what_remains(fake_projects, on_branch, no_checkout,
@@ -433,12 +436,12 @@ def test_project_use_clear_clears_only_the_setting_and_notes_what_remains(fake_p
     assert _agent().is_file() and _record().read_bytes() == record
     assert json.loads(_config().read_text(encoding="utf-8")) == {"onboarding_complete": True}
     assert cli.main(["project", "use", "--clear"]) == 0          # no setting, files still there
-    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n" + NOTE
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n" + OUTSIDE_CLEAR + NOTE
     assert cli.main(["project", "clean", "--all"]) == 0
     assert capsys.readouterr().out == "OK removed the generated files of alpha\n"
     assert not _agent().exists()
     assert cli.main(["project", "use", "--clear"]) == 0          # nothing remains: no NOTE
-    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n"
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n" + OUTSIDE_CLEAR
 
 
 def test_project_use_clear_names_no_project_that_generated_nothing(fake_projects, on_branch, no_checkout, capsys):
@@ -470,24 +473,94 @@ def test_project_clean_name_and_all(fake_projects, on_branch, no_checkout, capsy
     assert _config().read_bytes() == setting                     # clean never touches the setting
 
 
-def test_project_clean_prints_the_24_hour_warn_first(fake_projects, on_branch, no_checkout, capsys):
+def test_project_clean_confirmed_prints_the_24_hour_warn_first(fake_projects, on_branch, no_checkout, capsys):
     from memory import hook_state
     on_branch("develop")
     _manifest(fake_projects)
     assert cli.main(["project", "use", "alpha"]) == 0
     started = hook_state.stamp_session_start("s1", project="alpha")
     capsys.readouterr()
-    assert cli.main(["project", "clean", "--all"]) == 0
+    assert cli.main(["project", "clean", "--all", "--user-confirmed", "-yes, clean it"]) == 0
     assert capsys.readouterr().out == (
         f"WARN a session of alpha was active in the last 24 hours (last seen {started} UTC); it loses alpha's "
         "agents and skills until simplex project use alpha runs again\n"
-        "OK removed the generated files of alpha\n")
+        'OK removed the generated files of alpha (user confirmed: "-yes, clean it")\n')
+    assert not _agent().exists()
 
 
-@pytest.mark.parametrize("args", [[], ["--all", "alpha"], ["alpha", "beta"], ["--all", "--all"], ["--bogus"]])
+def test_project_clean_with_no_recent_session_needs_no_flag(fake_projects, on_branch, no_checkout, capsys):
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "--user-confirmed", "ok", "alpha"]) == 0     # the flag: only the suffix
+    assert capsys.readouterr().out == 'OK removed the generated files of alpha (user confirmed: "ok")\n'
+    assert cli.main(["project", "clean", "--all", "--user-confirmed", "ok"]) == 0
+    assert capsys.readouterr().out == "OK nothing generated\n"
+
+
+def test_project_clean_refuses_when_hooks_db_cannot_be_read(fake_projects, on_branch, no_checkout, capsys,
+                                                            monkeypatch, tmp_path):
+    from project_relay import fastcheck
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    record = _record().read_bytes()
+    bad = tmp_path / "bad-hooks.db"
+    bad.write_bytes(b"not a database" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "alpha"]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("REFUSED nothing was removed: hooks.db cannot be read (DatabaseError: ")
+    assert out[0].endswith("); whether a session of alpha is running is not known")
+    assert out[1:] == [
+        "To leave a project, simplex project use --clear (or simplex project use <name>) is enough: generated files "
+        "stay for the sessions using them",
+        "Clean only right before a git checkout of a brain branch, and only on the user's word: "
+        'simplex project clean alpha --user-confirmed "<the user\'s words>"']
+    assert _agent().is_file() and _record().read_bytes() == record
+
+
+def test_project_clean_refuses_while_a_session_of_the_project_was_active(fake_projects, on_branch, no_checkout,
+                                                                          capsys):
+    """SIMP-D1-259: clean removed a project's files from a tab still using it; now it refuses."""
+    from memory import hook_state
+    from project_relay import generator
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    record, agent = _record().read_bytes(), _agent().read_bytes()
+    started = hook_state.stamp_session_start("s1", project="alpha")
+    capsys.readouterr()
+    for args, again in ((["--all"], "--all"), (["alpha"], "alpha")):
+        assert cli.main(["project", "clean", *args]) == 1
+        assert capsys.readouterr().out == (
+            f"REFUSED nothing was removed: a session of alpha was active in the last 24 hours (last seen {started} "
+            "UTC); it would lose alpha's agents and skills\n"
+            "To leave a project, simplex project use --clear (or simplex project use <name>) is enough: generated "
+            "files stay for the sessions using them\n"
+            "Clean only right before a git checkout of a brain branch, and only on the user's word: "
+            f"simplex project clean {again} --user-confirmed \"<the user's words>\"\n")
+        assert _record().read_bytes() == record and _agent().read_bytes() == agent
+        assert not generator.lock_path().exists()
+    stamp = hook_state.stamp_session_start("s2", project="beta")     # beta is in use but generated nothing
+    assert stamp
+    assert cli.main(["project", "clean", "beta"]) == 0
+    assert capsys.readouterr().out == "OK beta has nothing generated\n"
+    assert _record().read_bytes() == record
+
+
+@pytest.mark.parametrize("args", [[], ["--all", "alpha"], ["alpha", "beta"], ["--all", "--all"], ["--bogus"],
+                                  ["--all", "--user-confirmed"], ["--all", "--user-confirmed", ""],
+                                  ["--all", "--user-confirmed", "  "], ["alpha", "--user-confirmed", "a",
+                                                                        "--user-confirmed", "b"],
+                                  ["--user-confirmed", "yes"], ["alpha", "--user-confirmed", "--all"],
+                                  ["--all", "--user-confirmed", "--user-confirmed", "x"]])
 def test_project_clean_usage_errors_exit_2(fake_projects, no_checkout, capsys, args):
     assert cli.main(["project", "clean", *args]) == 2
-    assert capsys.readouterr().err == "usage: simplex project clean <name> | --all\n"
+    assert capsys.readouterr().err == ("usage: simplex project clean <name> | --all "
+                                       "[--user-confirmed \"<the user's words>\"]\n")
 
 
 def test_project_clean_refused_by_a_held_lock_or_a_damaged_record(fake_projects, on_branch, no_checkout, capsys):
@@ -513,9 +586,15 @@ def test_project_clean_refused_by_a_held_lock_or_a_damaged_record(fake_projects,
 def test_usage_names_project_clean_and_the_way_back(capsys):
     assert cli.main([]) == 0
     out = capsys.readouterr().out
-    assert ("  simplex project use --clear  clear the setting only; back to branch mode: then simplex project "
-            "clean --all, then git checkout <branch>\n") in out
-    assert "  simplex project clean <name> | --all" in out
+    assert ("  simplex project use --clear  clear the setting only (inside a session: this tab has no project "
+            "after /clear); this is all leaving a project needs\n") in out
+    assert ("  simplex project use <name>   set the project new sessions start on (database/config.json), and "
+            "this tab's after /clear when run inside a session; generate its agents, skills and MCP "
+            "servers\n") in out
+    assert ("  simplex project clean <name> | --all [--user-confirmed \"<words>\"]   remove one project's or every "
+            "project's generated files, only right before a git checkout of a brain branch and on the user's word; "
+            "refused while a session of the project was active in the last 24 hours unless --user-confirmed gives "
+            "the user's words\n") in out
 
 
 def test_project_use_with_a_failing_setting_write_rolls_the_files_back(fake_projects, on_branch, no_checkout,
@@ -556,7 +635,9 @@ def test_project_list_marks_active(fake_projects, on_branch, capsys):
     out = capsys.readouterr().out
     assert "* alpha" in out
     assert "simplex_mind" in out
-    assert out.splitlines()[0] == "active_project: none (branch mode)"
+    lines = out.splitlines()
+    assert lines[0] == "active_project: none (branch mode) - the setting: a new claude starts on it"
+    assert lines[1] == "* = this tab's project: alpha"
 
 
 def test_project_list_header_names_the_setting_and_stars_it(fake_projects, on_branch, capsys):
@@ -564,8 +645,34 @@ def test_project_list_header_names_the_setting_and_stars_it(fake_projects, on_br
     project_resolver.set_active_setting("alpha")
     assert cli.main(["project", "list"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "active_project: alpha"
-    assert any(line.startswith("* alpha") for line in lines[1:])
+    assert lines[0] == "active_project: alpha - the setting: a new claude starts on it"
+    assert lines[1] == "* = this tab's project: alpha"
+    assert any(line.startswith("* alpha") for line in lines[2:])
+
+
+def test_project_list_labels_a_tab_whose_project_differs_from_the_setting(
+        fake_projects, on_branch, capsys, monkeypatch):
+    """SIMP-D2-213: the setting names alpha, this tab's own project is simplex_mind."""
+    on_branch("develop")
+    project_resolver.set_active_setting("alpha")
+    monkeypatch.setattr(project_resolver, "get_active_project",
+                        lambda *a, **k: {"name": "simplex_mind"})
+    assert cli.main(["project", "list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "active_project: alpha - the setting: a new claude starts on it"
+    assert lines[1] == "* = this tab's project: simplex_mind"
+    starred = [line for line in lines[2:] if line.startswith("*")]
+    assert len(starred) == 1 and starred[0].startswith("* simplex_mind")
+
+
+def test_project_list_says_none_when_this_tab_has_no_project(
+        fake_projects, on_branch, capsys, monkeypatch):
+    on_branch("develop")
+    monkeypatch.setattr(project_resolver, "get_active_project", lambda *a, **k: None)
+    assert cli.main(["project", "list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == "* = this tab's project: none"
+    assert not any(line.startswith("* ") for line in lines[2:])
 
 
 @pytest.mark.parametrize("setting", ["nope", "simplex_mind"])
@@ -645,7 +752,8 @@ def test_project_add_appends_a_branchless_entry_keeping_every_other_byte(add_env
         f"OK wrote {gamma / 'simplex-systems.md'}\n"
         f"OK wrote {gamma / 'database' / 'tickets.db'}\n"
         f"WARN {gamma} is not a git repo\n"
-        "Next: simplex project use gamma, then start a new session (/clear or a fresh claude)\n")
+        "Next: simplex project use gamma (inside a session: ! simplex project use gamma, then /clear; or start "
+        "a fresh claude after it)\n")
 
 
 def test_project_add_creates_the_project_files(add_env, no_checkout, capsys):
@@ -752,7 +860,8 @@ def test_project_add_in_a_git_repo_names_the_commit_and_the_missing_ignore(add_e
     where = shlex.quote(str(gamma))
     assert (f"git -C {where} add CLAUDE.md.ref simplex-systems.md && "
             f"git -C {where} commit -m \"docs: simplex_mind project files\"\n") in out
-    assert out.endswith("Next: simplex project use gamma, then start a new session (/clear or a fresh claude)\n")
+    assert out.endswith("Next: simplex project use gamma (inside a session: ! simplex project use gamma, then "
+                        "/clear; or start a fresh claude after it)\n")
 
 
 def test_project_add_in_a_repo_that_ignores_database_names_only_the_files_it_wrote(add_env, no_checkout, capsys):
@@ -837,3 +946,112 @@ def test_force_utf8_tolerates_streams_without_reconfigure(monkeypatch):
     monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(encoding="cp1252"))
     cli._force_utf8()  # must not raise, must not touch the stream
     assert sys.stdout.encoding == "cp1252"
+
+
+# ── SIMP-D2-211 piece 3: project use inside a session writes that tab's waiting switch ─
+
+def _switch(pid="4321"):
+    from memory import hook_state
+    return hook_state.read_process_record(pid)
+
+
+def test_project_use_inside_a_session_writes_this_tabs_switch(fake_projects, on_branch, no_checkout, capsys,
+                                                             monkeypatch):
+    on_branch("develop")
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == INSIDE + NO_MANIFEST
+    assert _switch() == ("ok", {"pending": "alpha"})
+    assert project_resolver.get_active_setting() == "alpha"     # new sessions still start on it
+
+
+def test_project_use_outside_a_session_writes_no_switch(fake_projects, on_branch, no_checkout, capsys):
+    from memory import hook_state
+    on_branch("develop")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == OUTSIDE + NO_MANIFEST
+    conn = hook_state.get_connection()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM hook_session_state WHERE hook = 'process'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_project_use_of_the_setting_already_on_it_still_writes_the_switch(fake_projects, on_branch, no_checkout,
+                                                                          capsys, monkeypatch):
+    """Another tab may have set it: this tab still moves at its /clear."""
+    from memory import hook_state
+    on_branch("develop")
+    project_resolver.set_active_setting("alpha")
+    assert hook_state.set_process_current("4321", "beta", keep_pending=False)
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == "OK active_project already alpha\n" + INSIDE + NO_MANIFEST
+    assert _switch() == ("ok", {"current": "beta", "pending": "alpha"})
+
+
+def test_project_use_clear_inside_a_session_writes_a_switch_to_no_project(fake_projects, no_checkout, capsys,
+                                                                          monkeypatch):
+    from memory import hook_state
+    project_resolver.set_active_setting("alpha")
+    assert hook_state.set_process_current("4321", "alpha", keep_pending=False)
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == INSIDE_CLEAR
+    assert _switch() == ("ok", {"current": "alpha", "pending": ""})
+    assert project_resolver.get_active_setting() is None
+    assert hook_state.set_process_pending("4321", "alpha")
+    assert cli.main(["project", "use", "--clear"]) == 0          # no setting left: still this tab's switch
+    assert capsys.readouterr().out == "OK no active_project set — already branch mode\n" + INSIDE_CLEAR
+    assert _switch() == ("ok", {"current": "alpha", "pending": ""})
+
+
+@pytest.mark.parametrize("args", [["nope"], ["simplex_mind"], ["alpha", "beta"], ["--clear", "alpha"]])
+def test_a_refused_project_use_writes_no_switch(fake_projects, on_branch, no_checkout, capsys, monkeypatch, args):
+    on_branch("develop")
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    assert cli.main(["project", "use", *args]) != 0
+    assert "this session's tab" not in capsys.readouterr().out
+    assert _switch() == ("none", {})
+
+
+def test_a_project_use_refused_by_the_changeover_or_the_config_writes_no_switch(fake_projects, on_branch,
+                                                                                no_checkout, capsys,
+                                                                                monkeypatch):
+    on_branch("develop")
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: "project alpha cannot be switched on")
+    assert cli.main(["project", "use", "alpha"]) == 1
+    assert _switch() == ("none", {})
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+    _config().parent.mkdir(parents=True)
+    _config().write_bytes(b'{"onboarding_complete": true,, \n')
+    for args in (["alpha"], ["--clear"]):
+        assert cli.main(["project", "use", *args]) == 1
+        assert _switch() == ("none", {})
+
+
+@pytest.mark.parametrize("args,first", [
+    (["alpha"], "OK new sessions start on alpha\n"),
+    (["--clear"], f"OK {NO_PROJECT}\n"),
+])
+def test_a_switch_that_cannot_be_recorded_warns_and_keeps_exit_0(fake_projects, on_branch, no_checkout, capsys,
+                                                                 monkeypatch, args, first):
+    from memory import hook_state
+    on_branch("develop")
+    if args == ["--clear"]:
+        project_resolver.set_active_setting("alpha")
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    hits = []
+
+    def broken(pid, pending):
+        hits.append((pid, pending))
+        return False
+    monkeypatch.setattr(hook_state, "set_process_pending", broken)
+    assert cli.main(["project", "use", *args]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(first + "WARN this tab's switch could not be recorded in database/hooks.db; the tab "
+                          "keeps its project at /clear - run simplex doctor\n")
+    assert "this session's tab" not in out
+    assert hits == [("4321", "alpha" if args == ["alpha"] else "")]
+    assert project_resolver.get_active_setting() == ("alpha" if args == ["alpha"] else None)

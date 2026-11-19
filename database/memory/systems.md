@@ -74,7 +74,7 @@ implementer/verifier from sonnet to opus. Current pins (synced to frontmatter
 2026-11-04, SIMP-D1-200; no agent runs at xhigh or max, by user decision): implementer-s/-m/-l (haiku/high, opus/medium, opus/high; the brain's own code from a brief file, runs pytest and ruff, never commits; one family since SIMP-D1-085), project-implementer-s/-m/-l (same three pins; a project's own code, no engine tools, never commits), rechecker (haiku/high: re-checks a fix round, each finding ADDRESSED or NOT, read-only),
 verifier (haiku/high since 2026-11-02, SIMP-D1-195; opus/high from 2026-10-21, SIMP-D2-191: develop's generic verifier, checks work and runs checklist-pass steps in a sandbox with evidence, never fixes, no engine tools),
 code-reviewer-m/-l (opus/medium, claude-fable-5-2/low since SIMP-D1-212; read-only diff review, -l also the final review of an L ticket), scribe
-(haiku/high since 2026-11-02, SIMP-D1-195, was opus/low; record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), researcher (haiku/high since 2026-11-02, SIMP-D1-195, was opus/medium; sourced lookups). The switch follows the model x effort benchmark (SIMP-D1-190): Haiku 5.5 high scored 0.98 against Opus high 0.99 on 15 single-answer tasks. All project-agnostic per the framework guardrail.
+(haiku/high since 2026-11-02, SIMP-D1-195, was opus/low; record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), researcher (haiku/high since 2026-11-02, SIMP-D1-195, was opus/medium; sourced lookups), price-checker (haiku/low since 2026-11-12, SIMP-D1-239, the one named exception to Haiku-never-below-high: copies quotes from a market-data MCP's read-only quote tool into a file, never an order tool; tools Read, Write until a quote tool is named). The switch follows the model x effort benchmark (SIMP-D1-190): Haiku 5.5 high scored 0.98 against Opus high 0.99 on 15 single-answer tasks. All project-agnostic per the framework guardrail.
 gameplay-implementer, playtest-verifier and game-designer left develop in plan step C13b (SIMP-D2-191, 2026-10-21):
 they are the Unity project's roles, generated from its manifest as `<project>--<name>`. The
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
@@ -265,7 +265,10 @@ memory CANDIDATES to `database/memory/distiller_state.json` with near-duplicate 
 the queue. Follow-up ticketed: session_recall hook (SIMP-D2-078). **Checklist audit**
 (SIMP-D2-032): `simplex checklist audit` reports pending `*-manual-tests.md` staleness per
 project (closed-ticket citations as WARN, commits under Covers since the Verified-against
-sha) with one digest line; layout from projects.yaml `testing_dir`/`completed_subdir`.
+sha) with one digest line; layout from projects.yaml `testing_dir`/`completed_subdir`. Since
+SIMP-D2-218 (2026-11-17) it counts and lists only this machine's checklists (by the machine
+segment of the ticket ids in the title and the closing sentence) and sums the other machines'
+on one line; `--all-machines` lists every one.
 
 **Review-round workflow for the brain** (SIMP-D2-080, 2026-09-06, USER-MANDATED after the
 2026-09-05 report review): simplex_mind runs the animal-town verification loop on itself.
@@ -336,7 +339,9 @@ digest, ticket/memory/history tools, `checklist audit|new|complete`, `distill`, 
 `message_usage` by default, see PRIVACY.md), `backup` (SQLite online-backup of the persistent DBs to
 gitignored `database/backups/<UTC>/`), `project use <name>` (writes the local `active_project`
 setting and generates the project's files beside other projects'; `--clear` clears the setting only), `project clean
-<name>|--all` (removes generated files; back to branch mode: `--clear`, `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `bench`
+<name>|--all` (removes generated files, only right before a `git checkout` of a brain branch and on the user's word; refused
+while a session of the project was active in the last 24 hours unless `--user-confirmed "<the user's words>"`, SIMP-D1-259;
+back to branch mode: `--clear`, on the user's word `clean --all`, `git checkout <branch>`), `memory retire|restore|sweep|explain`, `bench`
 (SIMP-D2-126), `project list`, `review-package`, `agents`, `cost` (SIMP-D1-079). Since 2026-09-06 (SIMP-D2-104) the CLI forces
 UTF-8 stdout/stderr before dispatch — piped output in Git Bash was cp1252 (em dash 0x97, grep
 reporting `Binary file matches`). `doctor.py` runs 32 health checks with per-check remediation, exit 1 when degraded;
@@ -486,6 +491,17 @@ branch mode is unchanged. The digest adds a `Project:` line and the project's `s
 in setting mode; protocol_gate adds `[setting-drift: …]` (every prompt) and `[setting-invalid: …]`
 (once). `simplex project use <name>` / `--clear` writes the setting and never runs `git checkout`;
 doctor reports the setting and branches tracking `config.json`; the status line reads the setting.
+Since SIMP-D2-211 (2026-11-16) a tab (one running Claude Code, recognised by the undocumented
+`CLAUDE_PID`) keeps its project across `/clear` and a compaction: its record in hooks.db
+(`pid-<CLAUDE_PID>` / `process`: `current`, a waiting switch `pending`) decides a new session's
+project, and a session with no project keeps none whatever the setting says. `simplex project use`
+run inside a tab (`! simplex project use <name>`, or by the agent) also writes that tab's waiting
+switch, taken at its next `/clear`; in a separate terminal it changes only what new sessions start
+on, and a fresh `claude` starts on the last project switched to. `[setting-drift: this tab moves to
+<name> at /clear]` shows only in the tab with a switch waiting, the status line adds `· moves to
+<name> at /clear` there, and doctor's `tab project` check warns when the newest `/clear` had no
+usable `CLAUDE_PID` (`pid=missing`). A waiting switch survives a compaction; a `/resume` in that tab,
+or closing it, forgets it.
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands
@@ -513,8 +529,10 @@ archived branch lifts both), validates the whole manifest (`manifest.py`) and ge
 (`generator.py`), recording exactly what it added in `database/generated.json` and writing the setting
 last, with every step undone on a failure. Since C12a (SIMP-D1-131) several projects are generated side
 by side, each session uses only its own project's agents and skills (the agent guard refuses the others', and every one in a branch-mode session),
-`--clear` clears the setting only, `simplex project clean <name>|--all` removes generated files, and the way
-back to branch mode is `--clear`, then `clean --all`, then `git checkout <branch>`. The digest reads the project's
+`--clear` clears the setting only and is, with `use <other>`, all leaving a project needs; `simplex project clean
+<name>|--all` removes generated files, only right before a `git checkout` of a brain branch and on the user's word, and
+refuses while a session of that project was active in the last 24 hours unless `--user-confirmed "<the user's words>"`
+(SIMP-D1-259); the way back to branch mode is `--clear`, then on the user's word `clean --all`, then `git checkout <branch>`. The digest reads the project's
 systems file from the manifest's `systems:` key and adds a `GENERATED FILES DIFFER:` line when the
 record has drifted; doctor has a `generation record` check.
 Since C13a (SIMP-D1-139) `simplex project add <name> --path <dir> --prefix <PFX>` registers a new project with no
@@ -535,6 +553,29 @@ repo's minutes are billed (macOS 10x, Windows 2x; about 130 billed minutes per p
 (`--bootstrap` adds the installer and the readiness check, on every OS since SIMP-L3-050), posted as the GitHub commit status `local-ci/<macos|linux|windows>` through
 `gh`. `simplex ci status` shows the three, and `git_commit.py merge-master` refuses unless all three are green on
 develop's commit (`--skip-ci-check` overrides, recorded in the merge commit). A commit that changes only docs/**, testing/** or top-level *.md keeps the marks of the newest commit before it that is green on all three. Doctor warns when gh is not logged in.
+
+**Modes (SIMP-D2-206, 2026-11-16):** every task runs in Quick (the default: the agent builds directly, no
+review agents, no checklist, the user's word closes), Careful (the sized, reviewed, checklisted process;
+typed by the user, or raised by the agent only for a database schema or migration change, a hook or
+guard, a merge to master, or a deletion), Debug (cause shown before any change) or Talk (no changes).
+The user switches by starting a message with the mode word; the footer of every reply names the mode
+and the words that change it, replacing the Commands line and the typed prefixes. Instruction text
+(CLAUDE.md and AGENTS.md, section Modes); since SIMP-D2-207 the hooks print the mode marker and doctor's result.
+Fast mode is being retired (SIMP-D2-208).
+
+**Mode marker and doctor hooks (SIMP-D2-207, 2026-11-16):** three terminal markers for the modes.
+The protocol gate reads the start of the message's first line: a mode word (not in capitals, so a
+pasted `DEBUG:` log line does nothing) followed by a colon or the end of the line prints `[mode: <word> - you typed it]` and stores the mode in hooks.db `mode`;
+the word followed by anything else prints `[mode: unchanged - …]` and switches nothing. The ticket
+gate warns once, never blocks: `[mode: talk - this edit is outside talk mode]` on an edit in talk,
+and `[mode: <file> is on the careful list - size the ticket, or the user types quick]` on an edit of
+a registered hook script, `.claude/settings.json` or `tickets/ticket_db.py` when no ticket touched
+this session in the brain's tickets.db carries a size (an old tickets.db with no size column gives
+no warning); it also flags a brain edit in hooks.db
+`brain_edit`. The Stop hook `doctor_stop.py` runs doctor (all but the local-ci network check) after
+every reply in a brain session, and after a reply that edited a brain file in a project session (the
+flag is cleared only after doctor ran), and
+prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <checks>; run simplex doctor]`.
 
 ---
 

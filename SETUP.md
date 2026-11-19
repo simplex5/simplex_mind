@@ -161,8 +161,8 @@ in this repo, on every platform:
   agents and skills, and the guard refuses another project's: the refusal reads
   `[agent-guard: refused skill '<project>--<name>': it belongs to project <project>, this session works in <other>]`
   (`agent` for an agent; `this session has no project (branch mode)` in a branch-mode session,
-  which uses none). Start a session in that project (`simplex project use <project>`, then a new
-  session) to use it. A refused skill is not a launch, so `simplex agents` does not list it.
+  which uses none). Start a session in that project (`simplex project use <project>`, then a fresh
+  `claude`; or `! simplex project use <project>` inside the open session, then `/clear`) to use it. A refused skill is not a launch, so `simplex agents` does not list it.
 - **Superpowers switched off.** The file sets `"superpowers@claude-plugins-official": false`:
   the brain has its own delegated-work procedure, so that plugin's skills are missing in
   sessions started here. Expected; nothing to fix.
@@ -273,8 +273,9 @@ file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you pus
 that session) and `- Pushing: never (<reason>)` (nobody pushes it). The push guard denies an agent's push the line
 does not allow, and every force-push, delete, `--all` and push to a remote other than `origin`.
 
-**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a new session (`/clear` or a fresh
-`claude`).
+**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a fresh `claude`; or, inside a
+running session, `! venv/bin/simplex project use my-project`, then `/clear` (a tab keeps its project across `/clear`,
+so the command run in another terminal changes only what new sessions start on).
 
 **Step 11 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY` (warnings allowed); the
 new session's digest shows `Project: my-project` and `[ref-file: … injected — N lines]`.

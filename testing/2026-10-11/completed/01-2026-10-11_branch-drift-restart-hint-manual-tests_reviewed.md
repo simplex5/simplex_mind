@@ -1,9 +1,11 @@
 # Branch drift restart hint — manual tests (SIMP-D2-160)
 
+> **Closed as outdated, not reviewed step by step (2026-11-17, SIMP-D2-214).** The user's words: "some of these checklists may be outdated that were made in the past can you review them and make sure they're relevant and if they aren't just close the tickets and mark the checklists complete". Agent ruling: the branch-drift marker names the remedy in both wordings and its three tests pass; since the project layer a branch switch is no longer how projects change, so the wording question B4 is overtaken; the agent pass marked 6 of 8. No box below was ticked by the user; the agent pass's marks stay in the dashboard runner.
+
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-11_branch-drift-restart-hint-manual-tests_reviewed.md`. Ticket SIMP-D2-160 closes only on your marks.
 
-**Verified against:** c34fc1a
+**Verified against:** cdc2b95 (PRE3, A1 and B2 corrected on 2026-11-17, SIMP-D2-214)
 **Covers:** src/utils/agent_skills/memory/protocol_gate.py, tests/test_protocol_gate.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -21,7 +23,7 @@ started on now says what to do and why. Before: `[branch-drift: session started 
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `f414918` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `c34fc1a` or later (`git merge-base --is-ancestor c34fc1a HEAD && echo carried` prints `carried`).
 
 ---
 
@@ -29,9 +31,9 @@ started on now says what to do and why. Before: `[branch-drift: session started 
 
 - [ ] **A1. The branch-drift test passes with the new marker text.** Run in Git Bash:
       ```
-      python -m pytest tests/test_protocol_gate.py -k branch_drift
+      cd /h/projects/simplex_mind && source venv/Scripts/activate && python -m pytest tests/test_protocol_gate.py -k branch_drift
       ```
-      Pass: the last line reads `1 passed, 32 deselected in` followed by a time.
+      Pass: the last line reads `3 passed, 180 deselected in` followed by a time.
       Fail: `1 failed`, or `no tests ran`. Paste the output under this box.
       <!-- src: tests/test_protocol_gate.py test_branch_drift_fires_every_prompt_while_drifted -->
 
@@ -62,8 +64,12 @@ or pushed.
       ```
       question: reply with the single word ok
       ```
-      Pass: the terminal shows this line, word for word:
+      Pass: the terminal shows one of these lines, word for word. With no project setting
+      (`simplex project list` prints `active_project: none` first):
       `[branch-drift: session started on develop, now on drift-check-SIMP-D2-160 — restart Claude Code, or tickets and memory may be filed under the wrong project]`
+      With a project setting, the session's own project is named instead (here `runrunrun`, the
+      setting on 2026-11-17):
+      `[branch-drift: session started on develop, now on drift-check-SIMP-D2-160 — start a new session; tickets and memory stay with this session's project runrunrun]`
       <!-- src: src/utils/agent_skills/memory/protocol_gate.py main (systemMessage, branch_drift) -->
       Fail: no `[branch-drift:` line, or the line ends at `now on drift-check-SIMP-D2-160]`
       with no restart sentence (the old wording). Paste what you saw under this box.
@@ -110,7 +116,7 @@ or pushed.
 | Command | What it does |
 |---|---|
 | `source venv/Scripts/activate` | Puts `python` and `simplex` from the venv on PATH for this terminal window |
-| `python -m pytest tests/test_protocol_gate.py -k branch_drift` | Runs the one branch-drift test on temp databases; writes nothing, no spend |
+| `python -m pytest tests/test_protocol_gate.py -k branch_drift` | Runs the three branch-drift tests on temp databases; writes nothing, no spend |
 | `! git checkout -q -b drift-check-SIMP-D2-160` | Creates a local throwaway branch from `develop` and switches to it; nothing is pushed |
 | `! git checkout -q develop` | Switches back |
 | `! git branch -D drift-check-SIMP-D2-160` | Deletes the throwaway branch |

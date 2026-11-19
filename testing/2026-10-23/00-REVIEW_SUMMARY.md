@@ -25,3 +25,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 - SIMP-D1-165 — simplex memory eval report: overall ranking of recall systems by criteria group (finds the right, catches what is needed, stays quiet), all messages and per scope, with each column's better direction as a subheader
 - SIMP-D1-170 — simplex memory eval report: overall ranking of recall systems by criteria group (finds the right, catches what is needed, stays quiet), all messages and per scope, with each column's better direction as a subheader
 
+## 02-2026-10-23_checklist-scaffold-fresh-terminal-manual-tests.md — 2026-11-17 04:10
+
+**Result:** Closed as outdated on the user's word, not reviewed step by step: only the terminal prerequisites PRE1 and PRE3 were left; every checklist scaffolded since 2026-10-23 has opened its steps with the setup line; the agent pass marked 4 of 6.
+
+**Tickets:**
+- SIMP-D1-164 — simplex checklist new: scaffolded steps open with the rule 14 setup line (cd, venv, D) and the comment teaches rule 3's file hand-over
+

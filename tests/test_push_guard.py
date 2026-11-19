@@ -323,7 +323,7 @@ def test_doctor_requires_push_guard_registration(tmp_path):
         {"command": "... pretooluse_gate.py ..."}, {"command": "... memory_recall.py ..."},
         {"command": "... evidence_capture.py ..."}, {"command": "... verification_stop.py ..."},
         {"command": "... agent_guard.py ..."}, {"command": "... pip_guard.py ..."},
-        {"command": "... rm_guard.py ..."}]}]}}
+        {"command": "... rm_guard.py ..."}, {"command": "... doctor_stop.py ..."}]}]}}
     (root / ".claude" / "settings.json").write_text(json.dumps(hooks), encoding="utf-8")
     result = doctor.check_hooks(root)
     assert result["level"] == doctor.FAIL and "push_guard.py" in result["detail"]

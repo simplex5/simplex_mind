@@ -1,15 +1,18 @@
 # Ticket findings, merge, subject groups and epics, bug work order (SIMP-D2-155)
 
+> **Closed as outdated, not reviewed step by step (2026-11-17, SIMP-D2-214).** The user's words: "some of these checklists may be outdated that were made in the past can you review them and make sure they're relevant and if they aren't just close the tickets and mark the checklists complete". Agent ruling: findings, merge, subject groups and epics are in daily use (Animal Town has 7 epics and 56 grouped bugs); question J1 is answered by that use, J2 by the Modes decision of 2026-11-16, J4 is moot since the project branches were archived; J3 (folding 35 old split Animal Town tickets back) was not taken; the agent pass marked 31 of 39. No box below was ticked by the user; the agent pass's marks stay in the dashboard runner.
+
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-07_ticket-findings-groups-manual-tests_reviewed.md`. SIMP-D2-155 closes
 only on your marks; section J holds four questions only you can answer.
 
-**Verified against:** 77a845ebbb7f3499e39643b06d10202a334518ac; steps H5 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
+**Verified against:** 77a845ebbb7f3499e39643b06d10202a334518ac; steps H5 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); P1, P2, H1, H2, H4, H5 corrected on 2026-11-17 against cdc2b95 (SIMP-D2-214)
 **Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_read.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_merge.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/checklist_new.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py
-**Branch under test:** animal-town — this check is only valid on a checkout that carries the
-code (a different branch runs different code). That checkout is `H:/projects/simplex_mind`
-while it is on `animal-town`; `develop` and `master` carry the same code, the `dlss5`,
-`gta4-debug` and `florida-property-tax` branches do not.
+**Branch under test:** develop — this check is only valid on a checkout that carries the
+code (a different branch runs different code). Since the project-layer migration the brain stays
+on `develop` and section H names Animal Town with `--target animal-town` (or
+`SIMPLEX_PROJECT=animal-town` for the digest), because a plain terminal follows the project
+setting, whichever project that is today.
 
 **What this round does and does not touch.** Sections A to G create, change, merge and close
 tickets — in a throwaway sandbox, never in your real ticket databases. The sandbox is a copy
@@ -32,7 +35,7 @@ window is fine at any point.
       git branch --show-current
       git cat-file -e HEAD:src/utils/agent_skills/tickets/ticket_merge.py && echo "merge tool present"
       ```
-      Pass: `animal-town`, then `merge tool present`.
+      Pass: `develop`, then `merge tool present`.
       Fail: another branch name, or no `merge tool present` line. Paste it and stop.
       PowerShell activates with `venv\Scripts\Activate.ps1`. Inside a Claude session the venv
       is not active: `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
@@ -49,10 +52,11 @@ window is fine at any point.
       sx project list
       "$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); import project_resolver as p; print('sx keeps tickets in', p.get_ticket_db_path())" "$SB/src/utils/agent_skills"
       ```
-      Pass: three lines —
+      Pass: among the lines (two header lines, `active_project: ...` and `* = this tab's project: ...`,
+      print first) —
       `* demo  (branch demo, prefix DEMO)`
       `  simplex_mind  (branch master, prefix SIMP)`
-      `sx keeps tickets in C:\Users\TETR4_\AppData\Local\Temp\sx155\database\tickets.db`
+      `sx keeps tickets in C:\Users\<user>\AppData\Local\Temp\sx155\database\tickets.db`
       <!-- src: cli.py _project_list; project_resolver.py get_ticket_db_path -->
       Fail: a project other than `demo` and `simplex_mind` in the list, or a tickets path
       outside `Temp\sx155`. Paste it and stop — do not run section A.
@@ -466,7 +470,7 @@ Every command in this section is the real `simplex` and only reads. The numbers 
 - [ ] **H1. The ten Animal Town bugs to work next.** Read-only.
       ```
       . /tmp/sx155/env.sh
-      simplex ticket list --next 10
+      simplex ticket list --next 10 --target animal-town
       ```
       Pass: first line `NEXT 10 of 61 open bug ticket(s) — critical > high > medium > low, oldest first`
       (your total may differ), ten `ANML-` rows, and reading down the `Priority` column it
@@ -478,21 +482,20 @@ Every command in this section is the real `simplex` and only reads. The numbers 
 - [ ] **H2. Your open bugs by subject group, and the epics.** Read-only.
       ```
       . /tmp/sx155/env.sh
-      simplex ticket list --group-by subject --type bug | grep -E "^==|shown in"
-      simplex ticket list --epics
+      simplex ticket list --group-by subject --type bug --target animal-town | grep -E "^==|shown in"
+      simplex ticket list --epics --target animal-town
       ```
       Pass: one `== … ==` line per group that has an open bug — on 2026-10-07
       `== economy — 1 ticket(s): 1 open ==`,
       `== mob-combat — 3 ticket(s): 1 open, 1 in_progress, 1 pending_user_verification; 1 open finding(s) ==`,
       `== world-ui — 2 ticket(s): 1 open, 1 pending_user_verification ==` and a last, large
       `== (no subject) — … ==` — then `61 of 61 ticket(s) shown in 4 group(s) by subject`;
-      then `(no epics — tie tickets to one with ticket_update --id <ID> --epic <EPIC-ID>)`
-      and `0 epic(s)`.
+      then one row per epic and `N epic(s)` (7 on 2026-11-17; it read `0 epic(s)` on 2026-10-07).
       <!-- src: ticket_list.py format_groups, format_epics -->
       Fail: an `ERROR`, or a traceback. Paste the output.
 
-      **Expected, do not report:** almost everything sits under `(no subject)` and there are
-      no epics. Grouping the existing tickets is work that has not been done yet.
+      **Expected, do not report:** the groups and counts differ from the 2026-10-07 example above;
+      on 2026-11-17 the list read `56 of 56 ticket(s) shown in 12 group(s) by subject`.
 - [ ] **H3. Findings on two real tickets.** Read-only. The filter keeps the first eight
       words of each line.
       ```
@@ -509,11 +512,14 @@ Every command in this section is the real `simplex` and only reads. The numbers 
 - [ ] **H4. The session digest counts open bugs by subject and open findings.** Read-only.
       ```
       . /tmp/sx155/env.sh
-      simplex digest | grep -E "^Open bugs by subject|^Open findings|behind a closed-looking"
+      SIMPLEX_PROJECT=animal-town simplex digest | grep -E "^Open bugs by subject|^Open findings|behind a closed-looking"
       ```
       Pass: a line `Open bugs by subject: economy 1 · mob-combat 1 · world-ui 1 · ungrouped 58`
       and a line `Open findings: 8 on 6 ticket(s) — ANML-D2-982 (2), ANML-D2-987 (2), ANML-D2-957 (1), ANML-D2-962 (1), ANML-D2-980 (1), +1 more`
-      (numbers from 2026-10-07). The counts on the first line add up to the total H1 printed.
+      (numbers from 2026-10-07; on 2026-11-17 the second line read `Open findings: 25 on 18 ticket(s) — ... +13 more`).
+      The counts on the first line add up to the total H1 printed.
+      `SIMPLEX_PROJECT=animal-town` in front of the command makes that one command read Animal Town;
+      nothing stays set afterwards.
       <!-- src: session_digest.py _bug_subject_line, _findings_lines -->
       Fail: neither line. Paste the output.
 - [ ] **H5. `simplex doctor` reports which ticket databases are on the new structure.**
@@ -523,10 +529,10 @@ Every command in this section is the real `simplex` and only reads. The numbers 
       simplex doctor | grep -A1 "closure-guard"
       ```
       Pass:
-      `[ OK ] closure-guard: v5 schema (origin, user_facing/checklist, findings/groups/merged, consideration type): brain, animal-town, ...`
+      `[ OK ] closure-guard: v7 schema (origin, user_facing/checklist, findings/groups/merged, consideration type, size, fast_base): brain, animal-town, ...`
       naming every registered project; a project not yet opened by the new code instead shows
       `[WARN] ...; awaiting migration: <names>` and a `-> any ticket operation on that project migrates it (runs on connect)` line.
-      (Written as `v4 schema` with a WARN on 2026-10-07; a17828c made it v5 on 2026-10-09.)
+      (Written as `v4 schema` with a WARN on 2026-10-07; a17828c made it v5 on 2026-10-09; size and fast_base made it v7.)
       <!-- src: doctor.py check_closure_guard -->
       Fail: `animal-town` or `brain` after `awaiting migration:`, or a `[FAIL]`. Paste the lines.
 

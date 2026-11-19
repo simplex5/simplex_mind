@@ -182,7 +182,8 @@ def test_the_dry_run_checks_every_store_on_a_copy_and_writes_nothing_at_a_live_p
     assert not (live["alpha"] / "database").exists() and not live["gamma"].exists()
     assert not (live["mem"] / "archive").exists()
     assert memory_db._holds_memories(live["old"])                            # still the combined layout
-    lines = {ln.split()[0]: ln.split() for ln in out.splitlines()[1:] if ln.startswith("  ") and "/" in ln}
+    lines = {ln.split()[0]: ln.split() for ln in out.splitlines()[1:]
+             if ln.startswith("  ") and ("/" in ln or os.sep in ln)}           # native paths on Windows
     assert lines["simplex_mind"][1:] == [str(_targets(live)["simplex_mind"]), "1", "2", "1", "3", "0", "ok"]
     assert lines["alpha"][1:] == [str(_targets(live)["alpha"]), "3", "1", "2", "2", "0", "ok"]
     assert lines["you"][1:] == [str(_targets(live)["you"]), "1", "0", "1", "2", "0", "ok"]

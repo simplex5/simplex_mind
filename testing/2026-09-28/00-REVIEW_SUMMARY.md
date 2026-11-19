@@ -16,3 +16,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 01-2026-09-28_unity-advice-project-path-manual-tests.md — 2026-11-17 03:03
+
+**Result:** Closed as outdated on the user's word, not reviewed step by step: the --project-path advice has run in the Unity project's compile check since September and moved into the project's repo with the project layer; the agent pass marked 3 of 5, the rest needed both Unity editors open
+
+**Tickets:**
+- SIMP-D2-138 — Bare 'unity command recompile' fails with AMBIGUOUS_EDITOR when the digger worktree editor is also open - SIMP-D2-118 checklist B7 and the hook's stale-verdict advice
+

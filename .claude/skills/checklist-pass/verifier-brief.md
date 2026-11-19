@@ -22,7 +22,8 @@ with `make_brain_sandbox.sh`, which cuts the copy off from the runner and from a
 of tickets.db, memory.db, hooks.db and conversation_history.db, and a venv wrapper (`$BR/venv/bin/python`,
 `simplex`, `pytest`, `ruff`) that runs the copy's code.
 **Start every Bash call with `source $SB/env.sh`** (shell state does not persist). It sets `SB`, `BR`, puts the
-sandbox venv first on PATH, unsets `ANTHROPIC_API_KEY` and `SIMPLEX_PROJECT`, and cds into `$BR`.
+sandbox venv first on PATH, unsets `ANTHROPIC_API_KEY`, `SIMPLEX_PROJECT`, `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` (a step runs as in a
+plain terminal; one that needs a tab sets the last two itself), and cds into `$BR`.
 
 Translate commands: `cd <BRAIN>` -> `cd $BR`; `venv/bin/...`, `simplex ...`,
 `python ...` then run the copy. `git pull` -> skip it and say so (the copy is at `<SHA>`).

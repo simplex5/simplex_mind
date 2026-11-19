@@ -10,6 +10,10 @@ Purpose: Durable per-session state + append-only event log for the hook layer
 Six tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
         throttle state the hooks already kept, now durable and inspectable.
+        One kind of row is not a session's: hook PROCESS_HOOK, session_id
+        "pid-<CLAUDE_PID>", the record of one Claude Code process (a terminal
+        tab) that outlives its sessions (SIMP-D2-211). Readers of session rows
+        select by hook, so it is never taken for a session.
     hook_events — append-only observability: one row per check outcome plus one
         'invocation' row per hook run (with duration_ms).
     evidence — verification evidence per session (SIMP-D2-042): edits with
@@ -42,11 +46,13 @@ never blocking). doctor.py reads this DB for health reporting.
 """
 
 import json
+import os
 import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 try:
     from .._common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES
@@ -229,6 +235,22 @@ def is_harness_prompt(prompt: str) -> bool:
     return bool(prompt) and prompt.lstrip().startswith(HARNESS_PROMPT_PREFIXES)
 
 
+def claude_pid() -> Optional[str]:
+    """The process id of the running Claude Code, from CLAUDE_PID, or None
+    (SIMP-D2-211). Claude Code sets it for the shell commands and hooks it
+    starts, and it stays the same across /clear, which gives a new session id;
+    it is not documented (read from the Claude Code binary). The one place the
+    variable is read: stripped, then 1 to 10 ASCII digits and not all zeros,
+    else None (unset, empty, non-digits, longer). Never raises."""
+    try:
+        value = os.environ.get("CLAUDE_PID", "").strip()
+        if re.fullmatch(r"[0-9]{1,10}", value) and value.strip("0"):
+            return value
+    except Exception:
+        pass
+    return None
+
+
 def get_connection() -> sqlite3.Connection:
     """WAL from day one — multiple hooks write here on every prompt."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -315,6 +337,25 @@ SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
 # inject. Written by session_digest, read_at set by evidence_capture, read by
 # the protocol gate.
 REF_FILE_HOOK = "ref_file"
+# The session's typed mode (SIMP-D2-207): {"mode": "careful|debug|talk|quick",
+# "set_at": "<UTC>"}. Written by protocol_gate when a message starts with a mode
+# word as a command, read by tickets/pretooluse_gate. No row = no mode word was
+# typed this session (Quick by default); a typed quick is stored as "quick".
+MODE_HOOK = "mode"
+# A brain file was edited since this session's last doctor run (SIMP-D2-207):
+# {"edited_at": "<UTC>"}, {} once doctor ran. Written by tickets/pretooluse_gate,
+# read and cleared by doctor_stop. Its own row: set_state replaces a whole blob,
+# so a flag inside the ticket_gate row would be lost to a concurrent write.
+BRAIN_EDIT_HOOK = "brain_edit"
+# One Claude Code process (a terminal tab), SIMP-D2-211: one row per process,
+# session_id "pid-<CLAUDE_PID>", state {"current": "<project>" or "",
+# "pending": "<project>" or ""}. `current` is the project of the tab's latest
+# session ("" = no project; no key = not known). `pending` is a switch that
+# waits for the tab's next /clear (no key = none waits; "" = a switch to no
+# project). Read and written only through the process_* helpers below, each
+# write one transaction; set_state would replace the whole blob.
+PROCESS_HOOK = "process"
+_PROCESS_KEYS = ("current", "pending")
 
 
 def stamp_session_start(session_id: str, when: str = None, project: str = None) -> str:
@@ -323,9 +364,12 @@ def stamp_session_start(session_id: str, when: str = None, project: str = None) 
     gate that scopes "this session". Idempotent: a resume re-fires SessionStart
     with the same id and must keep the original start. Fail-open: returns the
     stamp it holds (or just computed) even if the write failed.
-    `project` (SIMP-D1-121) is the active_project setting at session start; it
-    is recorded only on the first stamp, so the session keeps its project
-    through a resume. None (branch mode) records no `project` key."""
+    `project` (SIMP-D1-121) is the project the SessionStart hook chose for the
+    new session: the active_project setting, or after a /clear or a compaction
+    the project of the tab's process record (SIMP-D2-211,
+    project_resolver.choose_session_project). It is recorded only on the first
+    stamp, so the session keeps its project through a resume. None (branch
+    mode, or no project) records no `project` key."""
     state = get_state(SESSION_HOOK, session_id) or {}
     if not state.get("session_start"):
         state["session_start"] = when or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -340,6 +384,131 @@ def get_session_start(session_id: str):
     started before the stamp existed (or SessionStart never ran)."""
     state = get_state(SESSION_HOOK, session_id)
     return state.get("session_start") if isinstance(state, dict) else None
+
+
+def _clean_session(value) -> str:
+    """The hooks' session id spelling."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(value))[:64]
+
+
+def process_key(session_id) -> Optional[str]:
+    """The Claude Code process id this hook run may use for the process
+    record (SIMP-D2-211): claude_pid(), except None when CLAUDE_CODE_SESSION_ID
+    is set and names another session than `session_id` (both spelt the hooks'
+    way). A real hook gets its payload's own session id in that variable, or no
+    variable at all. An agent that runs a hook by hand from a tab's shell
+    inherits the tab's CLAUDE_PID and the tab's real session id; its made-up
+    payload session must never read or write the tab's record. Never raises."""
+    try:
+        pid = claude_pid()
+        if pid is None:
+            return None
+        own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if own and _clean_session(own) != _clean_session(session_id or ""):
+            return None
+        return pid
+    except Exception:
+        return None
+
+
+def process_row_id(pid) -> str:
+    """The hook_session_state session_id of a process record."""
+    return f"pid-{pid}"
+
+
+def process_record_from_text(text):
+    """(status, record) from a process row's stored text: ("unreadable", {})
+    when it is not a JSON object, else ("ok", record) with only the
+    `current` and `pending` keys whose values are strings (any other value
+    counts as absent). fastcheck.process_record_from_text mirrors it."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return "unreadable", {}
+    if not isinstance(data, dict):
+        return "unreadable", {}
+    return "ok", {k: data[k] for k in _PROCESS_KEYS if isinstance(data.get(k), str)}
+
+
+def read_process_record(pid):
+    """The record of Claude Code process `pid` (SIMP-D2-211) as (status, record):
+    ("none", {}) when there is no row (or no pid), ("unreadable", {}) when
+    hooks.db or the row cannot be read, ("ok", record) otherwise; the caller
+    tells "no `pending` key" from `pending == ""` from a name in the record,
+    and likewise for `current`. Never raises."""
+    if not pid:
+        return "none", {}
+    try:
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                (process_row_id(pid), PROCESS_HOOK)).fetchone()
+        finally:
+            conn.close()
+    except Exception:
+        return "unreadable", {}
+    if not row:
+        return "none", {}
+    return process_record_from_text(row["state"])
+
+
+def _change_process_record(pid, change) -> bool:
+    """One transaction on a process row: BEGIN IMMEDIATE, read the row, write
+    change(row text or None) unless it returns None. Two hooks cannot lose each
+    other's field. Fail-open: returns False, never raises."""
+    if not pid:
+        return False
+    try:
+        conn = get_connection()
+        try:
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                (process_row_id(pid), PROCESS_HOOK)).fetchone()
+            new = change(row["state"] if row else None)
+            if new is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) VALUES (?, ?, ?)",
+                    (process_row_id(pid), PROCESS_HOOK, json.dumps(new)))
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def seed_process_record(pid, current: str) -> bool:
+    """Create the record {"current": current} only when process `pid` has no
+    row; an existing row, readable or not, is never changed. True when the
+    transaction ran (seeded or left alone), False on a failure."""
+    return _change_process_record(pid, lambda text: {"current": current} if text is None else None)
+
+
+def set_process_current(pid, current: str, keep_pending: bool) -> bool:
+    """Write `current`; keep the waiting `pending` when keep_pending, else drop
+    it. A row that cannot be read is replaced. Fail-open: False, never raises."""
+    def change(text):
+        status, record = process_record_from_text(text) if text is not None else ("none", {})
+        new = {"current": current}
+        if keep_pending and status == "ok" and "pending" in record:
+            new["pending"] = record["pending"]
+        return new
+    return _change_process_record(pid, change)
+
+
+def set_process_pending(pid, pending: str) -> bool:
+    """Write the waiting switch `pending` (a project name, or "" for a switch
+    to no project) and keep `current` as it is; with no row, the record holds
+    `pending` alone. A row that cannot be read is replaced. Fail-open."""
+    def change(text):
+        status, record = process_record_from_text(text) if text is not None else ("none", {})
+        new = {"current": record["current"]} if status == "ok" and "current" in record else {}
+        new["pending"] = pending
+        return new
+    return _change_process_record(pid, change)
 
 
 def get_state(hook: str, session_id: str, default=None):

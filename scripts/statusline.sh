@@ -134,9 +134,10 @@ PROJECT=$(basename "${CWD/#\~/$HOME}" 2>/dev/null || printf '%s' "$CWD")
 # SIMP-D1-121, SIMP-D1-177): this session's stamp (the project the SessionStart hook
 # recorded in database/hooks.db), then the active_project setting in database/config.json,
 # then the project whose branch: is the simplex_mind git branch. A stamp or a setting counts
-# only when it names a project in projects.yaml. Only SIMPLEX_PROJECT (step 2 there) is not
-# visible to the status line. ACTIVE_SOURCE records the step that won: session, setting,
-# branch, or empty when no project is active.
+# only when it names a project in projects.yaml, and a stamp that names no project skips the
+# setting (SIMP-D2-211: a session started with no project keeps none). Only SIMPLEX_PROJECT
+# (step 2 there) is not visible to the status line. ACTIVE_SOURCE records the step that won:
+# session, setting, branch, or empty when no project is active.
 ACTIVE_PROJECT_NAME=""
 ACTIVE_PROJECT_PATH=""
 ACTIVE_SOURCE=""
@@ -166,11 +167,35 @@ lookup_project() {
     return 0
 }
 
+# hooks_state <hook> <session_id> — the JSON state of one hook_session_state row of hooks.db,
+# empty when there is none; read with sqlite3, else with $PY. The id is sanitised by the caller.
+hooks_state() {
+    local _hs=""
+    [[ -f "$HOOKS_DB" ]] || return 0
+    if command -v sqlite3 &>/dev/null; then
+        _hs=$(sqlite3 "$HOOKS_DB" "SELECT state FROM hook_session_state WHERE hook = '$1' AND session_id = '$2';" 2>/dev/null || true)
+    else
+        _hs=$("$PY" -c "
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(sys.argv[1])
+    for row in conn.execute(sys.argv[4], (sys.argv[2], sys.argv[3])):
+        print(row[0])
+    conn.close()
+except: pass
+" "$HOOKS_DB" "$1" "$2" "SELECT state FROM hook_session_state WHERE hook = ? AND session_id = ?" 2>/dev/null || true)
+    fi
+    printf '%s' "${_hs//$'\r'/}"
+}
+
 # The session's stamp: hook_session_state row hook='session', key "project" of its JSON
-# state (written only in setting mode). A found name never changes for a session, so it is
-# cached for good; no stamp is cached as an empty file and re-checked after 30 s. Whatever
-# is read back, cache or DB, must be a slug or it counts as no stamp (SIMP-D2-144).
+# state. Read three ways (SIMP-D2-211): no stamp, a stamp naming no project, a project. A
+# found name never changes for a session, nor does a stamp without a project, so both are
+# cached for good (the latter as the word ":none", which is no slug); no stamp is cached as
+# an empty file and re-checked after 30 s. A name read back, cache or DB, must be a slug or
+# it counts as no stamp (SIMP-D2-144), as an unregistered one falls to the setting.
 _STAMP=""
+_STAMP_NONE=false
 _SESS_ID=$(jget "$INPUT" '.session_id // empty')
 _SESS_ID=${_SESS_ID//[^a-zA-Z0-9_-]/}   # it becomes part of a file name and of the query
 if [[ -n "$_SESS_ID" ]]; then
@@ -181,35 +206,66 @@ if [[ -n "$_SESS_ID" ]]; then
         if [[ "$_cached" =~ $_SLUG_RE ]]; then
             _STAMP="$_cached"
             _STAMP_NEEDS_QUERY=false
+        elif [[ "$_cached" == ":none" ]]; then
+            _STAMP_NONE=true
+            _STAMP_NEEDS_QUERY=false
         else
             _SC_AGE=$(( $(date +%s) - $(num "$(date -r "$_STAMP_CACHE" +%s 2>/dev/null || true)") ))
             (( _SC_AGE < 30 )) && _STAMP_NEEDS_QUERY=false
         fi
     fi
     if [[ "$_STAMP_NEEDS_QUERY" == "true" ]]; then
-        _state=""
-        if [[ -f "$HOOKS_DB" ]]; then
-            if command -v sqlite3 &>/dev/null; then
-                _state=$(sqlite3 "$HOOKS_DB" "SELECT state FROM hook_session_state WHERE hook = 'session' AND session_id = '${_SESS_ID}';" 2>/dev/null || true)
-            else
-                _state=$("$PY" -c "
-import sqlite3, sys
-try:
-    conn = sqlite3.connect(sys.argv[1])
-    for row in conn.execute(sys.argv[3], (sys.argv[2],)):
-        print(row[0])
-    conn.close()
-except: pass
-" "$HOOKS_DB" "$_SESS_ID" "SELECT state FROM hook_session_state WHERE hook = 'session' AND session_id = ?" 2>/dev/null || true)
-            fi
-        fi
-        _state=${_state//$'\r'/}
+        _state=$(hooks_state session "$_SESS_ID")
         _stamp_re='"project"[[:space:]]*:[[:space:]]*"([^"]*)"'
-        if [[ "$_state" =~ $_stamp_re ]]; then
-            _found="${BASH_REMATCH[1]}"
+        _found=""
+        [[ "$_state" =~ $_stamp_re ]] && _found="${BASH_REMATCH[1]}"
+        if [[ -n "$_found" ]]; then
             [[ "$_found" =~ $_SLUG_RE ]] && _STAMP="$_found"
+        elif [[ "$_state" == "{"* ]]; then
+            _STAMP_NONE=true    # a stamp, and it names no project
         fi
-        printf '%s' "$_STAMP" > "$_STAMP_CACHE" 2>/dev/null || true
+        if [[ "$_STAMP_NONE" == "true" ]]; then
+            printf '%s' ":none" > "$_STAMP_CACHE" 2>/dev/null || true
+        else
+            printf '%s' "$_STAMP" > "$_STAMP_CACHE" 2>/dev/null || true
+        fi
+    fi
+fi
+
+# This tab's waiting switch (SIMP-D2-211): `simplex project use` run inside the tab writes
+# `pending` in the process row pid-<CLAUDE_PID>; the tab's next /clear takes it. Read only
+# when CLAUDE_PID is digits in the status line's environment. It can change at any time, so
+# its cache (one file per pid: "P:<pending>", or "N" for none) is re-read after 10 s; the note
+# appears or goes within 10 s of the command or the /clear. A switch that differs from the
+# session's project shows on line 2.
+_MOVES_TO=""
+_CPID="${CLAUDE_PID:-}"
+if [[ "$_CPID" =~ ^[0-9]{1,10}$ ]]; then
+    _PEND_CACHE="$CACHE_DIR/claude-statusline-pending-${_CPID}"
+    _pend_line=""
+    _pend_fresh=false
+    if [[ -f "$_PEND_CACHE" ]]; then
+        _PC_AGE=$(( $(date +%s) - $(num "$(date -r "$_PEND_CACHE" +%s 2>/dev/null || true)") ))
+        if (( _PC_AGE < 10 )); then
+            _pend_line=$(cat "$_PEND_CACHE" 2>/dev/null || true)
+            [[ "$_pend_line" == "N" || "$_pend_line" == P:* ]] && _pend_fresh=true
+        fi
+    fi
+    if [[ "$_pend_fresh" != "true" ]]; then
+        _pstate=$(hooks_state process "pid-${_CPID}")
+        _pending_re='"pending"[[:space:]]*:[[:space:]]*"([^"]*)"'
+        if [[ "$_pstate" =~ $_pending_re ]]; then
+            _pend_line="P:${BASH_REMATCH[1]}"
+        else
+            _pend_line="N"
+        fi
+        printf '%s' "$_pend_line" > "$_PEND_CACHE" 2>/dev/null || true
+    fi
+    if [[ "$_pend_line" == P:* ]]; then
+        _pending="${_pend_line#P:}"
+        if [[ "$_pending" != "$_STAMP" ]] && [[ -z "$_pending" || "$_pending" =~ $_SLUG_RE ]]; then
+            _MOVES_TO="${_pending:-no project}"
+        fi
     fi
 fi
 
@@ -222,16 +278,11 @@ if [[ -f "$CONFIG_JSON" ]]; then
         _SETTING="${BASH_REMATCH[1]}"
     fi
 fi
-# A registered setting naming another project than the session's: shown as drift on line 2
-_SETTING_DRIFT=""
 if [[ -n "$_STAMP" ]] && lookup_project "$_STAMP"; then
     ACTIVE_PROJECT_NAME="$_STAMP"
     ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
     ACTIVE_SOURCE=session
-    if [[ -n "$_SETTING" && "$_SETTING" != "$_STAMP" ]] && lookup_project "$_SETTING"; then
-        _SETTING_DRIFT="$_SETTING"
-    fi
-elif [[ -n "$_SETTING" ]] && lookup_project "$_SETTING"; then
+elif [[ "$_STAMP_NONE" != "true" && -n "$_SETTING" ]] && lookup_project "$_SETTING"; then
     ACTIVE_PROJECT_NAME="$_SETTING"
     ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
     ACTIVE_SOURCE=setting
@@ -664,15 +715,16 @@ L1_LEFT="${LABEL}MODEL${RESET}  ${WHT}${MODEL}${RESET}${L1_EFFORT}   ${LABEL}VER
 L1_RIGHT="${LABEL}CONTEXT${RESET} ${WHT}${USED_FMT} / ${TOTAL_FMT}${RESET} ${DIM}(${RESET}${CTX_PCT_COL}${CTX_PCT}%${RESET}${DIM})${RESET} ${CTX_BAR}"
 
 # Line 2
-# The active project and the step that chose it (SIMP-D1-177); a setting changed mid-session
-# to another project shows as drift, since the session keeps its stamped project.
+# The active project and the step that chose it (SIMP-D1-177); this tab's waiting switch
+# (SIMP-D2-211) shows where its next /clear goes. A setting changed in another tab or a
+# terminal moves new sessions only, so it is not shown.
 if [[ -n "$ACTIVE_SOURCE" ]]; then
     L2_LEFT="${LABEL}PROJECT${RESET} ${VAL}${ACTIVE_PROJECT_NAME}${RESET} ${DIM}(${ACTIVE_SOURCE})${RESET}"
-    if [[ -n "$_SETTING_DRIFT" ]]; then
-        L2_LEFT+=" ${ORANGE}· setting now ${_SETTING_DRIFT}: new session to switch${RESET}"
-    fi
 else
     L2_LEFT="${LABEL}PROJECT${RESET} ${DIM}none (brain)${RESET}"
+fi
+if [[ -n "$_MOVES_TO" ]]; then
+    L2_LEFT+=" ${ORANGE}· moves to ${_MOVES_TO} at /clear${RESET}"
 fi
 L2_RIGHT="${LABEL}ELAPSED${RESET} ${WHT}${ELAPSED_FMT}${RESET}"
 

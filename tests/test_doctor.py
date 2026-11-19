@@ -190,6 +190,97 @@ def test_projects_yaml_warns_on_missing_ref_file(fake_repo):
     assert doctor.check_projects_yaml(root)["level"] == doctor.OK
 
 
+# ── SIMP-D1-242: a project's ref file is its only instruction file ───────────
+
+def _instruction_repo(fake_repo, ref_text="rules\n"):
+    root = fake_repo(config={"onboarding_complete": True})
+    proj = root / "proj"
+    proj.mkdir()
+    (proj / "CLAUDE.md.ref").write_text(ref_text, encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {proj.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: P\n", encoding="utf-8")
+    return root, proj
+
+
+def test_instruction_files_ok_with_only_the_ref_file(fake_repo):
+    import doctor
+    root, _ = _instruction_repo(fake_repo)
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.OK and res["detail"] == "1 project(s), ref file only"
+
+
+def test_instruction_files_ok_without_projects_yaml(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    assert doctor.check_instruction_files(root) == {
+        "name": "instruction files", "level": doctor.OK, "detail": "no projects", "remedy": ""}
+
+
+def test_instruction_files_warns_on_a_pointer_claude_md(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo)
+    (proj / "CLAUDE.md").write_text("see CLAUDE.md.ref\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: CLAUDE.md" in res["detail"]
+
+
+def test_instruction_files_lists_each_extra_by_project_name(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo)
+    other = root / "other"
+    other.mkdir()
+    (other / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    (other / "AGENTS.md").write_text("pointer\n", encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {proj.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: P\n  a:\n    path: {other.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: A\n", encoding="utf-8")
+    (proj / "AGENTS.md").write_text("pointer\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and res["detail"] == "a: AGENTS.md; p: AGENTS.md"
+
+
+def test_instruction_files_accepts_an_upstream_agents_md_named_by_the_marker_line(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="- Upstream file kept: `AGENTS.md` (his instructions, never edited here)\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    assert doctor.check_instruction_files(root)["level"] == doctor.OK
+
+
+def test_instruction_files_warns_on_an_agents_md_the_ref_file_does_not_name_as_upstream(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo, ref_text="Rules only.\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: AGENTS.md" in res["detail"]
+
+
+def test_instruction_files_prose_naming_upstream_does_not_exempt_the_file(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="Never edit `AGENTS.md` here: it is upstream's\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: AGENTS.md" in res["detail"]
+
+
+def test_instruction_files_deleted_upstream_claude_md_line_does_not_exempt_it(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="- Upstream's `CLAUDE.md` is deleted here on purpose.\n")
+    (proj / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and res["detail"] == "p: CLAUDE.md"
+
+
+def test_instruction_files_check_runs_right_after_projects_yaml():
+    import doctor
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_projects_yaml") + 1] == "check_instruction_files"
+
+
 # ── SIMP-D1-139: an entry with no branch: is normal (project layer) ──────────
 
 def test_projects_yaml_accepts_a_branchless_entry_and_still_warns_on_a_missing_path(fake_repo):
@@ -728,7 +819,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 33   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks
+    assert len(doctor.CHECKS) == 35   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check
 
 
 def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):
@@ -1832,3 +1923,98 @@ def test_venv_ok_names_both_requirement_files(fake_repo, monkeypatch):
     monkeypatch.setattr(session_digest, "_check_venv_drift", lambda: [])
     res = doctor.check_venv(root)
     assert (res["level"], res["detail"]) == (doctor.OK, "deps match requirements.txt and requirements-dev.txt")
+
+
+# SIMP-D2-207: run_checks(skip=...) and the doctor_stop.py registration
+
+def test_run_checks_leaves_out_the_skipped_checks_and_runs_all_by_default(monkeypatch, tmp_path):
+    def check_a(root):
+        return doctor._result("a", doctor.OK, "")
+
+    def check_b(root):
+        return doctor._result("b", doctor.WARN, "")
+    monkeypatch.setattr(doctor, "CHECKS", [check_a, check_b])
+    assert [r["name"] for r in doctor.run_checks(tmp_path)] == ["a", "b"]
+    assert [r["name"] for r in doctor.run_checks(tmp_path, skip=(check_b,))] == ["a"]
+    assert doctor.CHECKS == [check_a, check_b]                      # not mutated
+
+
+def test_check_hooks_fails_naming_doctor_stop_when_it_is_not_registered(tmp_path):
+    import json
+    from conftest import REPO_ROOT
+    root = tmp_path / "brainroot"
+    (root / ".claude").mkdir(parents=True)
+    data = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert doctor.check_hooks(REPO_ROOT)["level"] == doctor.OK
+    data["hooks"]["Stop"] = [e for e in data["hooks"]["Stop"] if "doctor_stop.py" not in json.dumps(e)]
+    (root / ".claude" / "settings.json").write_text(json.dumps(data), encoding="utf-8")
+    res = doctor.check_hooks(root)
+    assert res["level"] == doctor.FAIL and res["detail"] == "not registered: doctor_stop.py"
+
+
+# ── SIMP-D2-211: does Claude Code hand the SessionStart hook its CLAUDE_PID ──
+
+UUID_A = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+UUID_B = "11111111-2222-3333-4444-555555555555"
+
+
+def _start_rows(root, monkeypatch, rows):
+    """SessionStart trace rows (session id, reason) in <root>/database/hooks.db, oldest first."""
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "DB_PATH", root / "database" / "hooks.db")
+    for sid, reason in rows:
+        hook_state.log_event("session_digest", sid, "session_start", "recorded", reason=reason)
+
+
+def test_tab_project_check_runs_beside_hook_events():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_hook_events") + 1] == "check_tab_project"
+
+
+def test_tab_project_with_no_hooks_db_or_no_clear_is_ok(fake_repo, monkeypatch):
+    root = fake_repo()
+    res = doctor.check_tab_project(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "tab project", doctor.OK, "no hooks.db yet (created on first hook run)")
+    _start_rows(root, monkeypatch, [(UUID_A, "source=startup pid=missing project=none why=setting")])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "no /clear seen in 7 days")
+
+
+@pytest.mark.parametrize("reason", ["source=clear pid=missing project=alpha why=no-process-key",
+                                    "source=clear pid=82124 project=alpha why=no-process-key"])
+def test_tab_project_warns_when_the_newest_clear_had_no_usable_pid(fake_repo, monkeypatch, reason):
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_B, "source=clear pid=4321 project=alpha why=inherited"),
+                                    (UUID_A, reason)])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN,
+        "Claude Code did not hand the SessionStart hook a usable CLAUDE_PID: a tab takes the machine setting "
+        "at /clear (SIMP-D2-211)",
+        "check the newest session_digest / session_start row in database/hooks.db")
+
+
+def test_tab_project_names_the_why_of_the_newest_real_clear(fake_repo, monkeypatch):
+    """A hand-run hook's made-up session id is not a real session: it is skipped."""
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_A, "source=clear pid=missing project=alpha why=no-process-key"),
+                                    (UUID_B, "source=clear pid=4321 project=alpha why=pending"),
+                                    ("s9", "source=clear pid=missing project=beta why=no-process-key"),
+                                    (UUID_A, "source=compact pid=missing project=beta why=no-process-key")])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "newest /clear had CLAUDE_PID (why=pending)")
+
+
+def test_tab_project_ignores_rows_older_than_7_days_and_never_fails(fake_repo, monkeypatch):
+    import sqlite3
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_A, "source=clear pid=missing project=alpha why=no-process-key")])
+    con = sqlite3.connect(root / "database" / "hooks.db")
+    con.execute("UPDATE hook_events SET created_at = datetime('now', '-8 days')")
+    con.commit()
+    con.close()
+    assert doctor.check_tab_project(root)["detail"] == "no /clear seen in 7 days"
+    (root / "database" / "hooks.db").unlink()
+    (root / "database" / "hooks.db").write_bytes(b"not a database at all, just bytes" * 20)
+    assert doctor.check_tab_project(root)["level"] != doctor.FAIL

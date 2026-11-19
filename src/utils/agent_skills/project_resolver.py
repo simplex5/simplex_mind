@@ -22,18 +22,26 @@ Functions:
     is_valid_project_name(name)  -> a slug registered in projects.yaml
     use_session(session_id)      -> pin this process to a session (hooks only)
     active_source()              -> which step below gave the active project
+    choose_session_project(...)  -> the project a new session takes at SessionStart
+                                    (pure; the digest and the relay share it)
 
 The active project is answered in this order (project layer spec 1.7, SIMP-D1-121):
     1. The pinned session's stamp: the `project` the SessionStart hook recorded
        in hooks.db. Only hooks pin a session (use_session), from their input.
     2. The SIMPLEX_PROJECT environment variable, which the SessionStart hook
        exports to the agent's shell for shell-run brain tools.
-    3. The `active_project` setting in database/config.json.
+    3. The `active_project` setting in database/config.json, skipped for a
+       session whose SessionStart stamp exists and names no project (SIMP-D2-211):
+       that session stays without a project whatever the setting says now. The
+       session is the pinned one, else, for a shell-run tool no hook pinned, the
+       one CLAUDE_CODE_SESSION_ID names (used for this check only, never for
+       step 1). The stamp is read read-only and only when this step would
+       answer; no stamp, no hooks.db or an unreadable one leaves the step as it was.
     4. The current simplex_mind git branch, matched against each project's
        `branch:` field in projects.yaml (branch mode). On master, none.
 A name at steps 1-3 that is not a registered project is ignored with one
-WARN line on stderr. Steps 1 and 2 exist only when the setting was set at
-session start, so with no setting every answer is the branch, as before.
+WARN line on stderr. Steps 1 and 2 exist only when the session started with a
+project, so with no setting every answer is the branch, as before.
 
 Resolution order for ticket DB:
     1. Explicit target (project name)
@@ -304,6 +312,79 @@ def _stamped_project() -> Optional[str]:
     return project
 
 
+def _rule_stamp() -> Optional[str]:
+    """The stamp of the session step 3 is about (SIMP-D2-211), read read-only:
+    None when there is none (no session, no hooks.db, no row, or anything that
+    cannot be read: fail-open), "" for a stamp that names no project, else the
+    name it holds. The session is the pinned one, else the one
+    CLAUDE_CODE_SESSION_ID names, spelt as use_session spells it. hooks.db is
+    opened read-only, never created or migrated, so a shell-run ticket command
+    keeps working when it is missing or broken."""
+    sid = _session_id
+    if not sid:
+        sid = re.sub(r"[^A-Za-z0-9_-]", "_", os.environ.get("CLAUDE_CODE_SESSION_ID") or "")[:64]
+    if not sid:
+        return None
+    try:
+        import sqlite3
+        path = Path(_hook_state().DB_PATH)
+        if not path.is_file():
+            return None
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                               (sid, "session")).fetchone()      # hook_state.SESSION_HOOK
+        finally:
+            conn.close()
+        if not row:
+            return None
+        state = json.loads(row[0])
+        if not isinstance(state, dict):
+            return None
+        project = state.get("project")
+        return project if isinstance(project, str) and project else ""
+    except Exception:
+        return None
+
+
+# SessionStart sources after which a new session inherits its tab's project
+# (SIMP-D2-211): a /clear, and a compaction that brings a new session id.
+_INHERITING_SOURCES = ("clear", "compact")
+
+
+def choose_session_project(source: str, has_process_key: bool, read=None):
+    """The project a new session takes at SessionStart (SIMP-D2-211), from the
+    payload's `source`, whether this hook run has a process key
+    (hook_state.process_key) and the process record read
+    (hook_state.read_process_record: (status, record)). Pure: no I/O, no
+    environment. Returns (choice, why): choice is a project name, "" (no
+    project) or None ("take the setting"); why is the trace row's word.
+      clear/compact, no process key            -> None, no-process-key
+      clear/compact, record unreadable         -> None, record-unreadable
+      clear/compact, no record                 -> None, no-record
+      clear, the record has a `pending` key    -> pending ("" = no project), pending
+      clear (no pending) or compact, `current` -> current, inherited
+      clear/compact, neither key               -> None, no-record
+      any other source                         -> None, setting
+    A compaction never takes the waiting switch: it is the same conversation.
+    The caller then turns a name that is not a registered project into the
+    setting (why `unregistered`) and "take the setting" into today's rule."""
+    if source not in _INHERITING_SOURCES:
+        return None, "setting"
+    if not has_process_key:
+        return None, "no-process-key"
+    status, record = read if isinstance(read, tuple) and len(read) == 2 else ("none", {})
+    if status == "unreadable":
+        return None, "record-unreadable"
+    if status != "ok" or not isinstance(record, dict):
+        return None, "no-record"
+    if source == "clear" and isinstance(record.get("pending"), str):
+        return record["pending"], "pending"
+    if isinstance(record.get("current"), str):
+        return record["current"], "inherited"
+    return None, "no-record"
+
+
 def _checked(source: str, name) -> Optional[Dict[str, Any]]:
     """The config of `name` when it is a registered project; else None, with
     one WARN line per process for this (source, name)."""
@@ -335,17 +416,19 @@ def _resolve():
     if setting:
         cfg = _checked("database/config.json active_project", setting)
         if cfg:
-            if _session_id and not stamped and not _no_stamp_logged:
-                # A hook with no project in its session's stamp (it ran before
-                # SessionStart, or the session predates the setting): spec 4.4.1
-                # says the live setting is used and hooks.db says so.
-                _no_stamp_logged = True
-                try:
-                    _hook_state().log_event("project_resolver", _session_id, "resolve", "no-stamp",
-                                            reason=f"no session stamp: using setting {setting}")
-                except Exception:
-                    pass
-            return cfg, "setting"
+            stamp = _rule_stamp()
+            if stamp != "":         # a stamp naming no project skips this step (SIMP-D2-211)
+                if _session_id and stamp is None and not _no_stamp_logged:
+                    # A hook whose session has no stamp at all (it ran before
+                    # SessionStart): spec 4.4.1 says the live setting is used
+                    # and hooks.db says so.
+                    _no_stamp_logged = True
+                    try:
+                        _hook_state().log_event("project_resolver", _session_id, "resolve", "no-stamp",
+                                                reason=f"no session stamp: using setting {setting}")
+                    except Exception:
+                        pass
+                return cfg, "setting"
     current = _get_current_branch()
     if current:
         for cfg in load_projects().values():

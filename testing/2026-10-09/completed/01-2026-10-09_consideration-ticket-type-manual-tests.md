@@ -4,12 +4,12 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-09_consideration-ticket-type-manual-tests_reviewed.md`. SIMP-D2-157
 closes only on your marks; section H holds four questions only you can answer.
 
-**Verified against:** 239114bfe2f2d99d7bee780675f7dbde75dc7211; steps P3, E1, F2 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
+**Verified against:** 239114bfe2f2d99d7bee780675f7dbde75dc7211; steps P3, E1, F2 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); re-pointed on 2026-11-17 at develop cdc2b95, where the feature now lives (P1, P2, P3, E1, F1, F2, F3, G1, H1 corrected, H4 moved to Known limits; SIMP-D2-214)
 **Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_migrate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/doctor.py, scripts/statusline.sh, CLAUDE.md, AGENTS.md, AGENT_PROTOCOL.md, .claude/agents/gameplay-implementer.md, .claude/agents/playtest-verifier.md, .claude/agents/code-reviewer.md
-**Branch under test:** feature/SIMP-D2-157-consideration-type — this check is only valid on
-a checkout that carries the code (a different branch runs different code). That checkout is
-the side folder `H:/projects/simplex_mind_wt157`. Your main checkout `H:/projects/simplex_mind`
-stays on whatever branch it is on; nothing here asks you to switch it.
+**Branch under test:** develop — this check is only valid on a checkout that carries the code
+(a different branch runs different code). The feature was merged; `develop` and `master` both
+carry it. The old side folder `H:/projects/simplex_mind_wt157` holds the branch from before the
+history rewrite and is no longer used here.
 
 **What this round does and does not touch.** Sections A to D create and change tickets — in a
 throwaway sandbox, never in your real ticket databases. The sandbox is a copy of the
@@ -29,22 +29,22 @@ Claude session. Every block starts with `. /tmp/sx157/env.sh`, which defines `sx
 the ticket ids earlier steps saved, so a new window is fine at any point.
 
 - [ ] **P1.** Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with
-      `(venv)`), and the side folder on the branch that carries the code:
+      `(venv)`), on the branch that carries the code:
       ```
       cd /h/projects/simplex_mind && source venv/Scripts/activate
-      git -C /h/projects/simplex_mind_wt157 branch --show-current
-      git -C /h/projects/simplex_mind_wt157 show HEAD:src/utils/agent_skills/tickets/ticket_db.py | grep -c "^VALID_TYPES.*consideration"
+      git branch --show-current
+      git show HEAD:src/utils/agent_skills/tickets/ticket_db.py | grep -c "^VALID_TYPES.*consideration"
       ```
-      Pass: `feature/SIMP-D2-157-consideration-type`, then `1`.
+      Pass: `develop`, then `1`.
       Fail: another branch name, or `0`. Paste it and stop.
       PowerShell activates with `venv\Scripts\Activate.ps1`. Inside a Claude session the venv
       is not active: `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] **P2.** Build the sandbox. Running this again at any time wipes it and starts clean
       (then begin again at A1).
       ```
-      rm -rf /tmp/sx157 && mkdir -p /tmp/sx157/copies /tmp/sx157/home/Temp
-      git -C /h/projects/simplex_mind_wt157 archive HEAD src | tar -x -C /tmp/sx157
-      git -C /h/projects/simplex_mind_wt157 show HEAD:scripts/statusline.sh > /tmp/sx157/statusline.sh
+      rm -rf /tmp/sx157 && mkdir -p /tmp/sx157/copies /tmp/sx157/home/<user>
+      git -C /h/projects/simplex_mind archive HEAD src | tar -x -C /tmp/sx157
+      git -C /h/projects/simplex_mind show HEAD:scripts/statusline.sh > /tmp/sx157/statusline.sh
       git init -q -b demo /tmp/sx157 && git -C /tmp/sx157 config core.fsmonitor false
       printf '%s\n' 'machine: D2' 'projects:' '  demo:' "    path: $(cygpath -m /tmp/sx157)" '    ticket_prefix: DEMO' '    branch: demo' > /tmp/sx157/projects.yaml
       printf '%s\n' 'SB=/tmp/sx157' 'PY=/h/projects/simplex_mind/venv/Scripts/python.exe' 'export PATH="/h/projects/simplex_mind/venv/Scripts:$PATH"' 'sx() { "$PY" "$SB/src/simplex_cli/__main__.py" "$@"; }' 'newid() { sed -n "s/^OK \(DEMO-[A-Z0-9]*-[0-9]*\) created.*/\1/p"; }' 'touch "$SB/ids"; . "$SB/ids"' > /tmp/sx157/env.sh
@@ -53,10 +53,11 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       sx project list
       "$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); import project_resolver as p; print('sx keeps tickets in', p.get_ticket_db_path())" "$SB/src/utils/agent_skills"
       ```
-      Pass: three lines —
+      Pass: among the lines (two header lines, `active_project: ...` and `* = this tab's project: ...`,
+      print first) —
       `* demo  (branch demo, prefix DEMO)`
       `  simplex_mind  (branch master, prefix SIMP)`
-      `sx keeps tickets in C:\Users\TETR4_\AppData\Local\Temp\sx157\database\tickets.db`
+      `sx keeps tickets in C:\Users\<user>\AppData\Local\Temp\sx157\database\tickets.db`
       <!-- src: cli.py _project_list; project_resolver.py get_ticket_db_path -->
       Fail: a project other than `demo` and `simplex_mind` in the list, or a tickets path
       outside `Temp\sx157`. Paste it and stop — do not run section A.
@@ -70,12 +71,12 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       "$PY" "$SB/proof.py" live | tee "$SB/live_before.txt"
       ```
       Pass: two lines shaped
-      `SIMP version 5 | tickets 157 | findings 7 | considerations 0 | DEMO rows 0`
-      `ANML version 5 | tickets 1002 | findings 56 | considerations 0 | DEMO rows 0`
-      : the ticket and finding numbers will be whatever your databases hold today; both lines
-      must say `considerations 0` and `DEMO rows 0`. They say `version 5`: the merge a24d64b
-      already upgraded the real databases (it was `version 4` when this was written).
-      Fail: a traceback, or a number above 0 after `considerations` or `DEMO rows`.
+      `SIMP version 7 | tickets 214 | findings 241 | considerations 1 | DEMO rows 0`
+      `ANML version 7 | tickets 1015 | findings 306 | considerations 3 | DEMO rows 0`
+      (2026-11-17): the numbers will be whatever your databases hold today, `version 7` on
+      both, and both lines must end `DEMO rows 0`. Real considerations exist since the type
+      went live, so `considerations` is above 0.
+      Fail: a traceback, or a number above 0 after `DEMO rows`.
       Paste it and stop.
       Write the ANML line here: ____
 
@@ -230,7 +231,7 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
       real statusline's state is not touched.
       ```
       . /tmp/sx157/env.sh
-      rm -f "$SB/home/Temp/claude-tickets-cache-sx157.txt"
+      rm -f "$SB/home/<user>/claude-tickets-cache-sx157.txt"
       printf '{"workspace":{"current_dir":"%s"},"model":{"display_name":"Demo"}}' "$(cygpath -m "$SB")" | HOME="$SB/home" LOCALAPPDATA="$(cygpath -w "$SB/home")" bash "$SB/statusline.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "TICKETS|DONE|AWAITING"
       ```
       Pass: `TICKETS  sx157  2 active   C:0  H:0  M:2  L:0   ·  3 considerations`
@@ -249,7 +250,7 @@ the ticket ids earlier steps saved, so a new window is fine at any point.
 - [ ] **D4. The statusline follows.**
       ```
       . /tmp/sx157/env.sh
-      rm -f "$SB/home/Temp/claude-tickets-cache-sx157.txt"
+      rm -f "$SB/home/<user>/claude-tickets-cache-sx157.txt"
       printf '{"workspace":{"current_dir":"%s"},"model":{"display_name":"Demo"}}' "$(cygpath -m "$SB")" | HOME="$SB/home" LOCALAPPDATA="$(cygpath -w "$SB/home")" bash "$SB/statusline.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -E "TICKETS|DONE|AWAITING"
       ```
       Pass: `TICKETS  sx157  3 active   C:0  H:0  M:3  L:0   ·  2 considerations`
@@ -267,14 +268,14 @@ databases inside the sandbox and upgrades the copies.
       "$PY" "$SB/proof.py" migrate "$SB"
       ```
       Pass: two lines shaped
-      `SIMP copy: version 5 -> 5 | tickets 157 -> 157 | findings 7 -> 7 | rows kept: yes`
-      `ANML copy: version 5 -> 5 | tickets 1002 -> 1002 | findings 56 -> 56 | rows kept: yes`
-      (`5 -> 5` because the real databases were already upgraded by the merge a24d64b; the
-      4 -> 5 upgrade itself is covered by the test_migration_5 tests in F2.)
+      `SIMP copy: version 7 -> 7 | tickets 214 -> 214 | findings 241 -> 241 | rows kept: yes`
+      `ANML copy: version 7 -> 7 | tickets 1015 -> 1015 | findings 306 -> 306 | rows kept: yes`
+      (`7 -> 7` because the real databases were upgraded long ago, to version 5 by this
+      feature and on to 7 since; the 4 -> 5 upgrade itself is covered by the migration tests in F2.)
       — your numbers may differ from these; on each line the number before and after each
       arrow must match, and both lines must end `rows kept: yes`.
       <!-- src: ticket_db.py _migration_5_consideration_type, get_connection -->
-      Fail: `rows kept: NO`, a traceback, or a version other than 5 after the arrow.
+      Fail: `rows kept: NO`, a traceback, or a version other than 7 after the arrow.
 
 ## F. Health check and the automated tests
 
@@ -284,26 +285,25 @@ databases inside the sandbox and upgrades the copies.
       sx doctor 2>/dev/null | grep "closure-guard"
       ```
       Pass:
-      `[ OK ] closure-guard: v5 schema (origin, user_facing/checklist, findings/groups/merged, consideration type): brain, demo`
+      `[ OK ] closure-guard: v7 schema (origin, user_facing/checklist, findings/groups/merged, consideration type, size, fast_base): brain, demo`
       <!-- src: doctor.py check_closure_guard -->
       Fail: `[WARN]` on that line, or `v4 schema`.
 - [ ] **F2. The ticket tests pass on the new code.** Takes about 20 seconds.
       ```
-      cd /h/projects/simplex_mind_wt157 && /h/projects/simplex_mind/venv/Scripts/python.exe -m pytest tests/test_ticket_db.py tests/test_ticket_list.py tests/test_ticket_findings.py tests/test_closure_guard.py tests/test_session_digest.py; cd /h/projects/simplex_mind
+      cd /h/projects/simplex_mind && source venv/Scripts/activate && python -m pytest tests/test_ticket_db.py tests/test_ticket_list.py tests/test_ticket_findings.py tests/test_closure_guard.py tests/test_session_digest.py
       ```
-      Pass: the last line reads `191 passed in` followed by a time (183 when this was written; tests were added since).
+      Pass: the last line reads `312 passed in` followed by a time (183 when this was written; tests were added since; 312 on develop at cdc2b95).
       Fail: any `failed` or `error` in the last line.
 - [ ] **F3. Your live statusline is the new version.**
       ```
-      diff <(git -C /h/projects/simplex_mind_wt157 show HEAD:scripts/statusline.sh) ~/.claude/statusline.sh && echo "live statusline is the new version"
+      diff <(git -C /h/projects/simplex_mind show develop:scripts/statusline.sh) ~/.claude/statusline.sh && echo "live statusline is the new version"
       ls ~/.claude/statusline.sh.bak-2026-10-09
       ```
       Pass: `live statusline is the new version`, then the backup's path.
       Fail: lines starting `<` or `>`, or `No such file` for the backup.
 
-      **Expected, do not report:** the statusline at the bottom of your Claude window looks
-      the same as before. No real ticket is a consideration yet, and the count appears only
-      when there is at least one.
+      **Expected, do not report:** the live statusline has moved on since this feature (it is
+      develop's copy, compared here); the backup from 2026-10-09 is the one from before it.
 
 ## G. Nothing real was touched, and the sandbox goes away
 
@@ -316,8 +316,8 @@ databases inside the sandbox and upgrades the copies.
       Fail: lines starting `<` or `>`. Paste them.
 
       **Expected, do not report:** if a Claude session created or closed a real ticket
-      between P3 and now, a ticket number differs. `version 4`, `considerations 0` and
-      `DEMO rows 0` must still be on both lines.
+      between P3 and now, a ticket number differs. `version 7` and `DEMO rows 0` must still be
+      on both lines.
 - [ ] **G2. Remove the sandbox.**
       ```
       rm -rf /tmp/sx157 && ls /tmp/sx157 2>/dev/null | wc -l
@@ -328,7 +328,7 @@ databases inside the sandbox and upgrades the copies.
 
 - [ ] **H1. Read the rule the agents will follow.**
       ```
-      git -C /h/projects/simplex_mind_wt157 show HEAD:CLAUDE.md | grep -A 19 "The relevance test comes first"
+      git -C /h/projects/simplex_mind show develop:CLAUDE.md | grep -A 19 "The relevance test comes first"
       ```
       It prints the paragraph that now sits ahead of the new-bug test: a bug, placeholder-only,
       or a consideration.
@@ -343,13 +343,6 @@ databases inside the sandbox and upgrades the copies.
       `tickets:` line. The session digest and the statusline leave them out.
       - [ ] Leave it counting everything.
       - [ ] Make it match the digest and the statusline.
-- [ ] **H4. Merging.** On your marks this goes to `develop`, then `master`, then the project
-      branches, in one sitting (the ticket databases upgrade the first time new code opens
-      them, and a branch still on the old code would then count considerations as open).
-      Which project branches get it?
-      - [ ] `animal-town` only (the others when you next work on them).
-      - [ ] All four: `animal-town`, `dlss5`, `gta4-debug`, `florida-property-tax`.
-      - [ ] Other: ____
 
 ## Dev-command appendix
 
@@ -368,20 +361,20 @@ database for writing.
 | `sx ticket merge <CHILD> --into <PARENT>` | Folds one sandbox ticket into another <!-- src: ticket_merge.py main --> |
 | `sx digest` | Prints the session digest for the sandbox <!-- src: session_digest.py generate_digest --> |
 | `sx doctor` | Health check of the sandbox <!-- src: doctor.py main --> |
-| `printf '{...}' \| HOME=... LOCALAPPDATA=... bash "$SB/statusline.sh"` | Renders the new statusline for the sandbox; its scratch files go to `$SB/home/Temp` |
-| `diff <(git ... show HEAD:scripts/statusline.sh) ~/.claude/statusline.sh` | Compares your live statusline with the committed one, read-only |
+| `printf '{...}' \| HOME=... LOCALAPPDATA=... bash "$SB/statusline.sh"` | Renders the new statusline for the sandbox; its scratch files go to `$SB/home/<user>` |
+| `diff <(git ... show develop:scripts/statusline.sh) ~/.claude/statusline.sh` | Compares your live statusline with the committed one, read-only |
 | `"$PY" "$SB/proof.py" live` | Reads your two real ticket databases, read-only |
 | `"$PY" "$SB/proof.py" migrate "$SB"` | Copies them into the sandbox (read-only on the real files) and upgrades the copies |
 | `python -m pytest tests/...` | Runs the automated ticket tests against temporary databases |
-| `git -C <folder> branch / show / archive` | Reads the side folder's committed code |
+| `git branch / show / archive` | Reads the brain's committed code |
 
 ## Known limits — not covered by this round
 
-- **Your real databases are not upgraded here.** That happens after the merge, the first time
-  the new code opens each one. E1 shows it on copies.
+- **Merging is done.** The feature is on `develop` and `master`, and every real ticket database
+  was upgraded the first time the new code opened it (E1 shows the upgrade on copies). The old
+  merge question (H4: which project branches) is gone: the brain's project branches were archived
+  by the project-layer migration.
 - **The health check's `tickets:` line** still counts open considerations (question H3).
-- **The statusline's reference copy in your main checkout** (`scripts/statusline.sh`) is the
-  old one until the merge; the live copy is ahead of it until then.
 - **The live statusline also picked up two older repo changes it had missed** (a macOS
   credentials fix and leaving merged tickets out of the active count). They were in the repo
   copy since early October and never copied to the live file.

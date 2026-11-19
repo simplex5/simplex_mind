@@ -35,7 +35,7 @@ Every reply is an outline, never prose paragraphs:
   the command that pushes it.
 - Step-by-step instructions keep the one-step protocol below; the step's what, exact command,
   success and failure are bullets.
-- The Response Summary footer is unchanged.
+- The reply ends with the Response Summary footer, which keeps its own layout (a code block).
 
 For all questions you ask the user, immediately elaborate on the choices in layman's terms
 so they understand clearly what you're suggesting.
@@ -83,6 +83,74 @@ no keyword list catches them, so you recognise them yourself. Full text: `subcon
 
 ---
 
+## Modes (SIMP-D2-206, user decisions 2026-11-16)
+
+Every task runs in one of four modes. **Quick is the default**, in every project and for the
+brain's own code. The user changes the mode by starting a message with a mode word (`careful`,
+`debug`, `talk`, `quick`) as a command: the word then a colon (`careful: fix X`), or the word alone
+on the first line. Nothing else is typed or memorized, and the agent never asks which mode to use:
+the footer of every reply names the mode in use and the words that change it (Response Summary).
+
+- **Only those two forms switch (SIMP-D2-207, user correction 2026-11-16).** A message that starts
+  with a mode word as ordinary speech (`quick question about X`, `careful, that deletes the
+  database`, `debug the login`) switches nothing, and a mode word in the middle of a message
+  (`it crashes in debug mode`) never changes the session's mode. A clear request inside a sentence
+  (`build this in careful mode`) is honoured for that task only, as when the agent raises Careful,
+  and the footer says `careful (you asked for it for this task)`.
+- **The hooks confirm it (SIMP-D2-207).** A switch prints `[mode: careful - you typed it]` in the
+  terminal and tells the agent in one injected `<mode>` line; a mode word that did not switch prints
+  `[mode: unchanged - ...]` with the form to type. An edit while the mode is talk prints
+  `[mode: talk - this edit is outside talk mode]` once, and an edit of a registered hook or guard, of
+  `.claude/settings.json` or of `tickets/ticket_db.py` with no sized ticket touched this session
+  prints `[mode: <file> is on the careful list - ...]` once, unless the user typed `quick`. Neither
+  blocks. A word in all capitals (a pasted `DEBUG:` log line) is never a mode command.
+
+| | Quick (default) | Careful | Debug | Talk |
+|---|---|---|---|---|
+| Starts when | every task, on its own | the user types `careful`, or the agent raises it (below) | the user types `debug` | the user types `talk` |
+| Ticket | yes | yes, with a size S/M/L | yes, a bug | none |
+| Who builds | the agent, directly | an implementer agent from a brief | nobody until the user has seen the cause | nobody |
+| Tests | the ones touching the change | focused, then the whole suite | a reproduction of the symptom | none |
+| Review, fix rounds | none | yes | none | none |
+| Checklist | none | yes, when the user would see the change | none | none |
+| Commit | after each change | after each reviewed piece | after the fix | none |
+| Closes on | the user's word in chat | the user's marked checklist | the user's word that the symptom is gone | nothing to close |
+
+- **A typed mode stays on** until the user types another mode word or the session ends. Every new
+  session starts in Quick.
+- **The agent raises Quick to Careful on its own for exactly four kinds of work**, and for nothing
+  else: a database schema or migration change; a change to a hook or a guard; anything being merged
+  to `master`; anything that deletes data or files that are not the agent's own scratch. The footer
+  says which kind, the raise covers only that ticket, and the user's `quick` overrules it.
+- **A Careful ticket** carries a size (`ticket_update.py --size S|M|L`) and follows Delegated Work and
+  User-Facing Changes Ship With a Checklist. A Quick ticket carries none and is not marked
+  `--user-facing`: the agent guard refuses an implementer or a reviewer on an unsized ticket, and
+  closure guard rule 2 never applies to it.
+- **"Review this"** on a Quick ticket sizes it and runs the Careful review on its commits.
+- **Debug:** the ticket is a bug, and "The user reports a bug" (Moments that change the answer)
+  applies. Nothing is edited until the user has seen the cause; the fix then runs as Quick or
+  Careful, and the reply says which.
+- **Talk:** no edit, no ticket, no commit. A decision the user makes in Talk still goes to memory.db.
+- **The ticket type is inferred** from the request (bug, feature, task, improvement, documentation,
+  consideration); no prefix is typed.
+- **On in every mode:** the ticket gate, the push, delete and install guards, closure guard rule 1 (a
+  bug the user reported closes only on the user's words), decisions and rulings to memory.db,
+  findings on the ticket, a `HAND-OVER:` note before a clear.
+- **A project's ref file can require more than Quick.** A delegation or review protocol it marks
+  MANDATORY stands for that project (Instruction precedence).
+- **Brain work in Quick is checked by doctor and CI in place of checklists.** The `doctor_stop.py` Stop hook
+  runs doctor's checks (all but the GitHub login check) after every reply of a session with no active
+  project, and after a reply that edited a brain file in a project session, and prints
+  `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <failing checks>; run simplex doctor]`
+  (SIMP-D2-207). A brain file changed through a shell command in a project session is not seen: the
+  agent runs `simplex doctor` itself then and puts its `RESULT:` line in the footer's notes.
+  `simplex ci` runs before every brain push and never per change.
+
+(The jam entry of 2026-11-15 was built this way: 37 tickets in one day for 570M tokens, 1.8% of them
+subagents, against 349M to 565M tokens for one normal delegated session, 82-92% of them subagents.)
+
+---
+
 ## Session Start Protocol
 
 At the start of every new session (these steps are all of it: no memory or ticket command is
@@ -117,8 +185,9 @@ run besides, the digest and per-prompt recall carry both):
    ```
 
 2. **Load project config:**
-   The SessionStart hook resolves the active project (the local `active_project` setting when set,
-   shown as a `Project:` line under the digest's Branch line; otherwise the `projects.yaml` entry whose
+   The SessionStart hook resolves the active project (this session's project: the local `active_project`
+   setting at a fresh start, the tab's own project after a `/clear` or a compaction (SIMP-D2-211), shown as a
+   `Project:` line under the digest's Branch line; otherwise the `projects.yaml` entry whose
    `branch:` matches the current simplex_mind git branch) and injects `<path>/<ref_file>` verbatim into the
    digest under a `[ref-file: <path> injected — N lines]` marker (SIMP-D2-062). Follow those
    project-specific instructions for the remainder of the session. Claude Code passes at most
@@ -130,8 +199,9 @@ run besides, the digest and per-prompt recall carry both):
    and run `doctor.py`.
    The injected copy is a session-start snapshot; the protocol gate demands a re-read if the file
    changes mid-session, and prints `[branch-drift: …]` on every prompt if the checkout branch
-   changes (SIMP-D2-061 — branch switches are session boundaries), or `[setting-drift: …]` if the
-   setting changes (SIMP-D1-121).
+   changes (SIMP-D2-061 — branch switches are session boundaries), or
+   `[setting-drift: this tab moves to <Y> at /clear]` while `simplex project use` run in this tab waits for
+   its `/clear` (SIMP-D2-211; a switch made in another tab or terminal says nothing here).
    **On `master` or `develop` with no setting:** no project is active — report that and proceed with simplex_mind brain tools only (SIMP tickets).
 
 3. **Greet the user — the first reply of every session:**
@@ -169,7 +239,12 @@ projects:
   fixed at session start when the setting below is set; `SIMPLEX_PROJECT`, exported into the agent's
   shell at session start; the `active_project` setting in the local `database/config.json`; and last
   the current simplex_mind git branch (whichever project's `branch:` matches). With no setting the
-  branch alone decides, exactly as before (**branch mode**).
+  branch alone decides, exactly as before (**branch mode**). A session that started with no project
+  keeps none, whatever the setting says (SIMP-D2-211).
+- **A tab keeps its project** (one running Claude Code, SIMP-D2-211): across `/clear` and a compaction.
+  It is recognised by `CLAUDE_PID`, the Claude Code process id (not a documented variable); when a hook
+  does not get it, a `/clear` takes the setting as before and the SessionStart row in hooks.db says
+  `pid=missing`. A fresh `claude` starts on the last project switched to; a resumed session keeps its project.
 - A project still in branch mode has a dedicated `branch` in simplex_mind (until its migration
   to the project layer archives it); a project added since C13a has none.
 - **To switch projects:** `simplex project use <name>` writes the setting and generates the project's agents,
@@ -177,9 +252,17 @@ projects:
   old brain branch still carries more than its systems.md section). Each session uses only its own project's
   `<project>--` agents and skills: the others are listed but refused, and a branch-mode session uses none.
   `simplex project use --clear` clears the
-  setting only; `simplex project clean <name>|--all` removes generated files. Start a new session after either (`/clear` or a fresh `claude`; a resumed session keeps its project). A mid-session change raises `[setting-drift: …]`.
-  Branch mode stays reachable: the way back is `simplex project use --clear`, then `simplex project clean --all`,
-  then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
+  setting only, and it or `simplex project use <other>` is all leaving a project needs. `simplex project clean <name>|--all`
+  removes generated files: only right before a `git checkout` of a brain branch, on the user's word; it refuses while
+  a session of that project was active in the last 24 hours unless `--user-confirmed "<the user's words>"` is passed
+  (SIMP-D1-259). To switch a tab, run the command
+  inside it (`! simplex project use <name>`, or ask the agent), then `/clear`: the command records that tab's
+  waiting switch, and `[setting-drift: this tab moves to <name> at /clear]` shows only in that tab until then.
+  The same command in a separate terminal changes only what new sessions start on; other open tabs keep their
+  project. A waiting switch survives a compaction; a `/resume` typed in that tab, or closing the tab, forgets it
+  (run the command again).
+  Branch mode stays reachable: the way back is `simplex project use --clear`, then on the user's word
+  `simplex project clean --all`, then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
   branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
 - **To add a project** (SIMP-D1-139): `simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]`
   registers it with no `branch:` and creates its ref file, `simplex-systems.md` and ticket database in the project's own
@@ -198,6 +281,15 @@ Claude Code, Codex, Cursor, Windsurf — reads that same file. The filename is c
 indirection is what matters, and one key means two agents can never disagree about which file
 is authoritative. There is no per-agent project instruction file, and adding one would mean
 changing this schema.
+
+**Every project folder is uniform: its ref file is its only instruction file** (SIMP-D1-242, user
+decision 2026-11-13). Claude Code and every other agent are launched only from simplex_mind, never
+inside a project folder, so a project holds no `CLAUDE.md`, `AGENTS.md` or pointer file beside its
+ref file, and nothing plans for a launch from inside a project. The one exception is an upstream's
+file in a fork (Capitalisman's `AGENTS.md`), which the project's ref file marks with the line
+``- Upstream file kept: `AGENTS.md` ``. A second instruction file found in a project is never simply deleted:
+its facts that are still true in the code are cherry-picked into the ref file first (checked against the code,
+not copied), then the file is removed in the same commit (user decision 2026-11-13).
 
 So **a project ref file carries project FACTS, not agent workflow.** Facts stay true whichever
 agent reads them: paths, git rules and branch names, tech stack and versions, engine/meta-file
@@ -258,10 +350,10 @@ simplex project db setup <name>    # a commit_db project: shows the .gitignore, 
 simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVACY.md)
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
 simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   # registers a project the project-layer way: projects.yaml entry with no branch, its ref file, simplex-systems.md and ticket database in its own folder when missing; never a brain branch or a commit (SIMP-D1-139)
-simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); then start a new session
-simplex project clean <name>       # removes one generated project's files (--all: every one); back to branch mode: project use --clear, project clean --all, git checkout <branch>
+simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); inside a session, also that tab's waiting switch: its next /clear starts on it, other open tabs keep theirs
+simplex project clean <name>       # removes one generated project's files (--all: every one), only before a git checkout of a brain branch, on the user's word; refused while a session of it was active in 24 h unless --user-confirmed "<the user's words>"; leaving a project needs only project use --clear or use <other>
 simplex project list
-simplex checklist audit            # pending manual-test checklists: closed citations, commits since verification
+simplex checklist audit            # this machine's pending manual-test checklists: closed citations, commits since verification (--all-machines: every machine's)
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
 simplex checklist complete <path> --result "..." --tickets <IDs>        # summary entry + move to completed/
 simplex checklist marks <results.json>             # an agent pass's results into the dashboard runner (checklist-pass skill)
@@ -286,7 +378,11 @@ simplex ci                         # local CI: tests HEAD in a fresh clone (ruff
 
 ---
 
-## User-Facing Changes Ship With a Checklist (MANDATORY — SIMP-D2-080)
+## User-Facing Changes Ship With a Checklist (Careful mode, MANDATORY there — SIMP-D2-080)
+
+**This section is Careful mode (Modes).** A Quick ticket is not marked `--user-facing`, gets no
+checklist and closes on the user's word in chat. Everything below applies to a Careful ticket, in
+the brain and in every project.
 
 A change is **user-facing** when it alters anything the user runs, reads, or sees: `simplex`
 commands and their output, the session digest, hook markers, reports and checklists,
@@ -344,8 +440,11 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
 `checklists: false` turns this whole section off for that project's tickets: closure guard
 rule 2 is skipped, `simplex checklist new` refuses, and the digest drops the pending-checklist
 line. Its user-facing work closes on the user's word in chat. Rules 1 and 3 still apply
-(a user-reported bug still needs `--user-confirmed`). Only the user sets it; the brain
-(simplex_mind) cannot turn it off. Today: `cad` only.
+(a user-reported bug still needs `--user-confirmed`). Only the user decides it; once they have,
+the agent adds the line itself to every project the decision covers, never handing the edit back as
+a manual step (SIMP-D1-263, user correction 2026-11-17). The brain (simplex_mind) has no such
+switch: its Careful work keeps its checklists and its Quick work has none (Modes). Today: the CAD
+projects.
 
 Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
 folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is
@@ -760,6 +859,41 @@ twin. `ticket_update.py` runs finding steps first (each stays recorded), then fi
 (status/priority/type/title/description), then `--note` — a closure-guard denial leaves the
 ticket's fields and notes untouched.
 
+### How a ticket is written (SIMP-D1-237, user decision 2026-11-12)
+
+Every new ticket's description, and every finding, opens with this block in plain words, before
+any file name or code reference; the same block explains a problem to the user in a reply.
+Tickets written before 2026-11-12 are not converted.
+
+- **Screen:** how the user reaches it (which tab, which button opens it).
+- **Where:** the exact row, button or field and its place on the screen (top, under the title,
+  left to right).
+- **When it happens:** the state that shows it (data loaded, a setting, a step done first); "always"
+  when nothing is needed.
+- **The problem:** what the user does and what goes wrong, in their terms. For a feature or a
+  change, **The change:** what they will see differ.
+- **How sure:** seen (on the phone, in a run), from the code, or inferred, and what is not checked.
+
+File names, line numbers and measurements come after the block, for the agents. Work with no
+screen (a brain tool, a hook) names where the user meets it instead: the command they type and the
+line of output. (The user found a finding described only by code distances impossible to place:
+"when you explain problems to me you needt o be explicit with what screen and location you're
+talking about".)
+
+### Player line (SIMP-D2-219, user decision 2026-11-17)
+
+A project's bug, feature and improvement tickets carry one line in the words of the person who plays
+or uses the product, written by the agent as a note starting `PLAYER:`. The dashboard's Devlog and
+Known issues pages copy it in place of the title (no one writes a devlog by hand; the user chose
+'option A, agents write the player line'). The brain's own SIMP tickets carry none.
+
+- **When:** at creation of a bug or improvement (what the player meets, `Resolution is not a
+  drop-down in Settings > Display.`), and when any of the three is parked at
+  `pending_user_verification` or closed `done` (what changed, `The mouse keeps turning the camera in
+  every race.`). The newest `PLAYER:` note counts.
+- **How:** `ticket_update.py --id <ID> --note "PLAYER: <one sentence>"`. No ticket id, file, class or
+  tool name in it; the words the player sees on screen, quoted as they read.
+
 ### Ambiguous ticket queries
 
 **Hard rule: When the user asks about tickets without explicitly naming a project, ask which project they mean. Do not guess or scan a default — ask first.**
@@ -767,7 +901,7 @@ ticket's fields and notes untouched.
 ### When to create tickets
 
 **Hard rule: Create a ticket before starting any work that edits files.**
-No exceptions. `question:` prefix is the only exemption.
+No exceptions. Talk mode (Modes) is the only exemption: it edits nothing.
 Machine-enforced by `tickets/pretooluse_gate.py` (PreToolUse hook): when an
 Edit/Write/NotebookEdit/MultiEdit call starts and no open/in_progress/pending_user_verification ticket in
 the routed DB has been created or touched since the session started (SIMP-D2-071 — backlog
@@ -842,7 +976,11 @@ review `ticket_list.py --group-by subject` / `--epics` when the user asks how th
 
 ---
 
-## Delegated Work (always on, SIMP-D1-079)
+## Delegated Work (Careful mode, SIMP-D1-079)
+
+**This section is Careful mode (Modes): it applies to a ticket that carries a size.** In Quick the
+orchestrator builds directly and launches no implementer and no reviewer; the record-keeping table
+below still holds for any agent it does launch (a researcher, an Explore sweep, the scribe).
 
 When work is handed to subagents, tickets.db and memory.db are the only record. Each line
 is written at the moment it happens, never in a batch at the end:
@@ -863,15 +1001,19 @@ is written at the moment it happens, never in a batch at the end:
   `general-purpose`.
   Mechanical work, record-keeping and document edits go to the `scribe`.
 - **Effort limits, every model (SIMP-D1-134, user decisions 2026-10-13 and 2026-10-21).** Never
-  `xhigh` or `max`; Haiku never below `high`. A headless `claude -p` run always names both:
+  `xhigh` or `max`; Haiku never below `high`, except the `price-checker` agent at `low` (a pure
+  price fetch; SIMP-D1-239, user decision 2026-11-12). A headless `claude -p` run always names both:
   a checklist pass runs `--model opus --effort low`; another mechanical headless check may run
   `--model haiku --effort high`.
 - **Test cadence (SIMP-D1-135, user decision 2026-10-21).** The implementer runs the focused
   test files while it works and the whole suite once at the end of its piece. The orchestrator
-  runs the whole suite once before a push, never again after a commit when nothing changed since
+  runs the whole suite once before a push (for the brain that run is `simplex ci`, which contains it), never again after a commit when nothing changed since
   a passing full run, and never for a docs-only change (User-Facing Changes, above).
 - **Reports are files.** An agent writes its full report to the path its brief names and
-  replies in at most 15 lines; open the file only when something looks off.
+  replies in at most 15 lines; open the file when something looks off, and always for a review:
+  the orchestrator checks each Critical and Important finding against what it cites and rules it
+  (fix, accepted limit, own ticket, rejected) before any fix round; the reviewer's grade alone
+  never starts one (SIMP-D1-245; the `delegated-work` skill, section 5, step 7).
 - **Clear between pieces.** When a piece is complete, write a note starting `HAND-OVER:` on
   its ticket (what is done, what is next, the last dispatch). When the context is large,
   stop there and ask the user to `/clear`. The next session's digest shows the newest such
@@ -900,14 +1042,16 @@ is written at the moment it happens, never in a batch at the end:
 - **The procedure** (sizing, briefs with Why / The failure / Who else uses this / Earlier pieces /
   Later pieces / Seen, not touched, the brief self-check, the review with two verdicts, the
   two-round fix loop, the brief templates) is the `delegated-work` skill in `.claude/skills/`.
-  Load it before the first dispatch of any delegated ticket. The brain's own code is built by `implementer-<size>` (SIMP-D1-085); the orchestrator
-  builds only an edit of a few lines that needs no new test. A project's code goes to the
+  Load it before the first dispatch of any delegated ticket. In Careful the brain's own code is built by `implementer-<size>` (SIMP-D1-085); in Quick the orchestrator builds it (Modes). A project's code goes to the
   implementer its manifest defines (generated as `<project>--<name>`, with `-s/-m/-l` variants when
   its role file declares sizes), else to the generic `project-implementer-<size>` (SIMP-D2-177).
   Only when the work needs tools no available implementer has does the orchestrator build the
   piece and its fixes itself. On M and L the reviews stay with a separate agent.
 
 ### Fast mode (SIMP-D1-208, user decisions 2026-11-05)
+
+**Being retired (SIMP-D2-208, user decision 2026-11-16): not used for new work. Quick mode replaces
+it, and no `fast:` prefix is typed; the text below stands only until its code is removed.**
 
 A `fast:` request is for seeing an idea working quickly; nothing is checked until the user keeps it.
 - **Build:** one feature ticket marked `--fast <base sha>` (the working branch's HEAD), not
@@ -1012,27 +1156,7 @@ python3 src/utils/agent_skills/conversation/conversation_purge.py \
 
 ---
 
-## Input Prefixes — Intent Signals
-
-Prefix your message to lock in the ticket type and skip inference:
-
-| Prefix | Ticket type | Use when... |
-|--------|-------------|-------------|
-| `feature:` | feature | Adding new capability |
-| `bug:` | bug | Something is broken |
-| `task:` | task | Work that doesn't fit the above |
-| `improvement:` | improvement | Enhancing something that already works |
-| `docs:` | documentation | Updating docs, manifests |
-| `consider:` | consideration | Seen on placeholder content; may matter once real content replaces it |
-| `fast:` | feature (fast mark) | See an idea working quickly; checked only if you keep it (Fast mode, under Delegated Work) |
-| `question:` | — (no ticket) | Just asking — no work to track |
-
-**Rules:**
-- When a prefix is present: ticket type is locked, ticket created at start of work, prefix stripped.
-- When no prefix is present: existing inference rules apply.
-- `question:` suppresses ticket creation entirely.
-
-### Fixed phrases (SIMP-D2-161, user decision 2026-10-11)
+## Fixed phrases (SIMP-D2-161, user decision 2026-10-11)
 
 A message that is exactly one of these (any letter case) is a command to run, not a topic to
 discuss. No ticket: nothing is edited.
@@ -1052,27 +1176,50 @@ lives on `develop` and on branches that merged it.
 
 ## Response Summary
 
-Append this footer to **every** reply to the user, also when nothing was changed (a subagent's reply to the agent that launched it carries none):
+End **every** reply to the user with this footer, also when nothing was changed (a subagent's reply
+to the agent that launched it carries none). The footer is a fenced code block, so its indentation
+reaches the terminal as written (SIMP-D2-206; the layout is the user's, 2026-11-16):
 
 ```
 ---
-**Branch:** on `develop` / created `feature/PROJ-L1-NNN`
-**Commit:** `<message>` / no commit — <reason>
-**Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
-**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
-**Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `fast:` `question:`
+current mode: quick (default) - I build it now, you try it, your word closes it.
+  instruction:
+    to change mode: start your message with one of these words and its colon, like  careful: fix the login
+      careful: your task is reviewed with a checklist (old simplex_mind workflow)
+      debug: claude finds the cause and shows you before changing anything
+      talk: answer only, no changes
+status:
+  branch: on develop / created feature/PROJ-L1-NNN
+  commit: <message> / no commit - <reason>
+  ticket: created <ID> / updated <ID> / no ticket - <reason>
+  db: wrote memory <ID> / updated ticket db / no db write - <reason>
+  checklist: <path> awaiting your marks
+  notes: <warnings, deferred items>
 ```
 
 Rules:
-- Always include the **Branch**, **Commit** and **Ticket** lines. When nothing was done, each uses its "no ..." form with the reason.
-- Always include **DB** line. If the turn contained a user decision, correction, or
-  preference, or a new/changed system, the DB line MUST cite the memory id written this turn
-  (e.g. `wrote memory SIMP-M-D1-075`). `no db write` is only valid when none of those occurred — filling
-  it in truthfully does not discharge the obligation to write the memory.
-- **Notes** is optional — only include if something actionable or surprising.
-- Always include **Commands:** as a persistent cheatsheet.
+- **current mode** names the mode the reply worked in, how it was set, and what it means:
+  - `quick (default) - I build it now, you try it, your word closes it.`
+  - `careful (you typed it) - built with a review and a checklist; your marks close it.` When the
+    agent raised it: `careful (raised by claude: <which of the four kinds>) - ...`.
+    When the user asked for it inside a sentence: `careful (you asked for it for this task) - ...`.
+  - `debug (you typed it) - I find the cause and show you before changing anything.`
+  - `talk (you typed it) - answer only, no changes.`
+- **instruction** opens with the line that names the colon and shows the example (`careful: fix the
+  login`), word for word as above (SIMP-D2-207, user decision 2026-11-16: the footer says explicitly
+  that the colon goes next to the word). It then lists the three modes that are not the current
+  one, one per line, with these words: `quick: claude builds it now, you try it, your word closes
+  it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`, `debug: claude finds the cause and shows
+  you before changing anything`, `talk: answer only, no changes`.
+- **status:** when the turn wrote nothing anywhere (no file, no commit, no ticket, no memory), the
+  whole block is the single line `status: nothing changed`. Otherwise `branch`, `commit`, `ticket`
+  and `db` always appear, each in its "no ... - <reason>" form when that part did nothing.
+- The `db` line: if the turn contained a user decision, correction, or preference, or a new/changed
+  system, it MUST cite the memory id written this turn (e.g. `wrote memory SIMP-M-D1-075`). `no db
+  write` is only valid when none of those occurred — filling it in truthfully does not discharge
+  the obligation to write the memory.
+- `checklist` appears only when a checklist was written or is pending this turn; `notes` only for
+  something actionable or surprising.
 - Keep each line to one sentence.
 
 ---
@@ -1139,7 +1286,7 @@ use native git commands in the project directory — see [Working Directory](#wo
 Rules that no other section of this file holds. A rule with its own section is stated there once and is not repeated here.
 
 - Always check `src/utils/agent_skills/manifest.md` before writing a new script.
-- Plans: include a Maintenance section (ticket ID, branch decision stay-or-create, commit strategy). Each verification step names the exact command to run and the output that shows success (the focused test files for code, a `simplex` command for a tool); reading files and diffs verifies a docs-only change only.
+- Plans (SIMP-D1-243, user decisions): every change is a numbered **Problem N:** (what is wrong or missing, where, and how it is known) with its **Fix:** right under it (the change, and what it is done with); a change that solves no named problem is not in the plan. The plan ends with one plain-English line per problem on what changes for the user. Include a Maintenance section (ticket ID, branch decision stay-or-create, commit strategy). Each verification step names the exact command to run and the output that shows success (the focused test files for code, a `simplex` command for a tool); reading files and diffs verifies a docs-only change only.
 - A change updates, without asking, the documents that describe what it changes: the other instruction file (`AGENTS.md` for `CLAUDE.md` and the reverse) where it carries the same passage, `src/utils/agent_skills/manifest.md` and `database/memory/systems.md`. Before updating any other documentation file that is not the subject of the task (README.md, the SETUP files, PRIVACY.md, HUMAN_INSTRUCTIONS.md, AGENT_PROTOCOL.md, `database/ARCHITECTURE.md`), ask the user.
 - When improving a file that has siblings (the `-s/-m/-l` variants of one agent, a template and the files made from it), identify all of them and say which change and which stay. The size variants of one agent change together (`tests/test_agent_definitions.py` requires one body); a generated `<project>--` agent or skill is changed in the project's manifest or role file it is built from; a sibling in a project's own repo is updated only on the user's word.
 - Keep framework tools generic. Domain-specific knowledge belongs only in the project's own repo: its ref file, its `simplex.yaml` manifest and role files, its PRD.
@@ -1205,6 +1352,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── project_relay/                 ← the project hook relay (docs/project-layer-spec.md): claude_code.py is the hook entry, generated.py reads database/generated.json
     ├── evidence_capture.py            ← PostToolUse hook: edits + test/lint/build runs + commits -> hooks.db evidence
     ├── verification_stop.py           ← Stop hook: [verify-gate] nag when code edits outlive the last passing test run
+    ├── doctor_stop.py                 ← Stop hook: [doctor: healthy, N warnings] or [doctor: DEGRADED - ...] after a reply (every reply with no active project; after a brain edit in a project session)
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode denies any Bash/Monitor permission prompt

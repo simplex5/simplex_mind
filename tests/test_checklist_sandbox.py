@@ -14,7 +14,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / ".claude" / "skills" / "checklist-pass" / "make_brain_sandbox.sh"
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash") or not shutil.which("rsync"),
+needs_bash = pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash") or not shutil.which("rsync"),
                                 reason="the script is bash with rsync (macOS/Linux)")
 
 
@@ -66,16 +66,18 @@ def temp_brain(tmp_path):
     return {"brain": brain, "stores": stores, "alpha": alpha, "dash": dash, "tmp": tmp_path}
 
 
-def _make(temp_brain, k="1"):
+def _make(temp_brain, k="1", extra=None):
     root = temp_brain["tmp"] / "sandboxes"
     script = temp_brain["brain"] / ".claude" / "skills" / "checklist-pass" / SCRIPT.name
     env = {k: v for k, v in os.environ.items() if k not in ("SIMPLEX_PROJECT", "CLAUDE_ENV_FILE")}
+    env.update(extra or {})
     env["HOME"] = str(temp_brain["tmp"] / "home")
     res = subprocess.run(["bash", str(script), k, str(root)], capture_output=True, text=True, encoding="utf-8",
                          errors="replace", env=env, timeout=300)
     return res, root.resolve() / f"sb{k}"
 
 
+@needs_bash
 def test_the_sandbox_copies_every_memory_store_and_no_path_points_outside_it(temp_brain):
     live = {p: p.read_bytes() for p in list(temp_brain["stores"].values())
             + [temp_brain["alpha"] / "database" / "memory.db"]}
@@ -108,6 +110,7 @@ def test_the_sandbox_copies_every_memory_store_and_no_path_points_outside_it(tem
     assert {p: p.read_bytes() for p in live} == live                    # the live stores are only read
 
 
+@needs_bash
 def test_a_projects_yaml_shape_the_edit_misses_removes_the_sandbox(temp_brain):
     """Fail closed: a project path the line edit cannot repoint (here an inline mapping) keeps a live path, so
     the sandbox is removed instead of handed out."""
@@ -119,3 +122,32 @@ def test_a_projects_yaml_shape_the_edit_misses_removes_the_sandbox(temp_brain):
     assert "ERROR the copy's projects.yaml still names paths outside the sandbox: " in res.stderr, res.stderr
     assert f"{temp_brain['alpha'].as_posix()}/database/memory.db; sandbox removed" in res.stderr
     assert not sb.exists()
+
+
+DROPPED = ("SIMPLEX_PROJECT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID")
+
+
+def test_the_sandbox_drops_the_tabs_variables_wherever_it_drops_simplex_project():
+    """SIMP-D2-211: a sandbox step runs as in a plain terminal, not as the live tab: the
+    session id would make the copy's resolver read the live session's stamp from the
+    copied hooks.db, and the pid would let `simplex project use` write the live tab's
+    switch. Every command that drops SIMPLEX_PROJECT drops both, and so does env.sh."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    lines = [ln for ln in text.splitlines() if "SIMPLEX_PROJECT" in ln and not ln.startswith("#")]
+    assert len(lines) == 4
+    assert "unset ANTHROPIC_API_KEY SIMPLEX_PROJECT CLAUDE_CODE_SESSION_ID CLAUDE_PID" in lines
+    assert sum("env -u SIMPLEX_PROJECT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID " in ln for ln in lines) == 3
+    for doc in ("SKILL.md", "verifier-brief.md"):
+        body = " ".join((SCRIPT.parent / doc).read_text(encoding="utf-8").split())
+        assert "`SIMPLEX_PROJECT`, `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID`" in body, doc
+
+
+@needs_bash
+def test_env_sh_leaves_no_tab_variable_set(temp_brain):
+    env_extra = {"CLAUDE_PID": "4321", "CLAUDE_CODE_SESSION_ID": "live-tab", "SIMPLEX_PROJECT": "alpha"}
+    res, sb = _make(temp_brain, "3", env_extra)
+    assert res.returncode == 0, res.stdout + res.stderr
+    out = subprocess.run(["bash", "-c", f'source "{sb / "env.sh"}"; '
+                          'printf "%s|%s|%s" "${CLAUDE_PID:-}" "${CLAUDE_CODE_SESSION_ID:-}" "${SIMPLEX_PROJECT:-}"'],
+                         capture_output=True, text=True, env=dict(os.environ, **env_extra))
+    assert out.stdout == "||"

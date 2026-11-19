@@ -6,6 +6,8 @@
 # Cut off from live data on purpose: no ANTHROPIC_API_KEY, no SIMPLEX_PROJECT, no active_project in the copy's
 # config, and the copy's simplex_dashboard entry points at a folder that does not exist with the runner port
 # closed, so `simplex checklist marks` in a sandbox fails instead of marking the user's live checklists.
+# Its commands also drop CLAUDE_CODE_SESSION_ID and CLAUDE_PID (SIMP-D2-211): a step runs as in a plain
+# terminal, not as the live tab, and a step that needs a tab sets both itself.
 # Every memory store is copied (SIMP-D1-180: the combined file, database/memory.db, database/memory/you.db,
 # database/memory/scopes/*.db), and every other project's path: in the copy's projects.yaml is repointed to
 # <root>/sb<K>/projects/<name>, which holds copies of that project's database/memory.db and tickets.db and its
@@ -92,18 +94,18 @@ cat > "$SB/env.sh" <<E
 export SB="$SB" BR="$BR"
 export PATH="$BR/venv/bin:\$PATH"
 export SIMPLEX_DASHBOARD_PORT=9
-unset ANTHROPIC_API_KEY SIMPLEX_PROJECT
+unset ANTHROPIC_API_KEY SIMPLEX_PROJECT CLAUDE_CODE_SESSION_ID CLAUDE_PID
 cd "$BR"
 E
 # Fail closed: read the copy's projects.yaml with the brain's own resolver; if a simplex_dashboard entry still points
 # anywhere but the missing folder (a format the line edit above did not recognise), the sandbox is removed.
-D="$(cd "$BR" && env -u SIMPLEX_PROJECT "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; p = r.get_project("simplex_dashboard"); print(p["path"] if p else "-")')"
+D="$(cd "$BR" && env -u SIMPLEX_PROJECT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; p = r.get_project("simplex_dashboard"); print(p["path"] if p else "-")')"
 if [ "$D" != "-" ] && [ "$D" != "$SB/no-dashboard" ]; then
   rm -rf "$SB"; echo "ERROR the copy's simplex_dashboard entry still points at $D; sandbox removed" >&2; exit 1
 fi
 # Fail closed for every store: each project path and each memory store the copy's resolver names lies inside the
 # sandbox (a projects.yaml shape the line edit did not recognise keeps a live path), or the sandbox is removed.
-O="$(cd "$BR" && env -u SIMPLEX_PROJECT "$BR/venv/bin/python" - "$SB" <<'PY'
+O="$(cd "$BR" && env -u SIMPLEX_PROJECT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$BR/venv/bin/python" - "$SB" <<'PY'
 import os, sys
 sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r
 box = os.path.realpath(sys.argv[1]) + os.sep
@@ -117,6 +119,6 @@ if [ -n "$O" ]; then
 fi
 # Branch mode: on a registered project's brain branch, untargeted ticket and memory writes in the copy route to
 # that project's sandbox folder (its copies, not its live folder).
-P="$(cd "$BR" && env -u SIMPLEX_PROJECT "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; a = r.get_active_project(); print(a["name"] if a else "")' 2>/dev/null || true)"
+P="$(cd "$BR" && env -u SIMPLEX_PROJECT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; a = r.get_active_project(); print(a["name"] if a else "")' 2>/dev/null || true)"
 [ -n "$P" ] && echo "NOTE the copy is on project $P's branch: untargeted writes go to its sandbox folder $SB/projects/$P" >&2
 echo "sandbox $K ready: $SB"

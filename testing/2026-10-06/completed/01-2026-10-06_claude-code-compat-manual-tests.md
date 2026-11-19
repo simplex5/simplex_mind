@@ -4,11 +4,12 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-06_claude-code-compat-manual-tests_reviewed.md`. Tickets SIMP-D2-148 and
 SIMP-D2-147 close only on your marks.
 
-**Verified against:** 47b0f4f; steps P3, A1, A2, B2, E2, F1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047)
-**Covers:** src/utils/agent_skills/_common.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/conversation/conversation_ingest.py, src/utils/agent_skills/conversation/conversation_db.py, src/utils/agent_skills/memory/hook_state.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/subconscious/subconscious_recall.py, src/utils/agent_skills/push_guard.py, .claude/settings.json
+**Verified against:** 47b0f4f; steps P3, A1, A2, B2, E2, F1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); P3, B2, C1, C2, E2 corrected and G1 removed on 2026-11-17 against cdc2b95 (SIMP-D2-214)
+**Covers:** src/utils/agent_skills/_common.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/conversation/conversation_ingest.py, src/utils/agent_skills/conversation/conversation_db.py, src/utils/agent_skills/memory/hook_state.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/push_guard.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
-code (a different branch runs different code). The `animal-town` branch does NOT carry it:
-run every step on `develop`, in a plain Git Bash window, not inside a Claude session.
+code (a different branch runs different code). Run every step on `develop`, in a plain Git Bash
+window, not inside a Claude session. Since the project-layer migration the brain stays on
+`develop`; the old `animal-town` brain branch is archived, so there is no branch to return to.
 
 ## Prerequisites
 
@@ -28,7 +29,7 @@ run every step on `develop`, in a plain Git Bash window, not inside a Claude ses
       Fail: any other branch name, or `error: Your local changes ... would be overwritten`. Paste it.
 - [ ] **P3.** The fix commit is present:
       ```
-      git merge-base --is-ancestor f6ac447 HEAD && echo PRESENT
+      cd /h/projects/simplex_mind && git merge-base --is-ancestor 47b0f4f HEAD && echo PRESENT
       ```
       Pass: `PRESENT`.
       Fail: nothing printed: this checkout does not have the change; stop here.
@@ -88,45 +89,46 @@ origin on purpose until you approve the change.
 - [ ] **B2. The stale and nothing-resolves cases are covered by tests** (they cannot be produced
       on the live database without breaking it).
       ```
-      python -m pytest tests/test_doctor.py tests/test_session_digest.py tests/test_conversation_ingest.py -k "ingest_freshness or ingest_health or ingest_discovery or stale_ingest or unresolved or staleness"
+      cd /h/projects/simplex_mind && source venv/Scripts/activate && python -m pytest tests/test_doctor.py tests/test_session_digest.py tests/test_conversation_ingest.py -k "ingest_freshness or ingest_health or ingest_discovery or stale_ingest or unresolved or staleness"
       ```
-      Pass: the last line starts `12 passed, 101 deselected in` (the three files have gained tests since 2026-10-06).
+      Pass: the last line starts `12 passed,` (`12 passed, 306 deselected in` on 2026-11-17; the deselected count grows as the three files gain tests).
       Fail: any `failed` or `error` in the last line. Paste it.
 
 ## C. Hooks no longer treat Claude Code's own messages as your prompts
 
-Runs inside the plain Git Bash window. It feeds two fake prompts to the three prompt hooks
-the way Claude Code does, then reads what each hook logged. Writes six log rows to
-`database/hooks.db` (runtime log, not memory) under a session id this step mints.
+Runs inside the plain Git Bash window. It feeds two fake prompts to the two prompt hooks
+the way Claude Code does, then reads what each hook logged. Writes four log rows to
+`database/hooks.db` (runtime log, not memory) under a session id C1 mints and saves to
+`.work/SIMP-D2-148/check/SID` for C2. (A third prompt hook, `subconscious_recall`, was retired
+on 2026-10-27, SIMP-D2-197.)
 
 - [ ] **C1. Send a usage-limit "continue" message and a background-task notice to each hook.**
       ```
-      SID="chk148-$(date +%s)"; echo "SID=$SID"
+      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-148/check && mkdir -p "$D"
+      SID="chk148-$(date +%s)"; echo "$SID" > "$D/SID"; echo "SID=$SID"
       P='{"session_id":"'$SID'","prompt":"Your claude.ai usage is available again before the usage-limit reset. Continue the task you were working on."}'
       N='{"session_id":"'$SID'","prompt":"<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\n\n<task-notification>\n<task-id>abc</task-id>\n<summary>done</summary>\n</task-notification>"}'
-      for h in memory/memory_recall.py subconscious/subconscious_recall.py memory/protocol_gate.py; do printf '%s' "$P" | python src/utils/agent_skills/$h >/dev/null 2>&1 || echo "FAIL exit=$? $h"; printf '%s' "$N" | python src/utils/agent_skills/$h >/dev/null 2>&1 || echo "FAIL exit=$? $h"; done
+      for h in memory/memory_recall.py memory/protocol_gate.py; do printf '%s' "$P" | python src/utils/agent_skills/$h >/dev/null 2>&1 || echo "FAIL exit=$? $h"; printf '%s' "$N" | python src/utils/agent_skills/$h >/dev/null 2>&1 || echo "FAIL exit=$? $h"; done
       ```
       Pass: one line, `SID=chk148-` followed by digits, and nothing else.
       Fail: any line starting `FAIL exit=`. Paste it.
-      Write the SID here (for your record; C2 uses the variable): ____
-- [ ] **C2. Every hook logged a skip, with the right reason.** Same window as C1.
+      Write the SID here (for your record; C2 reads it from the file): ____
+- [ ] **C2. Every hook logged a skip, with the right reason.**
       ```
+      cd /h/projects/simplex_mind && source venv/Scripts/activate && SID=$(cat .work/SIMP-D2-148/check/SID)
       python -c "import sqlite3,sys; c=sqlite3.connect('file:database/hooks.db?mode=ro',uri=True); [print(*r) for r in c.execute('select hook, outcome, reason from hook_events where session_id=? order by hook, reason',(sys.argv[1],))]" "$SID"
       ```
-      Pass: exactly these six lines —
+      Pass: exactly these four lines —
       ```
       memory_recall skipped harness-prompt
       memory_recall skipped task-notification
       protocol_gate skipped harness-prompt
       protocol_gate skipped task-notification
-      subconscious_recall skipped harness-prompt
-      subconscious_recall skipped task-notification
       ```
-      <!-- src: hook_state.py is_task_notification, is_harness_prompt; _common.py HARNESS_PROMPT_PREFIXES; protocol_gate.py main; subconscious_recall.py main -->
-      Fail: fewer than six lines (C1 did not run in this window), or any line reading
-      `fired`, `no-match` or an empty reason — before this change `protocol_gate` and
-      `subconscious_recall` never logged `harness-prompt`, and `memory_recall` did not
-      recognise this wording.
+      <!-- src: hook_state.py is_task_notification, is_harness_prompt; _common.py HARNESS_PROMPT_PREFIXES; protocol_gate.py main -->
+      Fail: fewer than four lines (C1 has not run), or any line reading
+      `fired`, `no-match` or an empty reason — before this change `protocol_gate` never
+      logged `harness-prompt`, and `memory_recall` did not recognise this wording.
 
 ## D. A prompt typed while the agent is working is stored
 
@@ -154,11 +156,19 @@ the new code on 2026-10-06, before Claude Code's 30-day cleanup removed the tran
       Fail: no output — before this change the guard ignored every tool except Bash and PowerShell.
 - [ ] **E2. The settings file names Monitor and gives the three gate hooks 30 seconds.**
       ```
-      grep -c 'Bash|PowerShell|Monitor' .claude/settings.json; grep -c '"timeout": 30' .claude/settings.json
+      cd /h/projects/simplex_mind && source venv/Scripts/activate && python -c "import json; d=json.load(open('.claude/settings.json')); [print(ev, h.get('matcher','-'), x.get('timeout'), s) for ev,hs in d['hooks'].items() for h in hs for x in h['hooks'] for s in ('push_guard.py','agent_guard.py','pretooluse_gate.py','protocol_gate.py') if s in x['command']]"
       ```
-      Pass: two lines, `1` then `6` (before this change: `0` then `2`; the sixth `"timeout": 30` is the agent guard hook added by 51c8349 on 2026-10-13).
+      Pass: these five lines (the push guard's matcher names Monitor; every gate hook has 30 seconds;
+      the agent guard came on 2026-10-13, 51c8349) —
+      ```
+      UserPromptSubmit  30 protocol_gate.py
+      PreToolUse Edit|Write|NotebookEdit|MultiEdit 30 pretooluse_gate.py
+      PreToolUse ^mcp__ 30 pretooluse_gate.py
+      PreToolUse Bash|PowerShell|Monitor 30 push_guard.py
+      PreToolUse Agent|Write|Skill 30 agent_guard.py
+      ```
       <!-- src: .claude/settings.json PreToolUse and UserPromptSubmit hook entries -->
-      Fail: any other pair of numbers. Paste them.
+      Fail: `Bash|PowerShell` without `Monitor` on the push_guard line, or a timeout other than 30. Paste the lines.
 
 ## F. Nothing else broke
 
@@ -168,16 +178,6 @@ the new code on 2026-10-06, before Claude Code's 30-day cleanup removed the tran
       ```
       Pass: the last line reads `N passed in` (N was 1098 on 2026-10-19 on macOS; Windows may also show some `skipped`), with no `failed` or `error`.
       Fail: any `failed` or `error` in the last line. Paste the last ten lines.
-
-## G. Put the checkout back
-
-- [ ] **G1. Return to the project branch** (only if you want to carry on with Animal Town):
-      ```
-      git checkout animal-town
-      git branch --show-current
-      ```
-      Pass: the last line is `animal-town`.
-      Fail: an error about local changes. Paste it.
 
 ---
 
@@ -213,12 +213,13 @@ the new code on 2026-10-06, before Claude Code's 30-day cleanup removed the tran
 | Command | What it does |
 |---|---|
 | `source venv/Scripts/activate` | Puts `simplex` and the venv's `python` on PATH for this terminal window |
-| `git checkout develop` / `git checkout animal-town` | Switches which branch's code this checkout runs; no data is touched (the databases are not in git) |
+| `git checkout develop` | Switches this checkout to develop; no data is touched (the databases are not in git) |
 | `simplex doctor` | Read-only health report, 19 checks; runs `claude --version` once (no model call, no spend) |
 | `simplex digest` | Prints the session-start digest; read-only |
 | `python -m pytest ...` | Runs the brain's tests against temp databases; touches nothing under `database/` |
 | `python src/utils/agent_skills/<hook>.py` with a payload on stdin (C1, E1) | Runs one hook the way Claude Code does; writes one log row per run to `database/hooks.db`, nothing else |
 | `python -c "..."` (C2, D1) | Read-only query of `hooks.db` / `conversation_history.db` (opened `mode=ro`) |
+| `python -c "... .claude/settings.json ..."` (E2) | Lists the gate hooks' matchers and timeouts; read-only |
 | `python src/utils/agent_skills/conversation/conversation_ingest.py` | Ingests new transcript lines into `conversation_history.db`; safe to repeat |
 
 No step calls a model, pushes, or spends money.

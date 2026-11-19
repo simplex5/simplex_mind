@@ -178,10 +178,20 @@ a file. The survey proposes; steps 1 to 4 stay yours. What it needs from a comma
    asked, and built well. A reply missing either is not a review.
 6. **L piece with no review of its own:** check the report and the test output, commit, and go on;
    the final review covers it.
-7. **Grades.** Critical: wrong or harmful as built. Important: the piece cannot be trusted until it
-   is fixed. Minor: polish. Critical and Important findings, a "not as asked" verdict, or a confirmed
-   "could not verify" item start a fix round. Minor findings never do; they are recorded as findings on
-   the ticket and the final review is pointed at them.
+7. **Grades, then your own check (SIMP-D1-245, user decision 2026-11-13).** Critical: wrong or
+   harmful as built. Important: the piece cannot be trusted until it is fixed. Minor: polish. The
+   reviewer's grade is a claim, never a ruling: you are the higher-tier model and the one answerable to
+   the user. Before any fix round, open the review file and take each Critical and Important finding
+   (and a Minor whose claim surprises you): check it with one focused look at the code, data or file it
+   cites. Is the claim true? Can the failure happen here, in this checkout and the user's setup? What does
+   it cost the user's goal if left? Then rule each one, with the check you ran, on the ticket:
+   **fix** (it starts a fix round), **accepted limit** (the user is told), **own ticket** (an entirely
+   new bug), or **rejected** (the claim is wrong, with the evidence). Only findings ruled fix, a "not as
+   asked" verdict you confirmed, or a "could not verify" item you confirmed start a fix round. Minor
+   findings never do; they are recorded as findings on the ticket and the final review is pointed at
+   them. Tell the user the rulings in the reply, not the reviewer's list. (The case: a fix round was sent
+   for a clash with another computer's overrides file that a ten-second check showed was tracked in git
+   and held no clash, alpaca TBOT-D1-212.)
 8. **Never tell a reviewer what not to flag.** If a prompt says "do not flag", "at most Minor" or "the
    plan chose this", stop and remove it. A finding the plan itself mandates is yours to rule on, in the
    record, before anything is changed or dismissed.
@@ -252,7 +262,8 @@ is rough. The user said "keep it". Their words are now the acceptance test.
 
 An agent writes its full report to the file its brief names and replies in at most 15 lines:
 the status word or verdicts, counts, what matters, the path. Read the reply; open the file
-only when something looks off. An agent whose definition has `Write` without `Edit` can write
+when something looks off, and always for a review or a re-check, whose findings you check yourself
+before ruling on them (section 5, step 7). An agent whose definition has `Write` without `Edit` can write
 only inside the scratch folder (a hook refuses a Write-tool call anywhere else; it does not see the shell), so "read-only" agents can and
 must save their report. A brief with no report path gets the full report in the reply.
 A report's file name never starts with `report`, `summary`, `findings` or `analysis` (any case):

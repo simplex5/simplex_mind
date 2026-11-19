@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-10-11_agent-office-manual-tests_reviewed.md`. Ticket SIMP-D2-161 closes only on your marks.
 
-**Verified against:** a35b6f7
+**Verified against:** cdc2b95 (PRE3, A1, the merge line and the F3/F4 intro corrected on 2026-11-17, SIMP-D2-214; section G moved to Known limits by rule 15)
 **Covers:** office, src/utils/agent_skills/agent_office, src/simplex_cli/cli.py, tests/test_agent_office_watch.py, tests/test_agent_office_server.py, CLAUDE.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
@@ -13,8 +13,7 @@ reads the files Claude Code writes for each subagent and serves a page where eve
 subagent is a character at a desk, with its type and its current step under it. Nothing is
 installed, no setting is changed, and nothing starts it but you.
 
-`develop` carries this as merge `750c041`. **It is not pushed.** Sections A to F run on this
-machine as it is. Section G is for the Ubuntu machine and needs the push first.
+`develop` carries this as merge `f13a895`, and it is pushed. Every section runs on this Windows machine.
 
 ## Prerequisites
 
@@ -26,7 +25,7 @@ machine as it is. Section G is for the Ubuntu machine and needs the push first.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git log --oneline -1` prints a line starting `fd972d8`, or a later commit.
+- [ ] `git log --oneline -1` prints a line starting `a35b6f7`, or a later commit (`git merge-base --is-ancestor a35b6f7 HEAD && echo carried` prints `carried`).
 
 ---
 
@@ -36,7 +35,7 @@ machine as it is. Section G is for the Ubuntu machine and needs the push first.
       ```
       python -m pytest tests/test_agent_office_watch.py tests/test_agent_office_server.py
       ```
-      Pass: the last line reads `71 passed in` followed by a time.
+      Pass: the last line reads `72 passed in` followed by a time.
       Fail: any `failed` or `error`. Paste the last ten lines under this box.
       <!-- src: tests/test_agent_office_watch.py, tests/test_agent_office_server.py -->
 
@@ -218,7 +217,7 @@ where you can see it. This costs one short agent run.
       OK office is not running (nothing on port 3333)
       ```
 
-F3 and F4 run **inside a Claude Code session started after commit `fd972d8`**, in
+F3 and F4 run **inside a Claude Code session started after commit `a35b6f7`**, in
 `H:/projects/simplex_mind` on `develop`. The phrases are written in CLAUDE.md, and a session
 reads that file once, when it starts. The first block of each step is a message you type to
 Claude, not a shell command.
@@ -257,34 +256,6 @@ Claude, not a shell command.
 
 ---
 
-## G. On the Ubuntu machine (after `develop` is pushed)
-
-Not possible until you tell me to push `develop`. Then, in a terminal on that machine.
-**Do G1 only while no Claude Code session is open in that simplex_mind folder**: it
-switches the checkout to `develop`, and a session working on a project branch there would
-be on the wrong branch from that moment (the branch-drift marker would fire).
-
-- [ ] **G1. It runs there with no Node involved.**
-      ```
-      cd ~/projects/simplex_mind && git checkout develop && git pull && source venv/bin/activate
-      python -m pytest tests/test_agent_office_watch.py tests/test_agent_office_server.py
-      simplex office up --open
-      simplex office status
-      ```
-      Pass: `71 passed in`, then `OK office running at http://127.0.0.1:3333 (pid ` and a
-      browser tab showing the room as in B3, then a line starting `RUNNING`.
-      Fail: any `failed`, any `ERROR`, or a `WARN the office is watching 0 folders` line.
-      Paste it under this box.
-
-- [ ] **G2. A real agent appears there too.** Repeat C1 to C3 in a Claude Code session on
-      that machine, then:
-      ```
-      simplex office down
-      ```
-      Pass: the agent walked in, showed its steps and left; `OK office stopped`.
-
----
-
 ## H. Your call
 
 - [ ] **H1. The page says only what really happened.** Upstream printed invented lines in
@@ -300,6 +271,8 @@ be on the wrong branch from that moment (the branch-drift marker would fire).
 
 ## Known limits
 
+- Not tested on Ubuntu: the office's tests, `simplex office up --open` and `status` with no Node installed,
+  and a real agent walking in and out of the room there (C1 to C3 on that machine).
 - Accepted limit (SIMP-D2-161 F18): npm audit reports 2 advisories (1 moderate, 1 high) in vite and esbuild — Both are in the build tools' dev server, used only by someone running 'npm run dev' to edit the page; they are not in the committed page or the Python server. The offered fix is a breaking upgrade to vite 8.
 - Accepted limit (SIMP-D2-161 F19): An agent that is killed or crashes without a final line stays in the room — It leaves after 30 minutes without activity; an agent whose last line is ambiguous leaves after 3 minutes.
 - Accepted limit (SIMP-D2-161 F20): The status line shows the first 60 characters of a shell command and the first 30 of a search pattern as they are — Whatever those characters hold (a folder name, a token typed on the command line) is visible on the page; the page is served to this computer only.

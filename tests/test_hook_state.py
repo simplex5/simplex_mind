@@ -234,3 +234,162 @@ def test_stamp_records_the_project_on_the_first_stamp_only(hooks_db):
     hooks_db.stamp_session_start("p2", "2026-10-19 08:00:00")
     hooks_db.stamp_session_start("p2", "2026-10-19 09:00:00", project="beta")    # set later: not recorded
     assert hooks_db.get_state(hooks_db.SESSION_HOOK, "p2") == {"session_start": "2026-10-19 08:00:00"}
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("4321", "4321"), (" 4321 ", "4321"), ("1234567890", "1234567890"),
+    ("", None), ("0", None), ("000", None), ("12a", None), ("-5", None), ("1" * 11, None),
+    ("٣٤", None),            # digits, but not ASCII ones
+])
+def test_claude_pid_is_a_plain_process_id_or_none(monkeypatch, value, expected):
+    """SIMP-D2-211: CLAUDE_PID, the Claude Code process id, read and sanitised in one place."""
+    monkeypatch.setenv("CLAUDE_PID", value)
+    assert hook_state.claude_pid() == expected
+
+
+def test_claude_pid_is_none_when_unset(monkeypatch):
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    assert hook_state.claude_pid() is None
+
+
+# ── SIMP-D2-211 piece 2: the per-process record ──────────────────────────────
+
+def _process_row(db, pid, text):
+    conn = db.get_connection()
+    conn.execute("INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) VALUES (?, ?, ?)",
+                 (f"pid-{pid}", db.PROCESS_HOOK, text))
+    conn.commit()
+    conn.close()
+
+
+def test_read_tells_no_row_unreadable_and_the_record_apart(hooks_db):
+    assert hooks_db.read_process_record("111") == ("none", {})
+    assert hooks_db.read_process_record(None) == ("none", {})
+    _process_row(hooks_db, "111", "{not json")
+    assert hooks_db.read_process_record("111") == ("unreadable", {})
+    _process_row(hooks_db, "111", "[1, 2]")
+    assert hooks_db.read_process_record("111") == ("unreadable", {})
+    _process_row(hooks_db, "111", "{}")
+    assert hooks_db.read_process_record("111") == ("ok", {})                          # neither key
+    _process_row(hooks_db, "111", '{"current": ""}')
+    assert hooks_db.read_process_record("111") == ("ok", {"current": ""})             # no pending key
+    _process_row(hooks_db, "111", '{"current": "alpha", "pending": ""}')
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha", "pending": ""})
+    _process_row(hooks_db, "111", '{"pending": "beta"}')
+    assert hooks_db.read_process_record("111") == ("ok", {"pending": "beta"})         # no current key
+    _process_row(hooks_db, "111", '{"current": 7, "pending": null, "other": "x"}')
+    assert hooks_db.read_process_record("111") == ("ok", {})                          # not strings: absent
+
+
+def test_read_is_unreadable_on_a_broken_db_and_never_raises(hooks_db, tmp_path, monkeypatch):
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(hooks_db, "DB_PATH", bad)
+    assert hooks_db.read_process_record("111") == ("unreadable", {})
+
+
+def test_the_record_is_a_process_row_never_a_session_row(hooks_db):
+    assert hooks_db.set_process_pending("111", "beta")
+    conn = hooks_db.get_connection()
+    rows = [tuple(r) for r in conn.execute("SELECT session_id, hook FROM hook_session_state")]
+    conn.close()
+    assert rows == [("pid-111", "process")]
+    assert hooks_db.get_state(hooks_db.SESSION_HOOK, "pid-111") is None
+
+
+def test_seed_writes_only_where_no_row_exists(hooks_db):
+    assert hooks_db.seed_process_record("111", "alpha")
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha"})
+    assert hooks_db.seed_process_record("111", "beta")                  # ran, changed nothing
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha"})
+    _process_row(hooks_db, "222", "{not json")
+    assert hooks_db.seed_process_record("222", "beta")
+    assert hooks_db.read_process_record("222") == ("unreadable", {})   # an unreadable row is left too
+    assert hooks_db.seed_process_record("333", "")
+    assert hooks_db.read_process_record("333") == ("ok", {"current": ""})
+
+
+def test_set_current_keeps_or_drops_pending_as_told(hooks_db):
+    assert hooks_db.set_process_current("111", "alpha", keep_pending=True)       # no row yet
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha"})
+    assert hooks_db.set_process_pending("111", "beta")
+    assert hooks_db.set_process_current("111", "gamma", keep_pending=True)
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "gamma", "pending": "beta"})
+    assert hooks_db.set_process_current("111", "", keep_pending=False)
+    assert hooks_db.read_process_record("111") == ("ok", {"current": ""})
+    _process_row(hooks_db, "111", "{not json")
+    assert hooks_db.set_process_current("111", "alpha", keep_pending=True)       # an unreadable row is replaced
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha"})
+
+
+def test_set_pending_keeps_current(hooks_db):
+    assert hooks_db.set_process_pending("111", "beta")                           # no row: pending alone
+    assert hooks_db.read_process_record("111") == ("ok", {"pending": "beta"})
+    assert hooks_db.set_process_current("111", "alpha", keep_pending=True)
+    assert hooks_db.set_process_pending("111", "")                               # a switch to no project
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha", "pending": ""})
+    assert hooks_db.set_process_pending("111", "gamma")
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha", "pending": "gamma"})
+
+
+def test_each_record_write_fails_open_on_a_broken_db(hooks_db, tmp_path, monkeypatch):
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(hooks_db, "DB_PATH", bad)
+    assert hooks_db.seed_process_record("111", "alpha") is False
+    assert hooks_db.set_process_current("111", "alpha", keep_pending=False) is False
+    assert hooks_db.set_process_pending("111", "alpha") is False
+    assert bad.read_bytes() == b"this is not sqlite" * 100
+    assert hooks_db.seed_process_record(None, "alpha") is False
+
+
+def test_a_record_write_holds_the_write_lock_from_its_read_to_its_write(hooks_db, monkeypatch):
+    """BEGIN IMMEDIATE before the read: while one write has read the row, another
+    connection cannot start a write, so neither can lose the other's field."""
+    import sqlite3
+    assert hooks_db.set_process_current("111", "alpha", keep_pending=False)
+    real, probes = hooks_db.process_record_from_text, []
+
+    def probe(text):
+        other = sqlite3.connect(str(hooks_db.DB_PATH), timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            probes.append("free")
+            other.rollback()
+        except sqlite3.OperationalError:
+            probes.append("locked")
+        finally:
+            other.close()
+        return real(text)
+    monkeypatch.setattr(hooks_db, "process_record_from_text", probe)
+    assert hooks_db.set_process_pending("111", "beta")
+    assert probes == ["locked"]
+    monkeypatch.setattr(hooks_db, "process_record_from_text", real)
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+
+
+def test_a_pending_write_and_a_current_write_keep_each_others_field(hooks_db):
+    """A pending write and a current write, one after the other, keep both
+    fields (the lock itself is the test above)."""
+    assert hooks_db.set_process_current("111", "alpha", keep_pending=True)
+    assert hooks_db.set_process_pending("111", "beta")
+    assert hooks_db.set_process_current("111", "alpha", keep_pending=True)
+    assert hooks_db.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+
+
+@pytest.mark.parametrize("pid,own,session,expected", [
+    ("111", None, "s9", "111"),             # a hook with no CLAUDE_CODE_SESSION_ID: trusted
+    ("111", "", "s9", "111"),               # empty counts as unset
+    ("111", "s9", "s9", "111"),             # the payload's own session
+    ("111", "a/b", "a_b", "111"),           # spelt the hooks' way on both sides
+    ("111", "other", "s9", None),           # a foreign shell: the tab's real session differs
+    (None, None, "s9", None),               # no CLAUDE_PID
+    ("0", "s9", "s9", None),
+])
+def test_process_key(monkeypatch, pid, own, session, expected):
+    for name, value in (("CLAUDE_PID", pid), ("CLAUDE_CODE_SESSION_ID", own)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert hook_state.process_key(session) == expected

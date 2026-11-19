@@ -76,7 +76,7 @@ def test_audit_flags_closed_citations_and_commits_under_covers(project):
     # C has no Covers: whole-repo count, labelled unscoped
     assert c["unscoped"] and len(c["commits_since"]) == 1
     assert result["summary"] == {"pending": 3, "citing_closed": 1, "stale": 2, "errors": 0,
-                                 "agent_evidence": 0}
+                                 "agent_evidence": 0, "other_machines": 0}
 
 
 def test_render_marks_warn_and_unscoped(project):
@@ -181,3 +181,71 @@ def test_digest_line_with_and_without_agent_evidence(project):
     assert checklist_audit.digest_line(project) == (
         "Pending checklists: 3 — 1 cite closed tickets, 2 have commits since verification, "
         "2 hold agent evidence in the file (checklist_audit.py)")
+
+
+# ── this machine's checklists only (SIMP-D2-218) ─────────────────────────────
+
+def _other_machine_checklists(project):
+    """Two checklists of other machines' tickets beside the fixture's three (machine T9):
+    one names its ticket in the title, one only in the 'closes only on your marks' sentence."""
+    day = checklist_audit.Path(project["path"]) / "testing" / "2026-09-06"
+    day.mkdir(parents=True)
+    (day / "01-2026-09-06_d-manual-tests.md").write_text(
+        "# D tests (ALPH-D1-007)\n\n**Verified against:** deadbeef\n\n- [ ] step\n", encoding="utf-8")
+    (day / "02-2026-09-06_e-manual-tests.md").write_text(
+        "# E tests\n\nMark each box. Send it back. Ticket ALPH-L3-004 closes only on your marks.\n\n"
+        "**Verified against:** deadbeef\n\n- [ ] step citing ALPH-T9-002\n", encoding="utf-8")
+
+
+def test_own_ticket_ids_read_the_title_and_the_closing_sentence_only():
+    text = ("# Thing (SIMP-D2-001, SIMP-D1-002)\n\nIntro naming SIMP-L3-009 in passing. "
+            "Ticket SIMP-D2-003 closes only on your marks.\n\n**Branch under test:** fix/SIMP-L1-004-x\n\n"
+            "```\n# SIMP-L1-005 a comment in a fence\n```\n- [ ] step about SIMP-L1-006\n")
+    assert checklist_audit.own_ticket_ids(text) == ["SIMP-D2-001", "SIMP-D1-002", "SIMP-D2-003"]
+    assert checklist_audit.owner_machines(text) == ["D1", "D2"]
+    assert checklist_audit.machine_of("SIMP-D2-214") == "D2" and checklist_audit.machine_of("bad") is None
+
+
+def test_is_this_machines_counts_unnamed_and_unknown_everywhere():
+    assert checklist_audit.is_this_machines([], "D2")
+    assert checklist_audit.is_this_machines(["D1"], None)
+    assert checklist_audit.is_this_machines(["D1", "D2"], "D2")
+    assert not checklist_audit.is_this_machines(["D1", "L3"], "D2")
+
+
+def test_audit_lists_only_this_machines_checklists_and_sums_the_rest(project):
+    _other_machine_checklists(project)
+    result = checklist_audit.audit(project)
+    names = [e["path"].rsplit("/", 1)[-1] for e in result["checklists"]]
+    assert names == ["01-2026-09-05_a-manual-tests.md", "02-2026-09-05_b-manual-tests.md",
+                     "03-2026-09-05_c-manual-tests.md"]
+    assert result["machine"] == "T9" and result["other_machines"] == {"D1": 1, "L3": 1}
+    assert result["summary"]["pending"] == 3 and result["summary"]["other_machines"] == 2
+    out = checklist_audit.render(result)
+    assert "not listed: 2 of other machines' tickets (D1 1 · L3 1)" in out and "--all-machines" in out
+    line = checklist_audit.digest_line(project)
+    assert line.startswith("Pending checklists: 3 — ")
+    assert line.endswith("; not counted: 2 of other machines' tickets (D1 1 · L3 1)")
+
+
+def test_all_machines_lists_every_checklist_with_its_machine(project):
+    _other_machine_checklists(project)
+    result = checklist_audit.audit(project, all_machines=True)
+    assert result["summary"]["pending"] == 5 and result["summary"]["other_machines"] == 0
+    out = checklist_audit.render(result)
+    assert "every machine's checklists are listed (this machine: T9)" in out
+    assert "    machine: D1" in out and "    machine: L3" in out
+
+
+def test_main_all_machines_flag(project, capsys):
+    _other_machine_checklists(project)
+    assert checklist_audit.main([]) == 0
+    assert "pending: 3 " in capsys.readouterr().out
+    assert checklist_audit.main(["--all-machines"]) == 0
+    assert "pending: 5 " in capsys.readouterr().out
+
+
+def test_no_machine_set_counts_every_checklist(project, monkeypatch):
+    _other_machine_checklists(project)
+    monkeypatch.setattr(project_resolver, "_machine_cache", None)
+    assert checklist_audit.audit(project)["summary"]["pending"] == 5

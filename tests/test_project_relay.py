@@ -550,7 +550,7 @@ def test_error_after_the_fast_check_is_logged_and_marked(relay, monkeypatch):
     project is logged and marked, never silent."""
     pr.set_active_setting("alpha")
 
-    def boom(session_id, event=None):
+    def boom(session_id, event=None, source=""):
         raise OSError("projects.yaml unreadable")
     monkeypatch.setattr(claude_code, "setting_project", boom)
     assert relay.run("UserPromptSubmit", prompt="hi") == {
@@ -616,22 +616,41 @@ def test_stamped_project_wins_and_logs_no_fallback(relay):
 
 # ── the stamp lands while the relay runs (whole-rereview N1) ─────────────────
 
-@pytest.mark.parametrize("after_read", [0, 1, 2, 3, None])
-def test_session_start_runs_wherever_the_stamp_lands(relay, monkeypatch, after_read):
+@pytest.mark.parametrize("mode", ["setting", "record"])
+@pytest.mark.parametrize("after_read", [0, 1, 2, 3, 4, 5, None])
+def test_session_start_runs_wherever_the_stamp_lands(relay, monkeypatch, after_read, mode):
     """The digest's SessionStart writes the stamp beside the relay's SessionStart.
     Wherever the write lands among the relay's reads of the stamp (before the
-    first, after the 1st, 2nd or 3rd, or not before the relay ends), a
-    setting-mode session runs its session_start command once, never silently
-    drops it. Every stamp read counts, through fastcheck or hook_state."""
-    pr.set_active_setting("alpha")
+    first, after any later one, or not before the relay ends), a setting-mode
+    session runs its session_start command once, never silently drops it.
+    Every stamp read counts, through fastcheck or hook_state. In `record` mode
+    (SIMP-D2-211) the setting was cleared elsewhere and this tab's record holds
+    a switch to alpha that waits for the /clear: the digest (its own functions)
+    stamps alpha and then rewrites the record, and the relay's record reads
+    count too, so the relay reads the record before and after that rewrite."""
+    from memory import session_digest
+    if mode == "setting":
+        pr.set_active_setting("alpha")
+        source = "startup"
+    else:
+        monkeypatch.setenv("CLAUDE_PID", "111")
+        assert hook_state.set_process_current("111", "", keep_pending=False)
+        assert hook_state.set_process_pending("111", "alpha")
+        source = "clear"
+    monkeypatch.setattr(session_digest, "_resolver", pr)
+    monkeypatch.setattr(session_digest, "_session_source", source)
     relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))]})
-    reads, writing = [], []
+    reads, writing, landed = [], [], []
     real_stamp_state, real_get_state = fastcheck.stamp_state, hook_state.get_state
+    real_row = fastcheck._process_row
 
-    def digest_stamps():            # what session_digest writes: the setting it read at start
+    def digest_stamps():            # what session_digest writes, through its own functions
         writing.append(True)
-        hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project=pr.get_active_setting())
+        project, _ = session_digest._choose_project(hook_state, "s1")
+        hook_state.stamp_session_start("s1", "2026-10-20 08:00:00", project=project)
+        session_digest._record_process("s1")
         writing.clear()
+        landed.append(True)
 
     def counted(value):
         if not writing:
@@ -644,12 +663,21 @@ def test_session_start_runs_wherever_the_stamp_lands(relay, monkeypatch, after_r
         value = real_get_state(hook, session_id, default)
         return counted(value) if hook == hook_state.SESSION_HOOK else value
     monkeypatch.setattr(fastcheck, "stamp_state", lambda session_id: counted(real_stamp_state(session_id)))
+    monkeypatch.setattr(fastcheck, "_process_row", lambda pid: counted(real_row(pid)))
     monkeypatch.setattr(hook_state, "get_state", get_state)
     if after_read == 0:
         digest_stamps()
-    assert relay.run("SessionStart") == {"systemMessage": "[m]"}
+    assert relay.run("SessionStart", source=source) == {"systemMessage": "[m]"}
     assert [r["id"] for r in relay.runs()] == ["hello"]
     assert events(outcome="degraded") == []
+    if landed:                      # the digest ran during the relay, or before it
+        assert real_stamp_state("s1") == "alpha"
+        if mode == "record":
+            assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})
+    assert bool(landed) == (after_read is not None and after_read <= len(reads))
+    if mode == "record" and after_read is None:
+        assert reads[:4] == [None, '{"current": "", "pending": "alpha"}', None,
+                             '{"current": "", "pending": "alpha"}']   # stamp, record, stamp, record
 
 
 def test_session_start_without_a_stamp_reads_what_the_digest_stamps(relay, monkeypatch):
@@ -667,6 +695,109 @@ def test_session_start_without_a_stamp_reads_what_the_digest_stamps(relay, monke
     assert relay.run("Stop", session="s1") is None
     assert relay.runs() == []
     assert relay.run("Stop", session="unstamped") == {"systemMessage": "[ran]"}
+
+
+def test_session_start_without_a_stamp_reads_the_tabs_record_after_clear(relay, monkeypatch):
+    """SIMP-D2-211: a tab on alpha whose setting was cleared elsewhere keeps
+    alpha after /clear: the fast check counts the record as "could name a
+    project", the relay runs alpha's session_start once and says why; a
+    startup in the same tab takes the (empty) setting and stays inert."""
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    assert hook_state.set_process_current("111", "alpha", keep_pending=False)
+    relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))]})
+    assert claude_code.setting_possible("c1") is True
+    assert relay.run("SessionStart", session="c1", source="clear") == {"systemMessage": "[m]"}
+    assert [r["id"] for r in relay.runs()] == ["hello"]
+    (row,) = events("session_start/relay", "no-stamp")
+    assert row["reason"] == "no session stamp: using inherited project alpha"
+    assert relay.run("SessionStart", session="c2", source="startup") is None
+    assert [r["id"] for r in relay.runs()] == ["hello"]
+
+
+def test_a_record_naming_no_project_is_inert_whatever_the_setting(relay, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    assert hook_state.set_process_current("111", "", keep_pending=False)
+    pr.set_active_setting("alpha")
+    relay.manifest({"session_start": [cmd("hello", answer(marker="[m]"))]})
+    assert relay.run("SessionStart", session="n1", source="clear") is None
+    assert relay.runs() == [] and events(outcome="no-stamp") == []
+
+
+def test_setting_possible_reads_the_process_record_last(relay, monkeypatch):
+    assert claude_code.setting_possible("p1") is False
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    assert claude_code.setting_possible("p1") is False             # no record
+    for text, possible in (("{}", False), ('{"current": ""}', False),
+                           ('{"current": "", "pending": ""}', False), ('{"current": "alpha"}', True),
+                           ('{"pending": ""}', False), ('{"pending": "alpha"}', True),
+                           ("{not json", True), ('{"current": 7}', True)):
+        conn = hook_state.get_connection()
+        conn.execute("INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) "
+                     "VALUES ('pid-111', 'process', ?)", (text,))
+        conn.commit()
+        conn.close()
+        assert claude_code.setting_possible("p1") is possible, text
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "another")             # a foreign shell: not its record
+    assert claude_code.setting_possible("p1") is False
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "p1")
+    assert claude_code.setting_possible("p1") is True
+    hook_state.stamp_session_start("p1", "2026-10-20 08:00:00")         # the stamp still decides first
+    assert claude_code.setting_possible("p1") is False
+
+
+def test_digest_and_relay_choose_the_same_project(relay, monkeypatch, tmp_path):
+    """One table over source x process key x record x setting: the project the
+    digest stamps (its own functions) equals the one the relay's session_start
+    picks with no stamp yet, whether the relay reads the record before the
+    digest rewrites it or after."""
+    from memory import session_digest
+    beta = tmp_path / "proj_beta"
+    beta.mkdir()
+    with open(pr._PROJECTS_YAML, "a", encoding="utf-8") as f:
+        f.write(f"  beta:\n    path: {beta.as_posix()}\n    ticket_prefix: BETA\n")
+    pr._projects_cache = None
+    monkeypatch.setattr(session_digest, "_resolver", pr)
+    monkeypatch.setattr(core, "log", lambda *a, **k: None)
+    records = [None, "{}", '{"current": "alpha"}', '{"current": ""}', '{"current": "alpha", "pending": ""}',
+               '{"current": "", "pending": "beta"}', '{"pending": "gone"}', '{"current": "gone"}',
+               '{"current": "beta", "pending": "alpha"}', "{not json"]
+    real_stamp_state, n, seen = fastcheck.stamp_state, 0, set()
+
+    def name(cfg):
+        return cfg["name"] if cfg else None
+    for source in ("startup", "resume", "clear", "compact", "unknown"):
+        for pid in (None, "111"):
+            for record in records:
+                for setting in (None, "alpha", "beta", "nope"):
+                    n += 1
+                    sid, key = f"t{n}", str(1000 + n)
+                    if pid:
+                        monkeypatch.setenv("CLAUDE_PID", key)
+                    else:
+                        monkeypatch.delenv("CLAUDE_PID", raising=False)
+                    if record is not None:
+                        conn = hook_state.get_connection()
+                        conn.execute("INSERT INTO hook_session_state (session_id, hook, state) "
+                                     "VALUES (?, 'process', ?)", (f"pid-{key}", record))
+                        conn.commit()
+                        conn.close()
+                    pr.set_active_setting(setting)
+                    case = (source, pid, record, setting)
+                    before = claude_code.setting_project(sid, "session_start", source)
+                    monkeypatch.setattr(session_digest, "_session_source", source)
+                    project, why = session_digest._choose_project(hook_state, sid)
+                    hook_state.stamp_session_start(sid, "2026-10-20 08:00:00", project=project)
+                    session_digest._record_process(sid)
+                    stamped = hook_state.get_state(hook_state.SESSION_HOOK, sid).get("project")
+                    monkeypatch.setattr(fastcheck, "stamp_state", lambda session_id: None)   # read before it landed
+                    after = claude_code.setting_project(sid, "session_start", source)
+                    monkeypatch.setattr(fastcheck, "stamp_state", real_stamp_state)
+                    landed = claude_code.setting_project(sid, "session_start", source)
+                    assert name(before) == name(after) == name(landed) == stamped, case
+                    seen.add(why)
+    assert n == 5 * 2 * len(records) * 4
+    assert seen == {"setting", "no-process-key", "record-unreadable", "no-record", "pending", "inherited",
+                    "unregistered"}
 
 
 def test_unreadable_hooks_db_is_degraded_not_the_live_setting(relay, monkeypatch, tmp_path):
@@ -844,6 +975,82 @@ def test_inert_path_never_imports_the_resolver(tmp_path, env_project, stamp_row,
         assert heavy == [], out.stdout             # nothing heavy loaded on the inert path
     else:
         assert "project_resolver" in heavy, out.stdout     # the check can fail: here it must
+
+
+@pytest.mark.parametrize("record,resolver", [('{"current": ""}', False), ('{"current": "alpha"}', True)])
+def test_inert_path_with_an_empty_process_record_never_imports_the_resolver(tmp_path, record, resolver):
+    """SIMP-D2-211: with no stamp, a process record that names no project keeps
+    the inert path bare; one that could name a project is the positive control."""
+    import sqlite3
+    import subprocess
+    db = tmp_path / "hooks.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE hook_session_state (session_id TEXT, hook TEXT, state TEXT)")
+    conn.execute("INSERT INTO hook_session_state VALUES ('pid-111', 'process', ?)", (record,))
+    conn.commit()
+    conn.close()
+    env = {k: v for k, v in os.environ.items() if k not in ("SIMPLEX_PROJECT", "CLAUDE_CODE_SESSION_ID")}
+    env["CLAUDE_PID"] = "111"
+    out = subprocess.run([sys.executable, "-c", INERT_PROBE, str(ROOT / "src" / "utils" / "agent_skills"),
+                          str(tmp_path / "config.json"), str(db)],
+                         capture_output=True, text=True, env=env, timeout=60)
+    assert out.stdout.startswith("rc=0 heavy="), out.stdout + out.stderr
+    heavy = [m for m in out.stdout[len("rc=0 heavy="):].split(",") if m]
+    assert ("project_resolver" in heavy) is resolver, out.stdout
+
+
+# ── the mirrors of hook_state in fastcheck (SIMP-D2-211) ─────────────────────
+
+# piece 1's claude_pid cases (tests/test_hook_state.py), plus unset
+CLAUDE_PID_CASES = ["4321", " 4321 ", "1234567890", "", "0", "000", "12a", "-5", "1" * 11, "\u0663\u0664", None]
+
+
+@pytest.mark.parametrize("value", CLAUDE_PID_CASES)
+def test_fastcheck_claude_pid_mirrors_hook_state(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("CLAUDE_PID", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_PID", value)
+    assert fastcheck.claude_pid() == hook_state.claude_pid()
+
+
+@pytest.mark.parametrize("pid,own,session", [
+    ("111", None, "s9"), ("111", "", "s9"), ("111", "s9", "s9"), ("111", "a/b", "a_b"),
+    ("111", "a/b", "a/b"), ("111", "other", "s9"), (None, None, "s9"), ("0", "s9", "s9"),
+    ("111", "x" * 70, "x" * 64),
+])
+def test_fastcheck_process_key_mirrors_hook_state(monkeypatch, pid, own, session):
+    for name, value in (("CLAUDE_PID", pid), ("CLAUDE_CODE_SESSION_ID", own)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert fastcheck.process_key(session) == hook_state.process_key(session)
+
+
+@pytest.mark.parametrize("text", ["{}", '{"current": ""}', '{"current": "a", "pending": ""}', '{"pending": "b"}',
+                                  '{"current": 7, "pending": null}', '{"current": "a", "x": "y"}', "{not json",
+                                  "[1]", '"text"', "", None])
+def test_fastcheck_record_parse_mirrors_hook_state(text):
+    assert fastcheck.process_record_from_text(text) == hook_state.process_record_from_text(text)
+
+
+def test_fastcheck_reads_the_record_hook_state_writes(relay):
+    assert fastcheck.PROCESS_HOOK == hook_state.PROCESS_HOOK
+    assert fastcheck._PROCESS_KEYS == hook_state._PROCESS_KEYS
+    assert fastcheck.process_record("111") == hook_state.read_process_record("111") == ("none", {})
+    assert hook_state.set_process_current("111", "alpha", keep_pending=False)
+    assert hook_state.set_process_pending("111", "")
+    assert fastcheck.process_record("111") == hook_state.read_process_record("111") == (
+        "ok", {"current": "alpha", "pending": ""})
+
+
+def test_fastcheck_record_read_raises_on_an_unreadable_hooks_db(monkeypatch, tmp_path):
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    with pytest.raises(Exception):
+        fastcheck.process_record("111")
 
 
 # ── generation record ─────────────────────────────────────────────────────────

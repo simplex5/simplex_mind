@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `03-2026-10-20_ref-file-hook-limit-manual-tests_reviewed.md`. Ticket SIMP-D2-176 closes only on your marks.
 
-**Verified against:** 9f9047c6e84ea10f46de2d4f678844355cfcf914 (dirty)
+**Verified against:** cdc2b95 (PRE3, B2, C1 corrected on 2026-11-17, SIMP-D2-214; first written against 9f9047c6e84ea10f46de2d4f678844355cfcf914, dirty)
 **Covers:** src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/memory/protocol_gate.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before). The
@@ -27,7 +27,7 @@ keeps asking until it has.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `1fc3018` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `8f5e177` or later (`git merge-base --is-ancestor 8f5e177 HEAD && echo PRESENT` prints `PRESENT`).
 - [ ] No other Claude Code session is open in `simplex_mind` while you run section C.
 
 ---
@@ -61,13 +61,13 @@ keeps asking until it has.
       SIMPLEX_PROJECT=animal-town py src/utils/agent_skills/memory/session_digest.py --hook < /dev/null | py -c "import json,sys; d=json.load(sys.stdin); c=d['hookSpecificOutput']['additionalContext']; print(d['systemMessage'].splitlines()[-1]); print('units', len(c.encode('utf-16-le'))//2); print('directive at', c.find('[ref-file:')); print(c.rstrip().splitlines()[-1])"
       ```
       Pass: four lines:
-      `[ref-file: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref — 434 lines, too large to inject: the agent must Read it]`,
+      `[ref-file: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref — 448 lines, too large to inject: the agent must Read it]`,
       `units N` with N at most 9500, `directive at M` with M under 2000, and
       `` (digest shortened to fit Claude Code's 10,000-character hook limit — run `simplex digest` to see all of it) ``.
       <!-- src: session_digest.py render_hook, ref_read_directive, SHORTENED_LINE, main (_greeting) -->
       The first line is the last line of the systemMessage: the greeting above it (SIMP-D1-217) is not printed.
       Before the fix the same command printed `[ref-file: … injected — 434 lines]` and about 56,000 units.
-      Fail: `injected — 434 lines`, or N above 9500. Paste the four lines.
+      Fail: `injected — 448 lines`, or N above 9500. Paste the four lines.
       (The line count changes if the ref file is edited; the path and the rest of the text do not.)
 
 ## C. A real session pointed at the Unity project
@@ -83,8 +83,8 @@ Ask nothing that creates tickets or edits files: this session's tickets would go
       SIMPLEX_PROJECT=animal-town claude
       ```
       Pass: the start-up lines show
-      `[ref-file: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref — 434 lines, too large to inject: the agent must Read it]`.
-      Fail: `[ref-file: … injected — 434 lines]`, or no ref-file line.
+      `[ref-file: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref — 448 lines, too large to inject: the agent must Read it]`.
+      Fail: `[ref-file: … injected — 448 lines]`, or no ref-file line.
 
 - [ ] **C2. The first prompt makes Claude read the file.** Type:
       ```
@@ -131,7 +131,7 @@ Ask nothing that creates tickets or edits files: this session's tickets would go
 
 ## Known limits
 
-- Accepted limit (SIMP-D2-176 F2): a project ref file longer than 2,000 lines (or over the Read tool's 25,000-token cap) is counted as read after its first part; the animal-town ref file has 434 lines.
+- Accepted limit (SIMP-D2-176 F2): a project ref file longer than 2,000 lines (or over the Read tool's 25,000-token cap) is counted as read after its first part; the animal-town ref file has 448 lines (2026-11-17).
 - Accepted limit (SIMP-D2-176 F3): when the digest is too long, the ref file goes to read mode even if it would have fit after the digest was shortened; the agent then reads it with one tool call.
 - Accepted limit (SIMP-D2-176 F5): in a session started with `claude --agent <name>` the ref-file read is not recorded, so the "ref file not read" demand keeps repeating; the brain never starts sessions that way.
 - Not covered here: a subagent reading the ref file does not count as the main agent's read. That is

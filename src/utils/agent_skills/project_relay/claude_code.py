@@ -7,21 +7,23 @@ Purpose: The hook entry point registered for SessionStart, UserPromptSubmit,
 
 Inert unless the active_project setting chose the project (ruling 1): the
 relay acts only on the project the session's stamp names, or with no stamp on
-SIMPLEX_PROJECT or the setting (setting_project). In branch mode, or with no
+SIMPLEX_PROJECT, the setting or, on SessionStart after a /clear, the tab's
+process record (setting_project). In branch mode, or with no
 project, it prints nothing and exits at once; a manifest in the branch's
 project folder is never run. A session whose SessionStart stamp exists but
 names no project is a branch-mode session for its whole life: a later
 `simplex project use` elsewhere on the machine does not make its relay run that
 project's commands (spec 4.4 item 1; whole-review I1). Only with no stamp at
 all does the relay fall back, and hooks.db says so: on SessionStart (whose
-stamp the digest writes beside this hook) to the setting the digest is
-stamping, on any other event to SIMPLEX_PROJECT or the live setting.
+stamp the digest writes beside this hook) to the project the digest is
+stamping (after a /clear or a compaction, the tab's process record, else the
+setting; SIMP-D2-211), on any other event to SIMPLEX_PROJECT or the live setting.
 The relay is registered with matcher "" on every tool call, so the inert path
 is kept to a bare Python start-up: setting_possible() reads this session's
-stamp (fastcheck.stamp_state, sqlite3, read-only), then SIMPLEX_PROJECT and
-config.json's active_project, and when nothing can name a project the relay
-exits before json, pathlib, the resolver, PyYAML, _common or the core are
-imported.
+stamp (fastcheck.stamp_state, sqlite3, read-only), then SIMPLEX_PROJECT,
+config.json's active_project and this process's record, and when nothing can
+name a project the relay exits before json, pathlib, the resolver, PyYAML,
+_common or the core are imported.
 
     reads    hook_event_name, session_id, stop_hook_active, tool_name, tool_input,
              tool_response, prompt, and agent_type on SubagentStop. Never
@@ -106,10 +108,13 @@ def leading_session_id(raw: str):
 def setting_possible(session_id: str) -> bool:
     """False when the relay is surely inert for this session: its SessionStart
     stamp names no project (branch mode, whatever the setting says now), or
-    there is no stamp and neither SIMPLEX_PROJECT nor an `active_project` key in
-    config.json. Then nothing more is imported. Each test leans to "possible":
-    the full path then decides. A hooks.db or config.json that exists but cannot
-    be read counts as possible; only a missing file counts as "nothing there"."""
+    there is no stamp and neither SIMPLEX_PROJECT, nor an `active_project` key
+    in config.json, nor this Claude Code process's record could name a project
+    (SIMP-D2-211: without the record, a tab on a project whose setting was
+    cleared elsewhere would lose its session_start hook after /clear). Then
+    nothing more is imported. Each test leans to "possible": the full path then
+    decides. A hooks.db or config.json that exists but cannot be read counts as
+    possible; only a missing file counts as "nothing there"."""
     try:
         stamp = fastcheck.stamp_state(session_id)
     except Exception:
@@ -126,7 +131,11 @@ def setting_possible(session_id: str) -> bool:
         pass
     except Exception:
         return True
-    return False
+    try:
+        key = fastcheck.process_key(session_id)
+        return bool(key) and fastcheck.process_record_may_name(key)
+    except Exception:
+        return True
 
 
 def _registered(project_resolver, name):
@@ -134,18 +143,27 @@ def _registered(project_resolver, name):
     return project_resolver.load_projects()[name] if project_resolver.is_valid_project_name(name) else None
 
 
-def setting_project(session_id: str, event: str = None):
-    """The active project when the setting chose it, else None: branch mode and
-    no project are inert. Decided from ONE read of this session's stamp
-    (fastcheck.stamp_state), never from two reads that can disagree while the
-    digest's SessionStart writes the stamp beside the relay's (whole-rereview N1):
+def setting_project(session_id: str, event: str = None, source: str = ""):
+    """The active project when the setting (or, after a /clear, the tab's
+    process record) chose it, else None: branch mode and no project are inert.
+    Decided from ONE read of this session's stamp (fastcheck.stamp_state),
+    never from two reads that can disagree while the digest's SessionStart
+    writes the stamp beside the relay's (whole-rereview N1):
       - a stamp naming a project: that project when it is registered, else None;
       - a stamp naming no project: None, a branch-mode session for its whole
         life, whatever the setting says now (spec 4.4 item 1; whole-review I1);
-      - no stamp: on session_start, the active_project setting, which is what
-        the digest is about to stamp (it ignores SIMPLEX_PROJECT); on any other
-        event (a hook before SessionStart), SIMPLEX_PROJECT, then the setting.
-        Either way hooks.db says so (`no-stamp`).
+      - no stamp on session_start: what the digest is about to stamp
+        (SIMP-D2-211): project_resolver.choose_session_project from the
+        payload's `source`, this process's key and record (fastcheck), a name
+        that is not registered replaced by the setting, "take the setting" =
+        the active_project setting (the digest ignores SIMPLEX_PROJECT). A
+        record that names no project is inert. The digest updates the record
+        only after its stamp, so a record read after that update gives the
+        project the stamp holds;
+      - no stamp on any other event (a hook before SessionStart):
+        SIMPLEX_PROJECT, then the setting.
+        Either way hooks.db says so (`no-stamp`, naming the setting, the env, or
+        the chooser's why when the record chose).
     A hooks.db that cannot be read raises: main() logs it and shows the
     degraded marker, never a silent run of the live setting's project and never
     a silent drop. The resolver is not pinned to the session: its own stamp
@@ -157,15 +175,23 @@ def setting_project(session_id: str, event: str = None):
     project_resolver.use_session(None)
     if stamp is not None:
         return _registered(project_resolver, stamp)
-    project, source = None, None
-    if event != "session_start":
-        project, source = _registered(project_resolver, os.environ.get("SIMPLEX_PROJECT")), "env"
+    project, source_word = None, None
+    if event == "session_start":
+        key = fastcheck.process_key(session_id)
+        read = fastcheck.process_record(key) if key and source in ("clear", "compact") else None
+        choice, why = project_resolver.choose_session_project(source, bool(key), read)
+        if choice == "":
+            return None             # the tab's record says no project: what the digest stamps
+        if choice is not None:
+            project, source_word = _registered(project_resolver, choice), why
+    else:
+        project, source_word = _registered(project_resolver, os.environ.get("SIMPLEX_PROJECT")), "env"
     if project is None:
-        project, source = _registered(project_resolver, project_resolver.get_active_setting()), "setting"
+        project, source_word = _registered(project_resolver, project_resolver.get_active_setting()), "setting"
     if project:
         from project_relay import core
         core.log(session_id, f"{event or 'unknown'}/relay", "no-stamp",
-                 f"no session stamp: using {source} project {project['name']}")
+                 f"no session stamp: using {source_word} project {project['name']}")
     return project
 
 
@@ -285,7 +311,7 @@ def main() -> int:
         event = EVENTS.get(data.get("hook_event_name"))
         if event is None:
             return 0
-        project = setting_project(session_id, event)
+        project = setting_project(session_id, event, str(data.get("source") or ""))
         if not project:
             return 0
         from project_relay import core

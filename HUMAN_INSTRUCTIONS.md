@@ -164,10 +164,14 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   and generates the project's agents, skills and MCP servers from its manifest, beside those of
   projects generated before (it refuses a project whose old brain branch still carries more than its
   systems.md section). Each session uses only its own project's agents and skills: the others are
-  listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only, and
-  `simplex project clean <name>` (or `--all`) removes generated files; start a new session after either (`/clear` or a
-  fresh `claude`). In branch mode, `git checkout <branch>` switches projects as before; the way back to
-  it is `simplex project use --clear`, then `simplex project clean --all`, then `git checkout <branch>`.
+  listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only; it, or
+  `simplex project use <other>`, is all leaving a project needs. `simplex project clean <name>` (or `--all`) removes
+  generated files, only right before a `git checkout` of a brain branch and on your word; it refuses while a session
+  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. A tab (one running Claude Code) keeps its
+  project across `/clear`: to switch a tab, run the command inside it (`! simplex project use <name>`, or ask the
+  agent), then `/clear`. The same command in a separate terminal changes only what new sessions start on; a fresh
+  `claude` starts on the last project switched to, and a session with no project keeps none. In branch mode, `git checkout <branch>` switches projects as before; the way back to
+  it is `simplex project use --clear`, then on your word `simplex project clean --all`, then `git checkout <branch>`.
   `simplex project list` shows the setting and the registered projects with the active one
   starred. On `master` or `develop` with no setting, no project is active; a freshly
   initialized machine works on `develop` (`bootstrap.sh` switches the clone there).
