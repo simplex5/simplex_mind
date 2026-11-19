@@ -49,7 +49,13 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    or files. The Concepts page (DASH-D1-080) reads each registered project's `concepts/**/*.md`
    through the docs index (`server/routes/concepts.py`) and never writes one; its reader draws a
    ```concept-map fenced block as a node map (`web/src/concepts/conceptMap.ts` documents the line format;
-   the user rejected a text diagram on 2026-11-18), and Docs shows the same block as code. The databases are WAL, so
+   the user rejected a text diagram on 2026-11-18), and Docs shows the same block as code. The Research page
+   (DASH-D1-082) reads each registered project's `research/**/*.md` and `research/**/*.html` the same way
+   (`server/routes/research.py`; any other file there, a PDF or a spreadsheet, is left out by the globs) and
+   never writes one; it shows an HTML file in an iframe with an empty `sandbox` and a Content-Security-Policy
+   that fetches nothing (`web/src/research/model.ts` FRAME_POLICY), so a saved web page runs no script and
+   cannot reach the token. The list panels of Concepts and Research collapse like the side bar
+   (`web/src/shell/ListPanel.tsx`), remembered in localStorage like it. The databases are WAL, so
    the hooks are never blocked.
 2. **What the dashboard writes.** Into a repo, exactly one kind of file: a checklist's
    `<name>_reviewed.md` twin, beside the original under that repo's `testing/`. Only checkbox

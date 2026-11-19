@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Brain, CopyCheck, FileText, Folder, Goal, History, Images, LayoutGrid, Lightbulb, ListChecks, MessageSquareWarning, NotebookPen, SquareKanban, SquareTerminal } from "lucide-react";
+import { Brain, CopyCheck, FileText, Folder, Goal, History, Images, LayoutGrid, Lightbulb, ListChecks, MessageSquareWarning, Microscope, NotebookPen, SquareKanban, SquareTerminal } from "lucide-react";
 import { usePoll } from "../api";
 import type { Project, SessionList } from "../api/types";
 import { Badge } from "../components/core/Badge";
@@ -8,6 +8,7 @@ import { SideNav, type SideNavProps } from "../components/app/SideNav";
 import { Icon } from "../components/Icon";
 import { navigateIfNew } from "../router";
 import { kitMono } from "./kit";
+import { useStoredFlag } from "./ListPanel";
 import { overviewCount, useOverview } from "./overview";
 
 export interface Health {
@@ -59,6 +60,7 @@ export function navSections(projects: readonly Pick<Project, "name" | "branch">[
       { value: "/board", label: "Board", icon: <Icon icon={SquareKanban} />, count: counts.board },
       { value: "/goals", label: "Goals", icon: <Icon icon={Goal} /> },
       { value: "/concepts", label: "Concepts", icon: <Icon icon={Lightbulb} /> },
+      { value: "/research", label: "Research", icon: <Icon icon={Microscope} /> },
       { value: "/rounds", label: "Rounds", icon: <Icon icon={History} /> },
       { value: "/memory", label: "Memory", icon: <Icon icon={Brain} />, count: counts.memory },
       { value: "/notes", label: "Notes", icon: <Icon icon={NotebookPen} /> },
@@ -108,32 +110,13 @@ const SESSIONS_COUNT_MS = 15000;
  */
 export const NAV_COLLAPSED_KEY = "sm.sidenav.collapsed";
 
-function useNavCollapsed(): [boolean, (collapsed: boolean) => void] {
-  const [collapsed, setCollapsed] = React.useState(() => {
-    try {
-      return window.localStorage.getItem(NAV_COLLAPSED_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const change = React.useCallback((next: boolean) => {
-    setCollapsed(next);
-    try {
-      window.localStorage.setItem(NAV_COLLAPSED_KEY, next ? "1" : "0");
-    } catch {
-      // storage blocked: the menu still toggles, it is just not remembered
-    }
-  }, []);
-  return [collapsed, change];
-}
-
 /** The bezel frame, the SideNav and the screen column. `active` is the nav value to highlight. */
 export function Shell({ active, children }: { active?: string; children?: React.ReactNode }) {
   const projects = usePoll<Project[]>("/api/projects");
   const overview = useOverview();
   const sessions = usePoll<SessionList>(SESSIONS_COUNT_PATH, SESSIONS_COUNT_MS);
   const counts = { board: overviewCount(overview.data, "awaiting_you"), memory: overviewCount(overview.data, "memories_active"), sessions: sessions.data?.total };
-  const [collapsed, setCollapsed] = useNavCollapsed();
+  const [collapsed, setCollapsed] = useStoredFlag(NAV_COLLAPSED_KEY);
   return (
     <div style={{ height: "100vh", boxSizing: "border-box", padding: 12, background: "var(--surface-bezel)" }}>
       <div style={{ display: "flex", height: "100%", background: "var(--surface-page)", overflow: "hidden" }}>
