@@ -104,14 +104,16 @@ describe("Research", () => {
     expect(calls.some((c) => c.startsWith(researchReadPath("start_business", "research/money.md")))).toBe(true);
   });
 
-  it("shows a web page in a frame with an empty sandbox and a policy that fetches nothing", async () => {
+  it("shows a web page in a sandboxed frame with no scripts, a policy that fetches nothing, and links to new tabs", async () => {
     stub(FILES);
     open("/research?file=" + encodeURIComponent("start_business:research/entity-options.html"));
     const frame = await screen.findByTestId("research-frame");
-    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("sandbox")).toBe("allow-popups allow-popups-to-escape-sandbox");
+    expect(frame.getAttribute("sandbox")).not.toMatch(/allow-scripts|allow-same-origin|allow-forms|allow-top-navigation/);
     const srcdoc = frame.getAttribute("srcdoc") ?? "";
     expect(srcdoc.indexOf("Content-Security-Policy")).toBeLessThan(srcdoc.indexOf("<script>"));
     expect(srcdoc).toContain(FRAME_POLICY);
+    expect(srcdoc.indexOf('<base target="_blank">')).toBeLessThan(srcdoc.indexOf("<title>"));
     expect(screen.getByTestId("research-reader").style.maxWidth).toBe("none");
   });
 
@@ -124,8 +126,8 @@ describe("Research", () => {
 
 describe("framedHtml", () => {
   it("puts the policy first in the head, or first of all when there is no head", () => {
-    expect(framedHtml("<html><HEAD lang=x><title>t</title></HEAD></html>")).toMatch(/^<html><HEAD lang=x><meta http-equiv="Content-Security-Policy"[^>]+><title>/);
-    expect(framedHtml("<p>bare</p>")).toMatch(/^<meta http-equiv="Content-Security-Policy"[^>]+><p>bare<\/p>$/);
+    expect(framedHtml("<html><HEAD lang=x><title>t</title></HEAD></html>")).toMatch(/^<html><HEAD lang=x><meta http-equiv="Content-Security-Policy"[^>]+><base target="_blank"><title>/);
+    expect(framedHtml("<p>bare</p>")).toMatch(/^<meta http-equiv="Content-Security-Policy"[^>]+><base target="_blank"><p>bare<\/p>$/);
     expect(framedHtml("<header>not a head</header>")).toMatch(/^<meta /);
   });
 });

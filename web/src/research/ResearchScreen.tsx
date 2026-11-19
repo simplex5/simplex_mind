@@ -15,7 +15,7 @@ import { ListPanel, listPanelColumn, useStoredFlag } from "../shell/ListPanel";
 import { keepOwnCase } from "../shell/productName";
 import { localTime } from "../shell/time";
 import { useWidth } from "../shell/useWidth";
-import { FILE_KEY, formatOf, framedHtml, RESEARCH_LIST_PATH, RESEARCH_SORTS, researchFilters, researchReadPath } from "./model";
+import { FILE_KEY, FRAME_SANDBOX, formatOf, framedHtml, RESEARCH_LIST_PATH, RESEARCH_SORTS, researchFilters, researchReadPath } from "./model";
 
 /** The list polls like the other screens (CLAUDE.md.ref: live updates poll every 5 seconds). */
 export const RESEARCH_POLL_MS = 5000;
@@ -41,13 +41,13 @@ function FileRow({ file, chosen, showProject, onOpen }: { file: Doc; chosen: boo
 }
 
 /**
- * A research web page in a frame with an empty sandbox (no scripts, no forms, no access to this page or
- * its token) and a policy that fetches nothing (model.ts FRAME_POLICY). The frame cannot be measured
- * from here, so it fills the pane's height.
+ * A research web page in a sandboxed frame (no scripts, no forms, no access to this page or its token;
+ * a link opens a new tab, model.ts FRAME_SANDBOX) and a policy that fetches nothing (FRAME_POLICY). The
+ * frame cannot be measured from here, so it fills the pane's height.
  */
 function WebPage({ text, title }: { text: string; title: string }) {
   return (
-    <iframe data-testid="research-frame" title={title} sandbox="" srcDoc={framedHtml(text)} referrerPolicy="no-referrer"
+    <iframe data-testid="research-frame" title={title} sandbox={FRAME_SANDBOX} srcDoc={framedHtml(text)} referrerPolicy="no-referrer"
       style={{ display: "block", width: "100%", height: "max(520px, calc(100vh - 330px))", border: "1px solid var(--border-soft)", background: "#fff" }} />
   );
 }

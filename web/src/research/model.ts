@@ -52,14 +52,23 @@ export const RESEARCH_SORTS: readonly SortOption<Doc>[] = [
 /**
  * The policy put at the top of a research web page before it is framed: nothing is fetched (no
  * scripts, images, fonts or styles from the network), only the page's own inline styles and data:
- * images apply. The frame's empty sandbox already stops scripts, forms and the page's access to this
- * dashboard (the token in localStorage); this keeps a saved web page from calling out.
+ * images apply. The frame's sandbox (FRAME_SANDBOX) already stops scripts, forms and the page's access
+ * to this dashboard (the token in localStorage); this keeps a saved web page from calling out.
  */
 export const FRAME_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 
-/** The page's text with FRAME_POLICY as the first thing in its <head> (or at its start, when it has none). */
+/**
+ * The frame's sandbox: no scripts, forms or same-origin; only a link may open a new tab, outside the
+ * sandbox, since the sites a research page cites mostly refuse to be shown inside a frame.
+ */
+export const FRAME_SANDBOX = "allow-popups allow-popups-to-escape-sandbox";
+
+/**
+ * The page's text with FRAME_POLICY and a `<base target="_blank">` (every link opens a new tab) as the
+ * first things in its <head>, or at its start when it has none.
+ */
 export function framedHtml(text: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}">`;
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"><base target="_blank">`;
   const head = /<head(\s[^>]*)?>/i.exec(text);
   if (head) {
     const at = head.index + head[0].length;

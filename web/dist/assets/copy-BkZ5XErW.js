@@ -1,1 +1,0 @@
-import{B as e,L as t}from"./router-C2BoQcdj.js";import{_ as n}from"./index-BYpUyyNS.js";var r=e(t(),1),i=`Copy failed`;async function a(e){try{return navigator.clipboard?(await navigator.clipboard.writeText(e),!0):!1}catch{return!1}}function o(){let e=n();return r.useCallback(async(t,n)=>{let r=await a(t);return e(r?n:i,r?`info`:`danger`),r},[e])}export{o as t};
