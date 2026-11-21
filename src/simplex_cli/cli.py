@@ -18,10 +18,14 @@ project (SIMP-D2-211). Since plan step C8
 carries more than its systems.md section (project_relay/changeover.py), then
 generates the project's agents, skills and MCP servers from its manifest
 (project_relay/generator.py), writing the setting last. Several projects'
-generated files sit side by side (plan step C12a, SIMP-D1-131);
-`simplex project clean <name> | --all` removes them. The way back to branch
-mode is `simplex project use --clear`, then `simplex project clean --all`,
-then `git checkout <branch>`. `simplex project add` (plan step C13a,
+generated files sit side by side (plan step C12a, SIMP-D1-131). Leaving a
+project is `simplex project use --clear` or `simplex project use <other>`;
+`simplex project clean <name> | --all` removes generated files, only right
+before a `git checkout` of a brain branch and on the user's word: it refuses
+while a session of the project was active in the last 24 hours unless
+`--user-confirmed "<the user's words>"` is given (SIMP-D1-259). The way back
+to branch mode is `simplex project use --clear`, then that clean, then
+`git checkout <branch>`. `simplex project add` (plan step C13a,
 SIMP-D1-139) registers a project the project-layer way: a projects.yaml entry
 with no `branch:`, and the project's ref file, simplex-systems.md and
 tickets.db in its own folder; it never touches a brain branch.
@@ -95,10 +99,11 @@ def _print_usage(file=None):
           "and this tab's after /clear when run inside a session; generate its agents, skills and MCP "
           "servers", file=file)
     print("  simplex project use --clear  clear the setting only (inside a session: this tab has no project "
-          "after /clear); back to branch mode: then simplex project clean --all, then git checkout "
-          "<branch>", file=file)
-    print("  simplex project clean <name> | --all   remove one project's or every project's generated "
-          "files", file=file)
+          "after /clear); this is all leaving a project needs", file=file)
+    print("  simplex project clean <name> | --all [--user-confirmed \"<words>\"]   remove one project's or "
+          "every project's generated files, only right before a git checkout of a brain branch and on the "
+          "user's word; refused while a session of the project was active in the last 24 hours unless "
+          "--user-confirmed gives the user's words", file=file)
     print("  simplex project list         the setting, then registered projects, active one starred", file=file)
     print("  simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   register a "
           "project with no brain branch and create its ref file, simplex-systems.md and tickets.db", file=file)
@@ -137,7 +142,7 @@ def _dispatch(module_name: str, args: list, label: str) -> int:
 
 
 _USE_USAGE = "usage: simplex project use <name> | --clear"
-_CLEAN_USAGE = "usage: simplex project clean <name> | --all"
+_CLEAN_USAGE = "usage: simplex project clean <name> | --all [--user-confirmed \"<the user's words>\"]"
 _ADD_USAGE = "simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]"
 
 
@@ -371,29 +376,56 @@ def _project_clear(project_resolver) -> int:
         print(f"WARN database/generated.json is damaged ({damaged}); the setting was cleared but which "
               "generated files remain is unknown: run simplex doctor")
     elif remaining:
-        print(f"NOTE generated files remain for {', '.join(remaining)}: run simplex project clean --all "
-              "before any git checkout of a brain branch")
+        print(f"NOTE generated files remain for {', '.join(remaining)} for the sessions still using them; "
+              "leave them. Only right before a git checkout of a brain branch, and on the user's word: "
+              "simplex project clean --all")
     return 0
 
 
 def _project_clean(args: list) -> int:
-    everything = "--all" in args
-    names = [a for a in args if a != "--all"]
-    if (args.count("--all") > 1 or (everything and names) or (not everything and len(names) != 1)
-            or any(n.startswith("-") for n in names)):
+    """Refused while a session of a project it would remove was active in the
+    last 24 hours (or hooks.db cannot be read) unless --user-confirmed carries
+    the user's words (SIMP-D1-259): REFUSED lines on stdout, exit 1."""
+    rest, confirmed, flags = [], None, 0
+    i = 0
+    while i < len(args):
+        if args[i] == "--user-confirmed":
+            flags += 1
+            value = args[i + 1] if i + 1 < len(args) else None
+            confirmed = None if value in ("--all", "--user-confirmed") else value   # a flag is not the words
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    everything = "--all" in rest
+    names = [a for a in rest if a != "--all"]
+    if (rest.count("--all") > 1 or (everything and names) or (not everything and len(names) != 1)
+            or any(n.startswith("-") for n in names)
+            or (flags and (flags > 1 or confirmed is None or not confirmed.strip()))):
         print(_CLEAN_USAGE, file=sys.stderr)
         return 2
     _ensure_skills_path()
     from project_relay import generator
     try:
-        removed, warnings = generator.clean(None if everything else names[0], all=everything)
+        removed, warnings = generator.clean(None if everything else names[0], all=everything,
+                                            confirmed=confirmed)
+    except generator.InUseError as e:
+        for line in e.lines:
+            print(line)
+        print("To leave a project, simplex project use --clear (or simplex project use <name>) is enough: "
+              "generated files stay for the sessions using them")
+        print("Clean only right before a git checkout of a brain branch, and only on the user's word: "
+              f"simplex project clean {'--all' if everything else names[0]} "
+              "--user-confirmed \"<the user's words>\"")
+        return 1
     except Exception as e:
         _generator_refused(e)
         return 1
     for line in warnings:
         print(line)
+    suffix = f' (user confirmed: "{confirmed}")' if confirmed else ""
     for name in removed:
-        print(f"OK removed the generated files of {name}")
+        print(f"OK removed the generated files of {name}{suffix}")
     if not removed:
         print("OK nothing generated" if everything else f"OK {names[0]} has nothing generated")
     return 0

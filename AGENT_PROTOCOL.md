@@ -39,8 +39,8 @@ pip install -e .
 # simplex memory write|search|read|sync|explain|retire|restore|sweep
 # simplex history ingest|search|stats|purge
 # simplex checklist new|complete|audit
-# simplex project use <name> | --clear (writes the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects, refusing a project whose old brain branch carries more than its systems.md section; --clear clears the setting only) / project clean <name> | --all (removes generated files) / project list
-# back to branch mode: simplex project use --clear, then simplex project clean --all, then git checkout <branch>; a Claude Code session uses only its own project's generated agents and skills, a branch-mode session none
+# simplex project use <name> | --clear (writes the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects, refusing a project whose old brain branch carries more than its systems.md section; --clear clears the setting only, and it or use <other> is all leaving a project needs) / project clean <name> | --all [--user-confirmed "<the user's words>"] (removes generated files, only right before a git checkout of a brain branch and on the user's word; refused while a session of that project was active in the last 24 hours unless --user-confirmed) / project list
+# back to branch mode: simplex project use --clear, then on the user's word simplex project clean --all, then git checkout <branch>; a Claude Code session uses only its own project's generated agents and skills, a branch-mode session none
 # simplex bench (sandboxed subagent benchmark — SPENDS MONEY unless --dry-run/--self-test/--list-tasks)
 # simplex agents (the subagent launches the Claude Code agent guard logged: type, ticket, model/effort, launched or refused)
 # simplex cost (tokens counted once per API response: per session, per agent with --session, per ticket with --ticket)

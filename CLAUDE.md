@@ -252,14 +252,17 @@ projects:
   old brain branch still carries more than its systems.md section). Each session uses only its own project's
   `<project>--` agents and skills: the others are listed but refused, and a branch-mode session uses none.
   `simplex project use --clear` clears the
-  setting only; `simplex project clean <name>|--all` removes generated files. To switch a tab, run the command
+  setting only, and it or `simplex project use <other>` is all leaving a project needs. `simplex project clean <name>|--all`
+  removes generated files: only right before a `git checkout` of a brain branch, on the user's word; it refuses while
+  a session of that project was active in the last 24 hours unless `--user-confirmed "<the user's words>"` is passed
+  (SIMP-D1-259). To switch a tab, run the command
   inside it (`! simplex project use <name>`, or ask the agent), then `/clear`: the command records that tab's
   waiting switch, and `[setting-drift: this tab moves to <name> at /clear]` shows only in that tab until then.
   The same command in a separate terminal changes only what new sessions start on; other open tabs keep their
   project. A waiting switch survives a compaction; a `/resume` typed in that tab, or closing the tab, forgets it
   (run the command again).
-  Branch mode stays reachable: the way back is `simplex project use --clear`, then `simplex project clean --all`,
-  then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
+  Branch mode stays reachable: the way back is `simplex project use --clear`, then on the user's word
+  `simplex project clean --all`, then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
   branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
 - **To add a project** (SIMP-D1-139): `simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]`
   registers it with no `branch:` and creates its ref file, `simplex-systems.md` and ticket database in the project's own
@@ -351,7 +354,7 @@ simplex history purge --older-than 90 --dry-run   # transcript retention (PRIVAC
 simplex backup                     # snapshot persistent DBs -> database/backups/<UTC>/
 simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]   # registers a project the project-layer way: projects.yaml entry with no branch, its ref file, simplex-systems.md and ticket database in its own folder when missing; never a brain branch or a commit (SIMP-D1-139)
 simplex project use <name>         # sets the local active_project setting and generates the project's agents, skills and MCP servers from its manifest, beside other generated projects (a session uses only its own project's; a branch-mode session none); refuses a project whose old brain branch still carries more than its systems.md section (--clear clears the setting only); inside a session, also that tab's waiting switch: its next /clear starts on it, other open tabs keep theirs
-simplex project clean <name>       # removes one generated project's files (--all: every one); back to branch mode: project use --clear, project clean --all, git checkout <branch>
+simplex project clean <name>       # removes one generated project's files (--all: every one), only before a git checkout of a brain branch, on the user's word; refused while a session of it was active in 24 h unless --user-confirmed "<the user's words>"; leaving a project needs only project use --clear or use <other>
 simplex project list
 simplex checklist audit            # this machine's pending manual-test checklists: closed citations, commits since verification (--all-machines: every machine's)
 simplex checklist new --feature <slug> --ticket <ID> --covers <paths>   # scaffold + record on the ticket
@@ -440,9 +443,11 @@ The rule, enforced by the ticket tool (closure guard rule 2, `tickets/ticket_db.
 `checklists: false` turns this whole section off for that project's tickets: closure guard
 rule 2 is skipped, `simplex checklist new` refuses, and the digest drops the pending-checklist
 line. Its user-facing work closes on the user's word in chat. Rules 1 and 3 still apply
-(a user-reported bug still needs `--user-confirmed`). Only the user sets it; the brain
-(simplex_mind) has no such switch: its Careful work keeps its checklists and its Quick work has
-none (Modes). Today: `cad` only.
+(a user-reported bug still needs `--user-confirmed`). Only the user decides it; once they have,
+the agent adds the line itself to every project the decision covers, never handing the edit back as
+a manual step (SIMP-D1-263, user correction 2026-11-17). The brain (simplex_mind) has no such
+switch: its Careful work keeps its checklists and its Quick work has none (Modes). Today: the CAD
+projects.
 
 Layout: nothing sits flat at `testing/`; `NN-` is the next free two-digit number in the day
 folder; screenshots go in `testing/<date>/completed/evidence/` (gitignored). `testing/` is

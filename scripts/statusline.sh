@@ -537,7 +537,7 @@ print(d.get('cost',{}).get('today_usd',0),end='')
 " "$USAGE_DATA" 2>/dev/null || echo 0)
     fi
 
-    # Format reset times as "Nh" (hours until reset)
+    # Format reset times: block as H:MM; week as "Nd Nh" when 24h or more away, else H:MM
     fmt_reset_hours() {
         local iso="$1"
         [[ -z "$iso" ]] && printf '?' && return
@@ -560,12 +560,15 @@ except:
         now_ts=$(date +%s)
         local diff_s=$(( future_ts - now_ts ))
         (( diff_s < 0 )) && diff_s=0
-        local diff_h=$(( diff_s / 3600 ))
-        printf '%dh' "$diff_h"
+        if [[ "${2:-}" == "week" ]] && (( diff_s >= 86400 )); then
+            printf '%dd %dh' $(( diff_s / 86400 )) $(( diff_s % 86400 / 3600 ))
+        else
+            printf '%d:%02d' $(( diff_s / 3600 )) $(( diff_s % 3600 / 60 ))
+        fi
     }
 
     FIVE_HOUR_RESET=$(fmt_reset_hours "$RAW_5H")
-    SEVEN_DAY_RESET=$(fmt_reset_hours "$RAW_7D")
+    SEVEN_DAY_RESET=$(fmt_reset_hours "$RAW_7D" week)
 fi
 
 # Clamp pcts (the values come from the usage cache or the network — see num)
