@@ -278,6 +278,9 @@ projects:
   `simplex project add` with its existing prefix and `--ref-file` naming its ref file when that is not
   `CLAUDE.md.ref` (its files are kept), then `simplex project use`.
   `branch:` stays only on a project still in branch mode.
+- **Private folders** (SIMP-D2-220): a projects.yaml entry's `private_paths:` (a list or a comma-separated
+  string, each relative to its `path`) names folders no agent tool call may name; `private_data_guard.py` refuses
+  any Read, search, edit or shell command that does, so the user's data never enters the conversation.
 - CLAUDE.md protocols are shared — protocol changes land on `develop`, merge to `master` once verified, then project branches merge from `master` (ask the user which).
 
 ### Ref files are agent-agnostic
@@ -1353,6 +1356,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── push_guard.py                  ← PreToolUse hook: denies pushes of brain branches other than master/develop, and in registered project repos every force-push and delete, a push to a remote other than `origin` or `--all`, and any push the ref file's `- Pushing:` line does not allow
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode denies any Bash/Monitor permission prompt
+    ├── private_data_guard.py          ← PreToolUse hook: refuses a Read, search, edit or shell call that names a project's private folder (projects.yaml `private_paths`)
     └── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, another project's <project>-- agents and skills, or names a report file Claude Code refuses, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
 ```
 

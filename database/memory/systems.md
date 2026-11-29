@@ -172,6 +172,12 @@ in a `bypassPermissions` session, it answers every Bash/Monitor prompt with a de
 waits on a user who is not there; in other modes it is silent. Every PermissionRequest is
 logged with its mode and tool. Logging never decides: the deny is printed even when hooks.db
 cannot be reached.
+Extended 2026-11-17 (SIMP-D2-220): `private_data_guard.py`, a denying PreToolUse hook on the
+file, search and shell tools, registered first. A projects.yaml entry's `private_paths`
+(list or comma string, relative to its path) names folders of the user's own data; any call
+that names one (a path field, a Glob/Grep pattern head, an absolute path in a command, or
+a shell word that resolves into it from the cwd or a `cd` target) is refused so the data never enters
+the transcript. A search root that is only an ancestor passes. Fail-open with a degraded marker.
 Extended 2026-08-11 (SIMP-D2-063): **closure guard**, the layer's second denying
 enforcement — a deny inside `ticket_db.update_ticket()` (the single status-transition
 choke point, covering CLI/simplex/direct callers with no hook registration): `done`/

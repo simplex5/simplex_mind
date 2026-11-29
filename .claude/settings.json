@@ -60,6 +60,17 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/private_data_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/private_data_guard.py\" ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "Edit|Write|NotebookEdit|MultiEdit",
         "hooks": [
           {
