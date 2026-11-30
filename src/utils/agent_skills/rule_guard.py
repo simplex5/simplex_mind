@@ -32,16 +32,25 @@ is_commit). A quoted string that is a script, simplex or Python path is kept as 
 word (`"C:/my brain/venv/Scripts/python.exe" "C:/my brain/.../ticket_merge.py"`). A
 script trigger fires only on a run of the script (fix round 1): its whole file name is
 the first argument of a Python interpreter word (python, python3, py, or a path ending
-in one) or a simple command's first word; `git add`, `grep`, `ruff` or a pytest path
-naming it is no run. The brain-push trigger uses push_guard's
+in one) or of a shell variable run as the command (`$P`, `"$P"`, `${P}`), or a simple
+command's first word; leading wrappers are looked through (fix round 2): `timeout
+[options] <duration>`, `uv run [options]`, `env [options] [VAR=value]`, bare VAR=value
+words, `nice`, `time`, `winpty`. `git add`, `grep`, `ruff`, `echo` or a pytest path
+naming it is no run. `python -m simplex_cli[.<x>]` counts as the `simplex` command for
+the simplex triggers. The decision itself is `decide()`, which agent_guard also asks
+(`unread_rule_files`) before it logs a launch this hook will refuse (fix round 2). The
+brain-push trigger uses push_guard's
 parser on the command with heredocs removed (its tokenizer honours quotes itself).
 
 Fail-open: any crash prints `[rule-guard degraded: <ExceptionType>]`, logs
 `degraded` and exits 0 with no decision.
 
 Accepted limitations (mistakes-not-adversaries):
-- A script run through a variable (`"$P" x.py`), `uv run`, `-m <module>` or another
-  script is not seen, nor are aliases.
+- A guarded script run as a module (`python -m memory.memory_sweep`), through a
+  wrapper not listed above (`xargs`, `sh -c "..."`, `nohup`'s own options), through
+  another script, or under an alias is not seen.
+- `python -m simplex_cli` is read as `simplex` only when its flags before `-m` take
+  no value (`python -X utf8 -m simplex_cli ...` is not).
 - A read made in the same second as a later compaction still counts.
 
 Markers: `[rule-guard: read <rule file>[, <rule file>...] first]` (deny),
@@ -88,22 +97,72 @@ _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PYTHON_RE = re.compile(r"^(?:python[\d.]*|py)(?:\.exe)?$", re.I)
 # python flags that take the next word as their value
 _PY_VALUE_FLAGS = {"-X", "-W"}
+# Wrappers that run the rest of the simple command (fix round 2): their options that
+# take the next word as their value
+_WRAPPER_VALUE_OPTS = {
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "winpty": set(),
+    "time": {"-f", "--format", "-o", "--output"},
+}
+_UV_RUN_VALUE_OPTS = {"--with", "--with-editable", "--with-requirements", "--python", "-p", "--project",
+                      "--directory", "--env-file", "--extra", "--group", "--only-group", "--index",
+                      "--index-url", "--extra-index-url", "--default-index", "-i", "-f", "--find-links",
+                      "--package", "--script", "--cache-dir", "--config-file"}
+# A shell variable expanded as the command (`$P`, `${P}`; a quoted one is kept by _keep_path)
+_VARIABLE_RE = re.compile(r"^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$")
 
 
 def _file_name(word: str) -> str:
     return re.split(r"[/\\]", word)[-1]
 
 
+def _skip_options(words: list, i: int, value_opts: set) -> int:
+    """The index after the options starting at words[i] (a `--` ends them)."""
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "--":
+            return i + 1
+        i += 2 if words[i] in value_opts else 1
+    return i
+
+
+def _command_head(words: list) -> int:
+    """The index of a simple command's head: after the prefixes (`if`, `!`, `sudo`, ...),
+    bare VAR=value words and the wrappers that run the rest of the command (fix round
+    2): `timeout [options] <duration>`, `uv run [options]`, `env [options] [VAR=value]`,
+    `nice [options]`, `time`, `winpty`."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        name = _file_name(word).lower()
+        name = name[:-4] if name.endswith(".exe") else name
+        if word in _HEAD_PREFIXES - {"time", "env"} or _ASSIGNMENT_RE.match(word):
+            i += 1
+        elif name in _WRAPPER_VALUE_OPTS:
+            i = _skip_options(words, i + 1, _WRAPPER_VALUE_OPTS[name])
+            if name == "timeout" and i < len(words):
+                i += 1                                 # the duration
+        elif name == "uv" and i + 1 < len(words) and words[i + 1] == "run":
+            i = _skip_options(words, i + 2, _UV_RUN_VALUE_OPTS)
+        else:
+            return i
+    return i
+
+
 def _run_scripts(live: str):
     """The file name of each script the live text runs: the first argument of a Python
-    interpreter word (python, python3, py, or a path ending in one, `.exe` or not), or a
-    script that is itself a simple command's first word."""
+    interpreter word (python, python3, py, or a path ending in one, `.exe` or not) or of
+    a shell variable expanded as the command (`$P x.py`), or a script that is itself a
+    simple command's first word; each after any wrapper (_command_head)."""
     for simple in _SIMPLE_SPLIT_RE.split(live):
         words = simple.split()
-        i = 0
-        while i < len(words) and (words[i] in _HEAD_PREFIXES or _ASSIGNMENT_RE.match(words[i])):
-            i += 1
+        i = _command_head(words)
         if i >= len(words):
+            continue
+        if _VARIABLE_RE.match(words[i]):
+            if i + 1 < len(words):
+                yield _file_name(words[i + 1])
             continue
         if not _PYTHON_RE.match(_file_name(words[i])):
             yield _file_name(words[i])
@@ -206,6 +265,8 @@ def _keep_path(match) -> str:
     python/py file name and has no space, or starts like a path. A kept path's spaces
     become `_`, so it stays one word."""
     inner = match.group(0)[1:-1]
+    if match.group(0).startswith('"') and _VARIABLE_RE.match(inner):
+        return f" {inner} "                            # "$P": a shell variable run as the command
     if "\n" not in inner and _KEPT_PATH_RE.search(inner) \
             and (not re.search(r"\s", inner) or _PATH_START_RE.match(inner)):
         return " " + re.sub(r"\s", "_", inner) + " "
@@ -217,9 +278,16 @@ def without_bodies(command: str) -> str:
     return _HEREDOC_RE.sub(r"\3", _HERE_STRING_RE.sub('""', command or ""))
 
 
+# `python [flags] -m simplex_cli[.<x>]` is the simplex command (fix round 2)
+_SIMPLEX_MODULE_RE = re.compile(
+    r"(?:^|(?<=[\s;&|(]))(?:[^\s;&|()'\"]*[/\\])?(?:python[\d.]*|py)(?:\.exe)?"
+    r"(?:\s+-(?!m(?:\s|$))\S+)*\s+-m\s*simplex_cli(?:\.[\w.]+)?(?=\s|$)", re.I)
+
+
 def live_text(command: str) -> str:
-    """The command's live shell words: no heredoc body, here-string or quoted string."""
-    return _QUOTED_RE.sub(_keep_path, without_bodies(command))
+    """The command's live shell words: no heredoc body, here-string or quoted string, and
+    `python -m simplex_cli` read as `simplex`."""
+    return _SIMPLEX_MODULE_RE.sub("simplex", _QUOTED_RE.sub(_keep_path, without_bodies(command)))
 
 
 def _pg():
@@ -329,7 +397,7 @@ def deny_reason(files: list) -> str:
             f"the call again.")
 
 
-# ------------------------------------------------------------------ hook
+# ------------------------------------------------------------------ the decision
 
 def _hook_state():
     try:
@@ -337,6 +405,45 @@ def _hook_state():
     except ImportError:
         from memory import hook_state
     return hook_state
+
+
+def decide(session_id, tool, tool_input, agent_type=None, cwd=None):
+    """The one decision for a call, made here for this hook's main and for agent_guard
+    (fix round 2): (kind, reason, unread rules). kind is None when no trigger matches
+    (no database is opened), 'skipped' (a subagent, every matched file missing),
+    'allowed' (every matched file read) or 'denied' (reason: the unread rule ids).
+    Prints and logs nothing; raises on a broken store (the callers fail open)."""
+    if tool not in GATED_TOOLS or not isinstance(tool_input, dict):
+        return None, "", []
+    session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(session_id or "unknown"))[:64]
+    root = Path(_REPO_ROOT)
+    rules = matched_rules(tool, tool_input, str(cwd or os.getcwd()), root)
+    if not rules:
+        return None, "", []
+    if agent_type:
+        return "skipped", "subagent", []
+    present = [r for r in rules if (root / r["file"]).is_file()]
+    if not present:
+        return "skipped", "rule-file-missing", []
+    unread = unread_rules(_hook_state(), session_id, present)
+    if not unread:
+        return "allowed", "read", []
+    return "denied", ",".join(r["id"] for r in unread), unread
+
+
+def unread_rule_files(session_id, tool, tool_input, agent_type=None, cwd=None) -> list:
+    """The rule files this hook will refuse this call for (empty: it passes). agent_guard
+    asks this before it logs a launch as `launched` (fix round 2)."""
+    return [r["file"] for r in decide(session_id, tool, tool_input, agent_type, cwd)[2]]
+
+
+def rule_ids(files: list) -> list:
+    """The RULES ids of these rule files, in the files' order."""
+    by_file = {r["file"]: r["id"] for r in RULES}
+    return [by_file.get(f, f) for f in files]
+
+
+# ------------------------------------------------------------------ hook
 
 
 def main() -> int:
@@ -348,33 +455,22 @@ def main() -> int:
     if not isinstance(data, dict) or data.get("tool_name") not in GATED_TOOLS:
         return 0
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
-    hook_state = None
 
     def _done(outcome: str, reason: str = "") -> int:
         try:
-            (hook_state or _hook_state()).log_event(HOOK, session_id, "invocation", outcome, reason=reason,
+            _hook_state().log_event(HOOK, session_id, "invocation", outcome, reason=reason,
                                                     duration_ms=int((time.time() - t0) * 1000))
         except Exception:
             pass
         return 0
 
     try:
-        tool_input = data.get("tool_input") or {}
-        if not isinstance(tool_input, dict):
-            return 0
-        root = Path(_REPO_ROOT)
-        rules = matched_rules(data["tool_name"], tool_input, str(data.get("cwd") or os.getcwd()), root)
-        if not rules:
+        kind, reason, unread_rule = decide(session_id, data["tool_name"], data.get("tool_input"),
+                                           data.get("agent_type"), data.get("cwd"))
+        if kind is None:
             return 0  # nearly every call ends here: not logged, no database opened
-        hook_state = _hook_state()
-        if data.get("agent_type"):
-            return _done("skipped", "subagent")
-        present = [r for r in rules if (root / r["file"]).is_file()]
-        if not present:
-            return _done("skipped", "rule-file-missing")
-        unread_rule = unread_rules(hook_state, session_id, present)
-        if not unread_rule:
-            return _done("allowed", "read")
+        if kind != "denied":
+            return _done(kind, reason)
         unread = [r["file"] for r in unread_rule]
         print(json.dumps({
             "systemMessage": f"[rule-guard: read {', '.join(unread)} first]",
@@ -384,7 +480,7 @@ def main() -> int:
                 "permissionDecisionReason": deny_reason(unread),
             },
         }))
-        return _done("denied", ",".join(r["id"] for r in unread_rule))
+        return _done("denied", reason)
     except Exception as e:
         print(json.dumps({"systemMessage": f"[rule-guard degraded: {type(e).__name__}]"}))
         return _done("degraded", type(e).__name__)

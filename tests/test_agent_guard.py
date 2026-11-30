@@ -39,6 +39,10 @@ def env(tmp_path, monkeypatch):
     home.mkdir()
     work = tmp_path / "proj" / ".work"
     monkeypatch.setattr(agent_guard, "_REPO_ROOT", brain)
+    # rule_guard reads its rule files under the same temp brain, which has none: it passes
+    # every launch unless a test writes the file (SIMP-D2-223)
+    import rule_guard
+    monkeypatch.setattr(rule_guard, "_REPO_ROOT", brain)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
@@ -1098,3 +1102,76 @@ def test_settings_registration_matches_the_gated_tools():
     assert tuple(matcher.split("|")) == agent_guard.GATED_TOOLS
     assert matcher == "Agent|Write|Skill"
     assert hook["timeout"] >= 30
+
+
+# ------------------------------------------------------------------ rule_guard's refusal (SIMP-D2-223)
+
+def _delegated_work_rule(env):
+    """docs/rules/420-delegated-work.md in the temp brain rule_guard reads; its RULES entry."""
+    import rule_guard
+    rule = next(r for r in rule_guard.RULES if r["file"] == "docs/rules/420-delegated-work.md")
+    path = env.brain / rule["file"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("rules\n", encoding="utf-8")
+    return rule
+
+
+def test_a_launch_rule_guard_will_deny_is_logged_refused(env, sized):
+    """Fix round 2: rule_guard runs beside agent_guard on the same Agent call. A launch it
+    denies (420 unread) is logged `refused`, reason rule-guard:420, and agent_guard itself
+    prints and denies nothing (rule_guard prints the one denial)."""
+    import agent_usage
+    _delegated_work_rule(env)
+    rc, out = sized("implementer-m", "Build ALPH-T9-002")
+    assert rc == 0 and out is None
+    (row,) = env.launches()
+    assert (row["agent_type"], row["outcome"], row["reason"]) == ("implementer-m", "refused", "rule-guard:420")
+    assert row["ticket"] == "ALPH-T9-002"
+    assert env.events()[-1] == ("skipped", "launch:implementer-m:definition-file")
+    # simplex agents --refused shows it; the protocol gate's delegation count does not count it
+    assert [r["reason"] for r in agent_usage.launches(refused=True)] == ["rule-guard:420"]
+    con = hook_state.get_connection()
+    try:
+        counted = con.execute("SELECT COUNT(*) FROM agent_launches WHERE session_id = 's1' "
+                              "AND outcome = 'launched'").fetchone()[0]
+    finally:
+        con.close()
+    assert counted == 0
+
+
+def test_after_the_read_the_launch_is_logged_launched(env, sized):
+    import time
+    import rule_guard
+    rule = _delegated_work_rule(env)
+    hook_state.set_state(rule_guard.read_hook(hook_state, rule), "s1",
+                         time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))
+    rc, out = sized("implementer-m", "Build ALPH-T9-002")
+    assert rc == 0 and out is None
+    (row,) = env.launches()
+    assert (row["outcome"], row["reason"]) == ("launched", "definition-file")
+
+
+def test_a_rule_guard_failure_leaves_the_launch_logged_launched(env, sized, monkeypatch):
+    import rule_guard
+    _delegated_work_rule(env)
+
+    def boom(*a, **k):
+        raise RuntimeError("forced")
+    monkeypatch.setattr(rule_guard, "unread_rule_files", boom)
+    rc, out = sized("implementer-m", "Build ALPH-T9-002")
+    assert rc == 0 and out is None
+    assert (env.launches()[0]["outcome"], env.launches()[0]["reason"]) == ("launched", "definition-file")
+
+
+def test_a_rule_guard_import_failure_leaves_the_launch_logged_launched(env, sized, monkeypatch):
+    _delegated_work_rule(env)
+    monkeypatch.setitem(sys.modules, "rule_guard", None)          # `import rule_guard` raises ImportError
+    rc, out = sized("implementer-m", "Build ALPH-T9-002")
+    assert rc == 0 and out is None
+    assert (env.launches()[0]["outcome"], env.launches()[0]["reason"]) == ("launched", "definition-file")
+
+
+def test_a_launch_agent_guard_refuses_keeps_its_own_reason(env, sized):
+    _delegated_work_rule(env)
+    sized("implementer-s", "Build ALPH-T9-003 piece 1")
+    assert env.launches()[0]["reason"] == "size-mismatch"

@@ -356,3 +356,58 @@ def test_a_mention_of_a_guarded_script_is_no_run(env, command):
 ])
 def test_a_run_of_a_guarded_script_fires(env, command, rule):
     _denied(env.sh(command)[1], rule)
+
+
+# ---------------------------------------------------------- fix round 2: wrappers and the shared decision
+
+@pytest.mark.parametrize("command, rule", [
+    ("timeout 300 python src/utils/agent_skills/memory/memory_sweep.py --review", "docs/rules/320-memory-upkeep.md"),
+    ("timeout -s KILL --preserve-status 5m venv/bin/python memory/memory_sweep.py", "docs/rules/320-memory-upkeep.md"),
+    ("uv run python src/utils/agent_skills/tickets/ticket_merge.py A --into B", "docs/rules/220-ticket-closing.md"),
+    ("uv run --no-project --with pyyaml python tickets/ticket_merge.py A --into B",
+     "docs/rules/220-ticket-closing.md"),
+    ("env FOO=1 BAR=2 python3 memory/memory_retire.py --id 3", "docs/rules/310-memory-tools.md"),
+    ("env -u HOME python memory/memory_retire.py --id 3", "docs/rules/310-memory-tools.md"),
+    ("PYTHONIOENCODING=utf-8 python memory/distiller.py", "docs/rules/320-memory-upkeep.md"),
+    ("nice -n 10 python memory/memory_sweep.py", "docs/rules/320-memory-upkeep.md"),
+    ("time python conversation/conversation_purge.py --older-than 90", "docs/rules/510-conversation-history.md"),
+    ("winpty python memory/memory_sweep.py", "docs/rules/320-memory-upkeep.md"),
+    ('"$P" "${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/tickets/ticket_merge.py" A --into B',
+     "docs/rules/220-ticket-closing.md"),
+    ("$P src/utils/agent_skills/tickets/ticket_merge.py A --into B", "docs/rules/220-ticket-closing.md"),
+    ("${PY} memory/memory_sweep.py", "docs/rules/320-memory-upkeep.md"),
+    ("timeout 60 $P memory/memory_sweep.py", "docs/rules/320-memory-upkeep.md"),
+    ("venv/Scripts/python.exe -m simplex_cli memory retire 3 --reason x", "docs/rules/310-memory-tools.md"),
+    ("python -m simplex_cli.cli project use demo", "docs/rules/120-projects.md"),
+    ("python3 -u -m simplex_cli ticket merge A --into B", "docs/rules/220-ticket-closing.md"),
+])
+def test_a_run_behind_a_wrapper_or_a_variable_fires(env, command, rule):
+    _denied(env.sh(command)[1], rule)
+
+
+@pytest.mark.parametrize("command", [
+    "timeout 5 git add src/utils/agent_skills/tickets/ticket_merge.py",
+    'echo "$P" ticket_merge.py',
+    "echo $P memory_sweep.py",
+    "uv run pytest tests/test_memory_sweep.py",
+    "env FOO=1 grep -n x memory/memory_tree.py",
+    "nice git diff tickets/ticket_merge.py",
+    "python -m simplex_cli memory search --query x",
+    'git commit -m "python -m simplex_cli memory retire 3"',
+    "cat <<'EOF' > x.txt\ntimeout 5 python memory_sweep.py\n$P ticket_merge.py\nEOF",
+    "$P memory/test_memory_sweep.py",
+])
+def test_a_wrapper_or_a_variable_before_a_mere_mention_does_not_fire(env, command):
+    assert env.sh(command) == (0, None)
+
+
+def test_unread_rule_files_is_the_hooks_own_decision(env):
+    """agent_guard asks unread_rule_files; main denies from decide: one decision."""
+    launch = {"subagent_type": "implementer-m", "prompt": "x"}
+    assert rule_guard.unread_rule_files("s1", "Agent", launch) == ["docs/rules/420-delegated-work.md"]
+    assert rule_guard.unread_rule_files("s1", "Agent", launch, agent_type="scribe") == []
+    assert rule_guard.unread_rule_files("s1", "Agent", {"subagent_type": "scribe"}) == []
+    assert rule_guard.rule_ids(["docs/rules/420-delegated-work.md"]) == ["420"]
+    env.read("docs/rules/420-delegated-work.md")
+    assert rule_guard.unread_rule_files("s1", "Agent", launch) == []
+    assert env.run(launch, tool_name="Agent") == (0, None)
