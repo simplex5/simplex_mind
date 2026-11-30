@@ -553,6 +553,146 @@ def test_resolve_archive_moves_the_candidate_and_refuses_a_registry_entry(tmp_pa
     assert applied[0]["action"] == "archive" and applied[0]["path"] == f"{SKILLS}/o1.py"
 
 
+def test_a_bracketed_name_archives_only_itself(tmp_path, archive_ok):
+    """Case A: `git rm notes/x[1].txt` as a glob would also stage notes/x1.txt."""
+    root = make_repo(tmp_path, {"notes/x[1].txt": "bracket", "notes/x1.txt": "sibling"})
+    res = fs.archive_paths(root, ["notes/x[1].txt"], "test")[0]
+    assert res["ok"] and res["tracked"]
+    assert _git(root, "diff", "--cached", "--name-only").stdout.splitlines() == ["notes/x[1].txt"]
+    assert (root / "notes" / "x1.txt").read_text(encoding="utf-8") == "sibling"
+
+
+def test_a_bracketed_untracked_name_never_reaches_the_keep_file(tmp_path):
+    """Case B: `git ls-files scratch[1].txt` as a glob matches tracked scratch1.txt."""
+    root = make_repo(tmp_path, {"scratch1.txt": "tracked"})
+    _write(root, "scratch[1].txt", "untracked")
+    _age(root / "scratch[1].txt", 30)
+    fs.run(root)
+    cid = next(c["id"] for c in _state(root)["pending"] if c["path"] == "scratch[1].txt")
+    assert fs.resolve([cid], "keep", reason="mine", until="2099-01-01", repo_root=root) == 0
+    assert "scratch[" not in (root / fs.KEEP_REL).read_text(encoding="utf-8")
+    assert [e["path"] for e in _state(root)["local_keep"]] == ["scratch[1].txt"]
+
+
+def _queue_with_every_recommendation(tmp_path, monkeypatch):
+    """A queue holding unreached (archive), copy-of-rules (fix the copy) and
+    keep-expired (re-decide) rows; returns (root, {path: id})."""
+    keep = dict(KEEP, keep=[{"path": f"{SKILLS}/kept.py", "reason": "r", "review_by": "2030-01-01"}])
+    root = make_repo(tmp_path, {
+        "docs/rules/100-x.md": "\n".join(LONG) + "\n",
+        "CLAUDE.md": "See `docs/rules/100-x.md` and `copy.md`.\n",
+        "copy.md": "\n".join(LONG[:5]) + "\n",
+        f"{SKILLS}/orphan.py": "",
+        f"{SKILLS}/kept.py": "",
+    }, keep=keep)
+    monkeypatch.setattr(fs, "_today", lambda: "2031-01-01")
+    fs.run(root)
+    return root, {c["path"]: c["id"] for c in _state(root)["pending"]}
+
+
+def test_resolve_all_archive_takes_only_rows_recommended_archive(tmp_path, archive_ok, monkeypatch, capsys):
+    root, ids = _queue_with_every_recommendation(tmp_path, monkeypatch)
+    assert fs.resolve(["all"], "archive", repo_root=root) == 0
+    assert not (root / SKILLS / "orphan.py").exists()
+    assert (root / "copy.md").exists() and (root / SKILLS / "kept.py").exists()
+    assert {c["path"] for c in _state(root)["pending"]} == {"copy.md", f"{SKILLS}/kept.py"}
+    capsys.readouterr()
+    assert fs.resolve([ids["copy.md"]], "archive", repo_root=root) == 1
+    assert "fix the copy, it drops off at the next sweep, or --reject" in capsys.readouterr().out
+    assert (root / "copy.md").exists()
+    assert fs.resolve([ids[f"{SKILLS}/kept.py"]], "archive", repo_root=root) == 0     # by its own id
+    assert not (root / SKILLS / "kept.py").exists()
+    assert fs.review(repo_root=root) == 0
+    assert "all = every row recommended archive" in capsys.readouterr().out
+
+
+def test_reject_on_keep_expired_is_refused(tmp_path, monkeypatch, capsys):
+    root, ids = _queue_with_every_recommendation(tmp_path, monkeypatch)
+    before = (root / fs.STATE_REL).read_text(encoding="utf-8")
+    capsys.readouterr()
+    assert fs.resolve([ids[f"{SKILLS}/kept.py"]], "reject", repo_root=root) == 1
+    out = capsys.readouterr().out
+    assert "--keep with a new --until, or --archive" in out and "Nothing applied" in out
+    assert (root / fs.STATE_REL).read_text(encoding="utf-8") == before
+
+
+def test_archiving_a_path_settles_every_row_for_it(tmp_path, archive_ok):
+    root = make_repo(tmp_path, {"docs/rules/100-x.md": "\n".join(LONG) + "\n",
+                                "CLAUDE.md": "See `docs/rules/100-x.md`.\n",
+                                "old.md": "\n".join(LONG[:5]) + "\n"})
+    fs.run(root)
+    rows = [c for c in _state(root)["pending"] if c["path"] == "old.md"]
+    assert {c["rule"] for c in rows} == {"unreached", "copy-of-rules"}
+    unreached = next(c["id"] for c in rows if c["rule"] == "unreached")
+    assert fs.resolve([unreached], "archive", repo_root=root) == 0
+    state = _state(root)
+    assert not [c for c in state["pending"] if c["path"] == "old.md"]
+    assert sorted((c["rule"], c["action"]) for c in state["applied"] if c["path"] == "old.md") == \
+        [("copy-of-rules", "archive"), ("unreached", "archive")]
+
+
+def test_resolve_saves_each_applied_id_before_the_next(tmp_path, monkeypatch):
+    root = make_repo(tmp_path, {f"{SKILLS}/o1.py": "", f"{SKILLS}/o2.py": ""})
+    fs.run(root)
+    ids = {c["path"]: c["id"] for c in _state(root)["pending"]}
+    calls = []
+
+    def flaky(repo_root, paths, reason, rule="manual"):
+        calls.append(paths[0])
+        if len(calls) == 2:
+            raise OSError("archive folder went read-only")
+        return [{"ok": True, "archived_to": "x", "path": paths[0]}]
+    monkeypatch.setattr(fs, "archive_paths", flaky)
+    monkeypatch.setattr(fs, "check_archive_dir", lambda *a: None)
+    with pytest.raises(OSError):
+        fs.resolve([ids[f"{SKILLS}/o1.py"], ids[f"{SKILLS}/o2.py"]], "archive", repo_root=root)
+    state = _state(root)
+    assert [c["path"] for c in state["applied"]] == [f"{SKILLS}/o1.py"]
+    assert f"{SKILLS}/o1.py" not in {c["path"] for c in state["pending"]}
+
+
+def test_docstrings_comments_and_globs_are_not_edges(tmp_path):
+    root = make_repo(tmp_path, {
+        f"{SKILLS}/tool_a.py": ('"""Module: see scripts/mod_doc.sh for it"""\n'
+                                'class K:\n    """Class: scripts/cls_doc.sh"""\n'
+                                'def f():\n    """Function: scripts/fn_doc.sh"""\n'
+                                '    return "bash scripts/real.sh"\n'
+                                'GLOBS = ("docs/**", "data/*.json", "scripts/?.sh")\n'),
+        "scripts/mod_doc.sh": "", "scripts/cls_doc.sh": "", "scripts/fn_doc.sh": "", "scripts/real.sh": "",
+        "scripts/a.sh": "",
+        "docs/page.html": "<p>x</p>",
+        "data/t.json": "{}",
+        "pyproject.toml": BASE["pyproject.toml"] + "# scripts/toml_comment.sh\n",
+        "scripts/toml_comment.sh": "",
+    })
+    unreached = set(_cands(root, "unreached"))
+    for path in ("scripts/mod_doc.sh", "scripts/cls_doc.sh", "scripts/fn_doc.sh", "scripts/a.sh",
+                 "docs/page.html", "data/t.json", "scripts/toml_comment.sh"):
+        assert path in unreached, path
+    assert "scripts/real.sh" not in unreached
+
+
+def test_a_doc_link_reaches_a_non_doc_file_but_a_backtick_does_not(tmp_path):
+    root = make_repo(tmp_path, {
+        "README.md": "![logo](docs/img/logo.png) and [the diagram](docs/d.html); also `docs/other.html`.\n",
+        "docs/img/logo.png": "png",
+        "docs/d.html": "<p>d</p>",
+        "docs/other.html": "<p>o</p>",
+    })
+    rules = {p: c.rule for p, c in _cands(root).items()}
+    assert "docs/img/logo.png" not in rules and "docs/d.html" not in rules
+    assert rules["docs/other.html"] == "doc-only"
+
+
+def test_unreached_among_returns_an_expired_keep_only_for_a_path_asked_about(tmp_path, monkeypatch):
+    keep = dict(KEEP, keep=[{"path": f"{SKILLS}/kept.py", "reason": "r", "review_by": "2030-01-01"}])
+    root = make_repo(tmp_path, {f"{SKILLS}/kept.py": ""}, keep=keep)
+    monkeypatch.setattr(fs, "_today", lambda: "2031-01-01")
+    assert fs.unreached_among(root, [f"{SKILLS}/tool_a.py"]) == []
+    got = fs.unreached_among(root, [f"{SKILLS}/kept.py"])
+    assert [(c.path, c.rule) for c in got] == [(f"{SKILLS}/kept.py", "keep-expired")]
+
+
 # ------------------------------------------------------------------ commit gate + CLI
 
 def test_unreached_among_answers_only_for_the_given_paths(tmp_path):
@@ -580,7 +720,22 @@ def test_cli_files_commands_dispatch_to_file_sweep(tmp_path, monkeypatch, capsys
 
 # ------------------------------------------------------------------ this checkout
 
+def _blocking(cands):
+    """What fails the repo-wide check: a tracked candidate. An expired keep is
+    the weekly sweep's matter, never a CI or commit failure."""
+    return [c for c in cands if c.tracked and c.rule != "keep-expired"]
+
+
+def test_an_expired_keep_never_fails_the_repo_wide_check(tmp_path, monkeypatch):
+    keep = dict(KEEP, keep=[{"path": p, "reason": "r", "review_by": "2030-01-01"}
+                            for p in (fs.KEEP_REL, ".gitignore")])
+    root = make_repo(tmp_path, keep=keep)
+    monkeypatch.setattr(fs, "_today", lambda: "2031-01-01")
+    cands = fs.scan(root)
+    assert {c.rule for c in cands} == {"keep-expired"} and all(c.tracked for c in cands)
+    assert _blocking(cands) == []
+
+
 @pytest.mark.xfail(reason="SIMP-D2-233 piece 2 archives the backlog", strict=False)
 def test_every_tracked_file_is_reached_or_kept():
-    tracked = [c for c in fs.scan(REPO_ROOT) if c.tracked]
-    assert tracked == []
+    assert _blocking(fs.scan(REPO_ROOT)) == []

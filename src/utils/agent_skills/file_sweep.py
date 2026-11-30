@@ -117,8 +117,11 @@ TESTS_DIR = "tests"
 RULE_HOME = ("CLAUDE.md", "AGENTS.md")
 RULE_HOME_DIR = "docs/rules"
 COPY_EXEMPT_DIR = "testing"
-# Files whose `#` comments are dropped before path words are read.
-COMMENTED_SUFFIXES = (".sh", ".ps1", ".yml", ".yaml")
+# Text files whose `#` does not start a comment; in every other non-Python,
+# non-doc text file (.sh, .ps1, .yml, .toml, .txt, .gitignore, ...) `#`
+# comments are dropped before path words are read.
+NO_HASH_COMMENTS = (".json", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm", ".css",
+                    ".svg", ".xml", ".csv")
 # A folder named by a path string reaches only its data and assets.
 NO_FOLDER_REACH = (".py", ".sh", ".ps1", ".md")
 
@@ -152,7 +155,8 @@ ARCHIVE_README = ("Archived from simplex_mind. Not a repository. Never upload. E
                   "files at their old repo path; INDEX.md lists them.\n")
 INDEX_HEADER = "| date | path | files | rule | reason | from commit |\n|---|---|---|---|---|---|\n"
 
-_PATH_WORD = re.compile(r"[\w.\-]+(?:/[\w.\-]+)*/?")
+# `*` and `?` are kept in a word only so a glob pattern can be recognised and dropped.
+_PATH_WORD = re.compile(r"[\w.\-*?]+(?:/[\w.\-*?]+)*/?")
 _SHELL_VAR = re.compile(r"\$\{[^}]*\}|\$\w+")
 _MD_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 _INLINE_CODE = re.compile(r"`([^`\n]+)`")
@@ -223,8 +227,11 @@ def _today() -> str:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+    """git in `root`. Every pathspec is literal: a candidate name holding `[1]`,
+    `*` or `?` must never match a sibling (a staged removal of a file with no
+    archive copy, or an untracked name judged tracked)."""
+    return subprocess.run(["git", "--literal-pathspecs", "-C", str(root), *args], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace")
 
 
 def _git_paths(root: Path, *args: str) -> list:
@@ -462,6 +469,7 @@ class Graph:
         self._edges = {}
         self._assets = {}
         self._resolved = {}
+        self._links = {}
 
     # -- resolution
 
@@ -477,6 +485,8 @@ class Graph:
         folder counts only when the word holds a `/` (`data/` does; a `/`
         join of two or more literals arrives here joined): a bare `docs`
         names nothing."""
+        if "*" in word or "?" in word:
+            return []                               # a glob pattern, not a reference
         folder_ok = "/" in word.replace("\\", "/").strip().lstrip("/")
         word = _norm(word).lstrip("/")
         last = word.rsplit("/", 1)[-1]
@@ -581,14 +591,22 @@ class Graph:
             return self._text_edges(rel, text)
         skip = self.excluded.get(rel, set())
         bases = self._code_bases(rel)
+        # docstrings (module, class, function) are comments, not edges; ast.walk
+        # yields a definition before its body, so the set is filled in time
+        docstrings = set()
         out = []
         for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                first = node.body[0] if node.body else None
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    docstrings.add(id(first.value))
+                continue
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 out += self._import_edges(rel, node)
                 continue
             if getattr(node, "lineno", None) in skip:
                 continue
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
                 for word in self._words(node.value):
                     out += self.resolve_path(word, bases)
             elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
@@ -606,7 +624,7 @@ class Graph:
         skip = self.excluded.get(rel, set())
         bases = self._code_bases(rel)
         lines = text.splitlines()
-        if rel.lower().endswith(COMMENTED_SUFFIXES):
+        if not rel.lower().endswith(NO_HASH_COMMENTS):
             lines = _strip_hash_comments(lines, block=rel.lower().endswith(".ps1"))
         out = []
         for n, line in enumerate(lines, 1):
@@ -675,8 +693,11 @@ class Graph:
 
     def _doc_edges(self, rel: str, text: str) -> list:
         """Markdown links and backticked paths (with a / or ending .md/.html),
-        inline or in fenced blocks; registry lines excluded."""
+        inline or in fenced blocks; registry lines excluded. The link and
+        image targets (`](path)`) are also kept in self._links[rel]: a non-doc
+        file a reached doc links to is reached, one it only backticks is not."""
         skip = self.excluded.get(rel, set())
+        links = self._links.setdefault(rel, set())
         lines = text.splitlines()
         fenced = set()
         for first, last in _fence_blocks(lines):
@@ -690,7 +711,9 @@ class Graph:
                 target = target.split("#", 1)[0]
                 if not target or "://" in target or target.startswith("mailto:"):
                     continue
-                out += self.resolve_path(target, [own, ""])
+                hits = self.resolve_path(target, [own, ""])
+                links.update(str(h) for h in hits)
+                out += hits
             spans = [line] if n in fenced else _INLINE_CODE.findall(line)
             for span in spans:
                 for word in self._words(span):
@@ -700,8 +723,9 @@ class Graph:
         return out
 
     def edges(self, rel: str) -> list:
-        """(target, expand) pairs: expand is False for a target reached only
-        through a folder string."""
+        """(target, expand, linked) triples: expand is False for a target
+        reached only through a folder string; linked is True for a doc's
+        markdown link or image target."""
         if rel not in self._edges:
             try:
                 text = (self.root / rel).read_text(encoding="utf-8", errors="replace")
@@ -720,7 +744,9 @@ class Graph:
             else:
                 found = self._text_edges(rel, text)
             direct = {f for f in found if not isinstance(f, _Asset)}
-            self._edges[rel] = [(str(f), str(f) in direct) for f in dict.fromkeys(found) if f != rel]
+            links = self._links.get(rel, set())
+            self._edges[rel] = [(str(f), str(f) in direct, str(f) in links)
+                                for f in dict.fromkeys(found) if f != rel]
         return self._edges[rel]
 
     # -- roots and reach
@@ -737,8 +763,10 @@ class Graph:
         return roots
 
     def reach(self, roots: list, stop: set = frozenset()) -> tuple:
-        """(reached, parent, doc_named): the closure of `roots`. A doc's edge
-        to a code file is not followed; it lands in doc_named. Files in
+        """(reached, parent, doc_named): the closure of `roots`. A doc's
+        backticked mention of a non-doc file is not followed; it lands in
+        doc_named. A doc's link to one reaches it (and a linked script is
+        read for edges; linked data and assets are not). Files in
         `stop` are not expanded, nor is a file reached only through a folder
         string."""
         reached, parent, doc_named, queued = set(), {}, {}, set()
@@ -753,10 +781,12 @@ class Graph:
             if node in stop:
                 continue
             is_doc = node.lower().endswith(".md")
-            for target, expand in self.edges(node):
+            for target, expand, linked in self.edges(node):
                 if is_doc and not target.lower().endswith(".md"):
-                    doc_named.setdefault(target, node)
-                    continue
+                    if not linked:
+                        doc_named.setdefault(target, node)
+                        continue
+                    expand = expand and target.lower().endswith(NO_FOLDER_REACH)
                 if target not in reached:
                     reached.add(target)
                     parent[target] = node
@@ -978,8 +1008,9 @@ def unreached_among(repo_root: Path, paths: list) -> list:
     keep = load_keep(root)
     state = load_state(_state_path(root))
     graph = Graph(root, extra=sorted(wanted))
-    cands = _classify(graph, keep, only=wanted)
-    return _sort(_apply_keeps(cands, _keeps(root, keep, state), _today()))
+    cands = _apply_keeps(_classify(graph, keep, only=wanted), _keeps(root, keep, state), _today())
+    # an expired keep is reported only for a path asked about (or a folder keep holding one)
+    return _sort([c for c in cands if c.rule != "keep-expired" or any(_under(w, c.path) for w in wanted)])
 
 
 # ------------------------------------------------------------------ sweep queue
@@ -1062,16 +1093,20 @@ def review(as_json: bool = False, repo_root: Path = None) -> int:
     print(_table([(c["id"], c["path"], c["rule"], c["why"], RECOMMENDATIONS.get(c["rule"], "archive"))
                   for c in pending], ["id", "path", "rule", "why", "recommendation"]))
     print("\nResolve with: simplex files resolve <id|all> [...] --archive | "
-          "--keep \"<reason>\" --until YYYY-MM-DD | --reject")
+          "--keep \"<reason>\" --until YYYY-MM-DD | --reject\n"
+          "  --archive: all = every row recommended archive; a keep-expired row only by its id; "
+          "never copy-of-rules (fix the copy, it drops off at the next sweep, or --reject)\n"
+          "  --reject: never keep-expired (--keep with a new --until, or --archive)")
     return 0
 
 
-def _parse_ids(specs: list, pending_ids: list):
+def _parse_ids(specs: list, all_ids: list):
+    """(ids, errors); `all` stands for `all_ids`."""
     wanted, errors = [], []
     for spec in specs or []:
         s = str(spec).strip().lstrip("#")
         if s.lower() == "all":
-            found = list(pending_ids)
+            found = list(all_ids)
         elif _ID_TOKEN.fullmatch(s):
             found = [s.upper()]
         else:
@@ -1086,16 +1121,29 @@ def _is_tracked(root: Path, rel: str) -> bool:
     return res.returncode == 0 and bool(res.stdout.strip())
 
 
+def _all_ids(action: str, pending: list) -> list:
+    """What `all` selects: for --archive the rows recommended archive, for
+    --reject every row but keep-expired (refused there), for --keep every row."""
+    if action == "archive":
+        return [c["id"] for c in pending if RECOMMENDATIONS.get(c["rule"], "archive") == "archive"]
+    if action == "reject":
+        return [c["id"] for c in pending if c["rule"] != "keep-expired"]
+    return [c["id"] for c in pending]
+
+
 def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_root: Path = None) -> int:
     """Settle pending candidates. Every id and argument is checked first;
-    any problem prints all of them and applies nothing."""
+    any problem prints all of them and applies nothing. The state is saved
+    after each settled id, so a later failure cannot lose an earlier record.
+    Archiving a path settles every pending row for that path (or under it)."""
     root = Path(repo_root or REPO_ROOT)
     state_path = _state_path(root)
     state = load_state(state_path)
     pending = {c["id"]: c for c in state.get("pending", [])}
-    chosen, errors = _parse_ids(ids, list(pending))
+    chosen, errors = _parse_ids(ids, _all_ids(action, state.get("pending", [])))
     if not chosen and not errors:
-        errors.append("ERROR: no id given")
+        errors.append("ERROR: no id given" if not any(str(i).lower() == "all" for i in ids or [])
+                      else f"ERROR: `all` selects no pending row for --{action}")
     errors += [f"ERROR: not in pending queue: {i}" for i in chosen if i not in pending]
     if action not in ("archive", "keep", "reject"):
         errors.append(f"ERROR: unknown action: {action}")
@@ -1106,11 +1154,18 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
             errors.append("ERROR: --keep needs --until YYYY-MM-DD")
         elif until <= _today():
             errors.append(f"ERROR: --until {until} is not after today ({_today()})")
+    if action == "reject":
+        for i in [i for i in chosen if i in pending and pending[i]["rule"] == "keep-expired"]:
+            errors.append(f"ERROR: {i} is keep-expired and cannot be rejected: "
+                          f"--keep with a new --until, or --archive")
     if action == "archive":
         for i in [i for i in chosen if i in pending]:
             c = pending[i]
             if c["rule"] == "registry-names-missing":
                 errors.append(f"ERROR: {i} names no file to archive ({c['path']}); drop the registry entry instead")
+            elif c["rule"] == "copy-of-rules":
+                errors.append(f"ERROR: {i} is copy-of-rules and is never archived here: "
+                              f"fix the copy, it drops off at the next sweep, or --reject")
             elif not (root / c["path"]).exists():
                 errors.append(f"ERROR: {i} {c['path']} no longer exists")
         if not errors:
@@ -1124,9 +1179,11 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
         return 1
 
     rc = 0
-    done = set()
     for cid in chosen:
+        if cid not in {c["id"] for c in state["pending"]}:
+            continue                                # settled by an earlier archive of its path
         c = pending[cid]
+        settled = [c]
         if action == "archive":
             why = f"{c['rule']}: {c['why']} (file sweep, approved {_today()})"
             res = archive_paths(root, [c["path"]], why, rule=c["rule"])[0]
@@ -1135,8 +1192,11 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
                 rc = 1
                 continue
             _drop_keep(root, state, c["path"])
-            state["applied"].append(dict(c, action="archive", resolved_at=_now(), archived_to=res["archived_to"]))
-            print(f"ARCHIVE {cid} {c['path']}")
+            settled = [p for p in state["pending"] if _under(p["path"], c["path"])]
+            for p in settled:
+                state["applied"].append(dict(p, action="archive", resolved_at=_now(),
+                                             archived_to=res["archived_to"]))
+                print(f"ARCHIVE {p['id']} {p['path']} ({p['rule']})")
         elif action == "keep":
             entry = {"path": c["path"], "reason": reason.strip(), "review_by": until}
             _drop_keep(root, state, c["path"])
@@ -1153,9 +1213,9 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
         else:
             state["rejected"].append({"path": c["path"], "rule": c["rule"], "rejected_at": _now()})
             print(f"REJECT {cid} {c['path']} {c['rule']}")
-        done.add(cid)
-    state["pending"] = [c for c in state["pending"] if c["id"] not in done]
-    save_state(state_path, state)
+        gone = {p["id"] for p in settled}
+        state["pending"] = [p for p in state["pending"] if p["id"] not in gone]
+        save_state(state_path, state)
     return rc
 
 
