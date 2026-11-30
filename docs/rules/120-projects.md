@@ -1,89 +1,88 @@
-# 120 Projects: navigation, switching, adding, private folders, ref files
+# 120 Projects: which is active, switching, adding, settings, ref files
 
 Rule file 120 of the index in CLAUDE.md. Read it whole before the work it covers.
 
+## projects.yaml
+
 ```yaml
-# projects.yaml — maps project names to paths
-machine: L1  # this machine's ticket-ID segment (e.g. L1 = laptop 1, D1 = desktop 1)
+machine: L1          # this machine's segment of every ticket and memory id
 projects:
   my-project:
     path: ~/projects/my-project
     ref_file: CLAUDE.md.ref
     ticket_prefix: PROJ
-    # branch: my-project      # only for a project still in branch mode (no new project gets one)
+    # branch: my-project      # only a project still in branch mode; no new project gets one
 ```
 
-- `projects.yaml` is a **local config file** (gitignored, never committed). It is identical everywhere — not per-branch.
-- The active project is resolved in this order (project layer, SIMP-D1-121): this session's project,
-  fixed at session start when the setting below is set; `SIMPLEX_PROJECT`, exported into the agent's
-  shell at session start; the `active_project` setting in the local `database/config.json`; and last
-  the current simplex_mind git branch (whichever project's `branch:` matches). With no setting the
-  branch alone decides, exactly as before (**branch mode**). A session that started with no project
-  keeps none, whatever the setting says (SIMP-D2-211).
-- **A tab keeps its project** (one running Claude Code, SIMP-D2-211): across `/clear` and a compaction.
-  It is recognised by `CLAUDE_PID`, the Claude Code process id (not a documented variable); when a hook
-  does not get it, a `/clear` takes the setting as before and the SessionStart row in hooks.db says
-  `pid=missing`. A fresh `claude` starts on the last project switched to; a resumed session keeps its project.
-- A project still in branch mode has a dedicated `branch` in simplex_mind (until its migration
-  to the project layer archives it); a project added since C13a has none.
-- **To switch projects:** `simplex project use <name>` writes the setting and generates the project's agents,
-  skills and MCP servers from its manifest, beside those of projects generated before (it refuses a project whose
-  old brain branch still carries more than its systems.md section). Each session uses only its own project's
-  `<project>--` agents and skills: the others are listed but refused, and a branch-mode session uses none.
-  `simplex project use --clear` clears the
-  setting only, and it or `simplex project use <other>` is all leaving a project needs. `simplex project clean <name>|--all`
-  removes generated files: only right before a `git checkout` of a brain branch, on the user's word; it refuses while
-  a session of that project was active in the last 24 hours unless `--user-confirmed "<the user's words>"` is passed
-  (SIMP-D1-259). To switch a tab, run the command
-  inside it (`! simplex project use <name>`, or ask the agent), then `/clear`: the command records that tab's
-  waiting switch, and `[setting-drift: this tab moves to <name> at /clear]` shows only in that tab until then.
-  The same command in a separate terminal changes only what new sessions start on; other open tabs keep their
-  project. A waiting switch survives a compaction; a `/resume` typed in that tab, or closing the tab, forgets it
-  (run the command again).
-  Branch mode stays reachable: the way back is `simplex project use --clear`, then on the user's word
-  `simplex project clean --all`, then `git checkout <branch>`; with no setting, `git checkout <branch>` in simplex_mind switches as before. On `master` or `develop` with no setting, no project is active. Never check out a brain
-  branch that tracks `database/config.json` (`simplex doctor` lists them): git erases the local file.
-- **To add a project** (SIMP-D1-139): `simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]`
-  registers it with no `branch:` and creates its ref file, `simplex-systems.md` and ticket database in the project's own
-  folder when missing (never a brain branch, never a commit there); a `simplex.yaml` only when the project
-  needs its own agents, skills, hooks or MCP servers (docs/project-layer-spec.md section 3); then
-  `simplex project use <name>`. An existing project on a new machine: clone its repo, then the same
-  `simplex project add` with its existing prefix and `--ref-file` naming its ref file when that is not
-  `CLAUDE.md.ref` (its files are kept), then `simplex project use`.
-  `branch:` stays only on a project still in branch mode.
-- **Private folders** (SIMP-D2-220): a projects.yaml entry's `private_paths:` (a list or a comma-separated
-  string, each relative to its `path`) names folders no agent tool call may name; `private_data_guard.py` refuses
-  any Read, search, edit or shell command that does, so the user's data never enters the conversation.
-- CLAUDE.md protocols are shared — protocol changes land on `develop`, merge to `master` once verified, then project branches merge from `master` (ask the user which).
+- It is local config: git-ignored, never committed, and the same on every branch.
+- Per-project settings beside `path`:
+  - `private_paths:` folders, relative to `path` (a list or one comma-separated string), that no agent
+    tool call may name. `private_data_guard.py` refuses any read, search, edit or shell command that
+    does, so the user's data never enters the conversation.
+  - `checklists: false` turns Careful checklists off for that project (rule 410). Only the user decides
+    it; once they have, add the line yourself to every project the decision covers, never hand the
+    edit back to them. Today: the CAD projects.
+  - `commit_db: true`: the project keeps its databases in its own git repo (rule 320).
 
-### Ref files are agent-agnostic
+## Which project is active
 
-`ref_file` is a **single key**, so a project has exactly ONE reference file and *every* agent —
-Claude Code, Codex, Cursor, Windsurf — reads that same file. The filename is cosmetic; the
-indirection is what matters, and one key means two agents can never disagree about which file
-is authoritative. There is no per-agent project instruction file, and adding one would mean
-changing this schema.
+- In this order: the session's project, fixed at session start; `SIMPLEX_PROJECT`, exported into the
+  agent's shell at session start; `active_project` in the local `database/config.json`; the brain's git
+  branch, when a project's `branch:` matches it (branch mode, used only when there is no setting).
+- A session that started with no project keeps none, whatever the setting says.
+- A tab (one running Claude Code) keeps its project across `/clear` and a compaction. It is recognised
+  by `CLAUDE_PID`, which Claude Code does not document; without it a `/clear` takes the setting, and the
+  SessionStart row in hooks.db says `pid=missing`.
+- A fresh `claude` starts on the last project switched to; a resumed session keeps its own.
+- On `master` or `develop` with no setting, no project is active.
 
-**Every project folder is uniform: its ref file is its only instruction file** (SIMP-D1-242, user
-decision 2026-11-13). Claude Code and every other agent are launched only from simplex_mind, never
-inside a project folder, so a project holds no `CLAUDE.md`, `AGENTS.md` or pointer file beside its
-ref file, and nothing plans for a launch from inside a project. The one exception is an upstream's
-file in a fork (Capitalisman's `AGENTS.md`), which the project's ref file marks with the line
-``- Upstream file kept: `AGENTS.md` ``. A second instruction file found in a project is never simply deleted:
-its facts that are still true in the code are cherry-picked into the ref file first (checked against the code,
-not copied), then the file is removed in the same commit (user decision 2026-11-13).
+## Switching
 
-So **a project ref file carries project FACTS, not agent workflow.** Facts stay true whichever
-agent reads them: paths, git rules and branch names, tech stack and versions, engine/meta-file
-handling, ticket prefix, testing conventions.
+- `simplex project use <name>` writes the setting and generates that project's agents, skills and MCP
+  servers beside those of other projects. It refuses a project whose old brain branch still carries more
+  than its systems.md section.
+- To switch a tab: run it in that tab (`! simplex project use <name>`, or ask the agent), then `/clear`.
+  The tab shows `[setting-drift: this tab moves to <name> at /clear]` until then. The switch survives a
+  compaction; a `/resume` in that tab, or closing the tab, forgets it.
+- The same command in another terminal changes only what new sessions start on. Open tabs keep theirs.
+- A session uses only its own project's `<project>--` agents and skills; the others are listed but
+  refused. A branch-mode session uses none.
+- Leaving a project: `simplex project use --clear` (clears the setting) or `simplex project use <other>`.
+  Nothing else is needed.
+- `simplex project clean <name>|--all` removes generated files, only right before a `git checkout` of a
+  brain branch, and only on the user's word. It refuses while a session of that project was active in
+  the last 24 hours unless `--user-confirmed "<the user's words>"` is passed.
+- Back to branch mode: `simplex project use --clear`, then on the user's word `simplex project clean
+  --all`, then `git checkout <branch>`. With no setting, `git checkout <branch>` alone switches.
+- Never check out a brain branch that tracks `database/config.json` (`simplex doctor` lists them): git
+  erases the local file.
 
-**If a project genuinely needs agent-specific workflow, fence it under a heading that names the
-agent** — e.g. `## Claude Code only — subagent delegation`. Any other agent then knows to skip
-that section instead of attempting instructions for tools it does not have. An *unfenced*
-agent-specific instruction is the defect; the content itself is legitimate.
+## Adding a project
 
-Why this matters concretely: the brain has two instruction files (CLAUDE.md and AGENTS.md)
-*because* agents need different instructions — but projects have one. Writing "always delegate
-to `gameplay-implementer`, `playtest-verifier` must PASS before done" unfenced into a ref file
-hands binding orders to an agent with no subagents at all. It will either try and fail, or
-discard its project instructions wholesale. Both are worse than the rule.
+- `simplex project add <name> --path <dir> --prefix <PFX> [--ref-file <file>]` registers it with no
+  `branch:` and creates, when missing, its ref file, `simplex-systems.md` and ticket database in its own
+  folder. It never makes a brain branch and never commits there. Then `simplex project use <name>`.
+- A `simplex.yaml` manifest only when the project needs its own agents, skills, hooks or MCP servers
+  (docs/project-layer-spec.md, section 3).
+- An existing project on a new machine: clone its repo, run the same `simplex project add` with its
+  existing prefix (and `--ref-file` when it is not `CLAUDE.md.ref`; its files are kept), then
+  `simplex project use`.
+- A project still in branch mode keeps its brain branch until it is migrated.
+- Brain instruction changes land on `develop`, merge to `master` once verified, and reach a project
+  branch from `master` only on the user's word, branch by branch.
+
+## Ref files
+
+- `ref_file` is one key, so a project has exactly one instruction file and every agent (Claude Code,
+  Codex, Cursor, Windsurf) reads that same file. There is no per-agent project file.
+- It is the project folder's only instruction file. Agents are launched only from simplex_mind, so a
+  project holds no `CLAUDE.md`, `AGENTS.md` or pointer file. The one exception is an upstream's file in a
+  fork, which the ref file marks with the line ``- Upstream file kept: `AGENTS.md` ``.
+- A second instruction file found in a project is never simply deleted: first copy into the ref file
+  its facts that are still true in the code (checked against the code, not copied blind), then remove
+  the file in the same commit.
+- A ref file holds project facts: paths, git rules and branch names, tech stack and versions, engine and
+  meta-file handling, the ticket prefix, testing conventions.
+- Workflow for one agent goes under a heading that names it (`## Claude Code only — subagent
+  delegation`), so another agent skips it. An unfenced agent-specific order is the defect: an agent
+  without subagents told "always delegate to the implementer" either fails or drops the whole file.
