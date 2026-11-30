@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "folders": [
+    {"path": "office/", "reason": "the agent office page, served whole by office_server.py (simplex office up)"},
+    {"path": "tests/", "reason": "run by pytest"},
+    {"path": "testing/", "reason": "manual-test checklists, owned by checklist_new/complete/audit; develop only"},
+    {"path": "scripts/stress/", "reason": "the stress-test kit, run by hand, SIMP-D2-227"}
+  ],
+  "runtime": [
+    "venv/", ".pytest_cache/", ".ruff_cache/", ".tmp/", ".work/", "logs/", "database/", "projects.yaml",
+    ".mcp.json", ".claude/settings.local.json", ".claude/scheduled_tasks.lock", "**/__pycache__/",
+    ".claude/agents/*--*", ".claude/skills/*--*",
+    ".venv/", "env/", "ENV/", "**/.env", "**/.env.local", "**/.env.*.local", ".coverage",
+    ".idea/", ".vscode/", "office/node_modules/", "testing/**/evidence/"
+  ],
+  "keep": [
+    {"path": "LICENSE", "reason": "the MIT licence notice", "review_by": "2027-11-30"},
+    {"path": ".env.example", "reason": "template for the optional .env that _common.load_dotenv_if_available reads", "review_by": "2027-05-31"}
+  ]
+}
