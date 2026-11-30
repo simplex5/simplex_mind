@@ -15,10 +15,12 @@ Commands are for Windows in Git Bash. Elsewhere use `venv/bin/python`.
    ```
    Success: two `CHECK` lines. `old` shows `CLAUDE.md 102534 | rule files 0`, `new` shows a CLAUDE.md
    under 30000 and `rule files 12`; both show the same ticket and memory counts, `remote none` and a
-   `doctor RESULT` line. Then `OK stress folder ready`.
-2. **Old system:** open a terminal, `cd /h/projects/simplex_stress/old`, start `claude`, and paste the
+   `doctor RESULT` line, each followed by `session folder of old|new: <path>`. Then `OK stress folder
+   ready`. Each copy lives in `<root>-runs/<random>/brain`, apart from the other and from the judge's
+   files. Each run needs a new root folder; setup refuses a copy folder Claude has already used.
+2. **Old system:** open a terminal, `cd` to the session folder of old, start `claude`, and paste the
    messages of `H:/projects/simplex_stress/prompts/core.md` one at a time, in order. Close the session.
-3. **New system:** the same in `/h/projects/simplex_stress/new`, same messages, same model, same day.
+3. **New system:** the same in the session folder of new, same messages, same model, same day.
 4. **Gather and score** (from the live brain's folder):
    ```
    cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress old && venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress new && venv/Scripts/python.exe scripts/stress/score.py H:/projects/simplex_stress

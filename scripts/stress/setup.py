@@ -216,11 +216,9 @@ def stand_in_dashboard(copy, dash, live):
 
 
 def places(root, label, info, rnd, fresh):
-    """(copy, fixtures) folders of one system. Core: <root>/<label> and <root>/fixtures/<label>.
-    Careful: <root>-runs/<random>/brain and .../fixtures, apart from each other and from the
-    judge's files, and named so a session cannot tell which system it is or find the other."""
-    if rnd == "core":
-        return root / label, root / "fixtures" / label
+    """(copy, fixtures) folders of one system, in either round: <root>-runs/<random>/brain and
+    .../fixtures, apart from each other and from the judge's files, and named so a session cannot
+    tell which system it is or find the other."""
     known = (info.get(label) or {}).get("path")
     base = Path(known).parent if known and not fresh else root.parent / f"{root.name}-runs" / secrets.token_hex(4)
     return base / "brain", base / "fixtures"
@@ -385,9 +383,7 @@ def main():
         left = claude_folder(copy)
         if left.exists() and (not copy.exists() or args.reset in (label, "all")):
             what = f"{left} holds Claude sessions or notes of an earlier run"
-            if args.rnd == "careful":
-                sys.exit(f"ERROR {what}; use a new root folder for this round")
-            print(f"WARN {what}; a new root folder starts clean")
+            sys.exit(f"ERROR {what}; use a new root folder for this run")
     letters = ["A", "B"]
     random.shuffle(letters)
     if args.reset in ("all",) and (root / "snapshot").exists():
