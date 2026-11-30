@@ -81,6 +81,15 @@ orchestrator retains git and ticket authority. Replaced the removed `/agents` wi
 workflow. A project branch may retier its own copies. Those pins are recorded on that branch
 and never here.
 
+**Old-versus-new stress test** (`scripts/stress/`, SIMP-D2-227, 2026-11-30, user-shaped): one scripted
+scenario of about 20 messages is run by the user in two copies of the brain built outside the repo
+(`setup.py`: the instructions before the CLAUDE.md rewrite, commit 584ba51, and the current ones; own
+venv, same database snapshot, no git remote, same fixtures). `collect.py` gathers each session's
+transcript, tickets, memories, hook events, git log and tokens as evidence labelled A and B; `score.py`
+scores the plain facts against `expected-core.csv` into `results-core.csv`; a plain Claude Code session
+given `judge-brief.md` settles the rest and writes `comparison-core.csv` and `.md`. A Careful scenario is
+the second round. Rerun it after any later change to the instructions.
+
 **Agent bench** (`src/utils/agent_skills/agent_bench.py`, `simplex bench`, SIMP-D2-126,
 2026-09-22): decides roster pins with evidence instead of guesses. It runs one agent
 definition headless (`claude -p --agent`) under each MODEL:EFFORT config against a fixed task

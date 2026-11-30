@@ -29,7 +29,7 @@ simplex_mind/                          ← brain repo (Claude launches here)
 │   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 │   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol: the 16 rules, loaded when a checklist is written
 ├── tests/                             ← pytest suite, hermetic: temp databases, and the run fails if a test creates a *.db under database/; a new tool needs a test
-├── scripts/                           ← bootstrap.sh (initialize on every OS, SETUP.md "Initialize"), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (reference copy, see Guardrails)
+├── scripts/                           ← bootstrap.sh (initialize on every OS, SETUP.md "Initialize"), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (reference copy, see Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
 ├── office/                            ← agent office page: src/ (React), public/ (images), dist/ (committed bundle; Node only to rebuild)
 ├── testing/                           ← manual-test checklists by day (develop only; stripped from master by merge-master)
 ├── database/
