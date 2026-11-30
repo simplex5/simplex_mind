@@ -155,10 +155,12 @@ def _git_add(paths: list[str]) -> None:
     if not paths:
         return
     before = set(_staged_generated())
-    res = _git("add", *paths, check=False)
+    # literal pathspecs: `--paths "notes[1].md"` must never stage a sibling notes1.md
+    specs = [f":(literal){p}" for p in paths]
+    res = _git("add", "--", *specs, check=False)
     if res.returncode != 0 and "index.lock" in (res.stderr or ""):
         time.sleep(ADD_RETRY_DELAY)
-        res = _git("add", *paths, check=False)
+        res = _git("add", "--", *specs, check=False)
     if res.returncode != 0:
         print(f"[git_commit] git add failed (exit {res.returncode}): "
               f"{(res.stderr or res.stdout).strip() or 'no message'}", file=sys.stderr)
@@ -386,8 +388,9 @@ FILE_GATE_EXITS = (
 
 def _file_gate(added: list[str]) -> list[str]:
     """The REFUSED lines for the added paths nothing reaches and no keep entry
-    covers (file_sweep.unreached_among); empty = allowed. An expired keep is the
-    weekly sweep's matter, never a refusal. When the scan raises, prints
+    covers (file_sweep.unreached_among); empty = allowed. Only the rules in
+    file_sweep.BLOCKING_RULES refuse (unreached, doc-only, test-only); an expired
+    keep is the weekly sweep's matter, never a refusal. When the scan raises, prints
     `[file-gate degraded: ...]` and allows: the repo-wide test still catches
     the file in CI. Staged paths only: an untracked name is never printed."""
     if not added:
@@ -401,7 +404,7 @@ def _file_gate(added: list[str]) -> list[str]:
     except Exception as e:  # fail open: the gate never blocks on its own failure
         print(f"[file-gate degraded: {type(e).__name__}: {e}]")
         return []
-    return [f"REFUSED {c.path}: {c.rule} - {c.why}" for c in cands if c.rule != "keep-expired"]
+    return [f"REFUSED {c.path}: {c.rule} - {c.why}" for c in cands if c.rule in file_sweep.BLOCKING_RULES]
 
 
 def _staged_added_lines() -> list[tuple[str, int, str]]:

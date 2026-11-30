@@ -57,6 +57,17 @@ Rule file 640 of the index in CLAUDE.md. Read it whole before the work it covers
 - `[file-gate degraded: <error>]` means the gate's scan failed and the commit went on: run
   `simplex files scan` and fix what it reports.
 - The repo-wide test that `simplex ci` runs fails when a tracked file is neither reached nor kept.
+- Only `unreached`, `doc-only` and `test-only` fail the gate and CI. `copy-of-rules`, `keep-expired` and
+  `registry-names-missing` are the weekly sweep's matters, never a commit or CI failure. They are settled
+  in the sweep:
+  - `copy-of-rules`: fix the copy (a link to the rule instead), then `simplex files sweep`; or `--reject`.
+    A keep entry is not the exit for a copy.
+  - `keep-expired`: `--keep` with a new `--until`, `--archive`, or `--reject` when no rule fires now.
+  - `registry-names-missing`: drop the entry from its list or keep file, then `simplex files sweep`; or
+    `--reject`.
+- A file can still lose its last user without a decision: the gate reads the working tree, not what is
+  staged, and a commit that only removes a link adds no file to ask about. The next code CI run or the
+  weekly sweep catches such an orphan.
 
 ## Pending candidates
 
@@ -89,14 +100,19 @@ Reply with ids to flip, or "run it".
 
 - Always the table, even for one candidate. Nothing around it but the title line, the `Run:` line and the
   reply line.
-- `rec` is `archive`, `keep`, `fix` (a copy to link instead, a list entry to drop) or `reject`; start
-  from the tool's `recommendation`, then override after reading the file. `why` is 8 words or fewer.
-- A `fix` row is settled by the edit itself: the row drops off at the next sweep.
+- `rec` is `archive`, `keep`, `fix` (a copy to link instead, a list entry to drop), `re-decide` (an expired
+  keep) or `reject`; start from the tool's `recommendation`, then override after reading the file. `why`
+  is 8 words or fewer.
+- After fixing a `fix` row, run `simplex files sweep` so it leaves the queue; otherwise the protocol gate
+  keeps asking until the next weekly run.
+- A `re-decide` row: when its why ends "no rule fires now", the file is used again and `--reject` drops
+  the keep entry (committed or local) and settles the row. While a rule still fires, `--reject` is
+  refused: `--keep` with a new `--until`, or `--archive`.
 - A `keep` row needs a reason and a date from the user before it runs:
   `simplex files resolve F4 --keep "<reason>" --until <YYYY-MM-DD>`.
 - Untracked paths appear in the table, never in a commit message, a ticket or a memory.
 - `copy-of-rules` is settled by fixing the copy (a link to the rule instead), never by archiving.
-- `--reject` means never propose that path under that rule again.
+- `--reject` means never propose that path under that rule again (a `keep-expired` row: see `re-decide`).
 
 ## One home per rule
 
@@ -114,5 +130,5 @@ simplex files archive <path>... --reason "<why>"   # move any file or folder to 
 ```
 
 - `all` with `--archive` takes only the rows recommended archive; `all` never takes a `keep-expired` row
-  for `--reject`. The rows `all` leaves are named on a `left pending:` line: settle them by id.
+  for `--reject` (name it by id). The rows `all` leaves are named on a `left pending:` line: settle them by id.
 - Check a command's flags with `--help` before running it.

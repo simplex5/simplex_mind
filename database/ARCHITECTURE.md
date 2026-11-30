@@ -389,8 +389,9 @@ Written by `file_sweep.py` (`simplex files`, rule 640). The weekly memory sweep 
   `pending` holds up to 20 files nothing uses (ids F1, F2, …, never reused); `local_keep` holds the
   keeps for untracked paths, which never go into a committed file. Surfaced by `session_digest.py`
   (`FILE SWEEP FAILED`, `PENDING FILE CANDIDATES: N` under `## Memory Sweep`), `protocol_gate.py`
-  (once per session) and `doctor.py` (`file sweep` check: WARN never ran or last run over 14 days
-  ago, FAIL when `last_run_error` is set or the file is unreadable).
+  (once per session) and `doctor.py` (`file sweep` check: OK while neither sweep has run yet, WARN
+  never ran once the memory sweep has, or last run over 14 days ago, FAIL when `last_run_error` is set
+  or the file is unreadable).
 - `database/file_keep.json` (committed): `{version, folders: [{path, reason}], runtime: [patterns],
   keep: [{path, reason, review_by}]}`. Folder rules mark whole folders as used, runtime patterns name
   machine state the scan skips, keep entries hold a tracked file until `review_by`. `git_commit.py

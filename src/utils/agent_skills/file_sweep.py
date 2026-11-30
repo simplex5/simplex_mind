@@ -146,6 +146,11 @@ NAMED_IN_FILES = (f"{SKILLS_REL}/manifest.md", f"{SKILLS_REL}/git_commit.py", "d
 
 RULES = ("unreached", "doc-only", "test-only", "copy-of-rules", "registry-names-missing",
          "untracked-old", "ignored-leftover", "keep-expired")      # rank order
+# The rules the commit gate and the repo-wide CI test fail on; every other rule
+# is the weekly sweep's matter, never a CI or commit failure.
+BLOCKING_RULES = ("unreached", "doc-only", "test-only")
+# The end of a keep-expired row's why when no rule flags its path any more.
+NO_RULE_FIRES = "; no rule fires now"
 RECOMMENDATIONS = {
     "unreached": "archive", "doc-only": "archive", "test-only": "archive",
     "untracked-old": "archive", "ignored-leftover": "archive",
@@ -273,8 +278,8 @@ def _under(path: str, prefix: str) -> bool:
 
 
 def _pattern_re(pattern: str):
-    """A runtime pattern (`*` within one segment, `**/` any depth, a trailing
-    slash for a folder) as (regex, folder_only)."""
+    """A runtime pattern (`*` within one segment, `**/` any depth, `[abc]` one
+    of the characters, a trailing slash for a folder) as (regex, folder_only)."""
     folder_only = pattern.endswith("/")
     out, i, p = "", 0, pattern.rstrip("/")
     while i < len(p):
@@ -286,6 +291,12 @@ def _pattern_re(pattern: str):
             out, i = out + "[^/]*", i + 1
         elif p[i] == "?":
             out, i = out + "[^/]", i + 1
+        elif p[i] == "[" and "]" in p[i + 2:]:
+            end = p.index("]", i + 2)
+            body = p[i + 1:end]
+            neg = body[:1] in ("!", "^")
+            out += "[" + ("^/" if neg else "") + re.escape(body[1:] if neg else body) + "]"
+            i = end + 1
         else:
             out, i = out + re.escape(p[i]), i + 1
     return re.compile(out + r"\Z"), folder_only
@@ -999,7 +1010,7 @@ def _apply_keeps(cands: list, keeps: list, today: str) -> list:
     for path, (entry, tracked) in expired.items():
         fired = sorted({c.rule for c in cands if covers(c, path, tracked)})
         cands = [c for c in cands if not covers(c, path, tracked)]
-        now = f"; fires now: {', '.join(fired)}" if fired else "; no rule fires now"
+        now = f"; fires now: {', '.join(fired)}" if fired else NO_RULE_FIRES
         out.append(Candidate(path, "keep-expired",
                              f"kept until {entry.get('review_by')}: {entry.get('reason', '')}{now}", tracked))
     return cands + out
@@ -1148,7 +1159,7 @@ def review(as_json: bool = False, repo_root: Path = None) -> int:
           "--keep \"<reason>\" --until YYYY-MM-DD | --reject\n"
           "  --archive: all = every row recommended archive; a keep-expired row only by its id; "
           "never copy-of-rules (fix the copy, it drops off at the next sweep, or --reject)\n"
-          "  --reject: never keep-expired (--keep with a new --until, or --archive)")
+          "  --reject: a keep-expired row only when no rule fires now (its keep entry is dropped)")
     return 0
 
 
@@ -1190,8 +1201,10 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
     Archiving a path settles every pending row for that path or under it,
     keep-expired included, and drops the keep entries (committed and local)
     for it and every path under it: archiving a folder is the user's decision
-    for everything inside it. A row `all` does not select is named on one
-    `left pending:` line per rule."""
+    for everything inside it. Rejecting a keep-expired row drops its keep entry
+    when no rule flags the path now (a fresh scan says so) and is refused while
+    one does. A row `all` does not select is named on one `left pending:` line
+    per rule."""
     root = Path(repo_root or REPO_ROOT)
     state_path = _state_path(root)
     state = load_state(state_path)
@@ -1210,10 +1223,20 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
             errors.append("ERROR: --keep needs --until YYYY-MM-DD")
         elif until <= _today():
             errors.append(f"ERROR: --until {until} is not after today ({_today()})")
+    drop_keep = set()           # keep-expired ids whose keep entry a reject drops
     if action == "reject":
-        for i in [i for i in chosen if i in pending and pending[i]["rule"] == "keep-expired"]:
-            errors.append(f"ERROR: {i} is keep-expired and cannot be rejected: "
-                          f"--keep with a new --until, or --archive")
+        expired = [i for i in chosen if i in pending and pending[i]["rule"] == "keep-expired"]
+        # judged on a fresh scan, not on the queued why: the file may be unused again
+        now = {c.path: c.why for c in scan(root) if c.rule == "keep-expired"} if expired else {}
+        for i in expired:
+            why = now.get(pending[i]["path"])
+            if why is None:
+                errors.append(f"ERROR: {i} is no longer keep-expired: run simplex files sweep")
+            elif why.endswith(NO_RULE_FIRES):
+                drop_keep.add(i)
+            else:
+                errors.append(f"ERROR: {i} is keep-expired and a rule still fires ({why.rsplit('; ', 1)[-1]}): "
+                              f"--keep with a new --until, or --archive")
     if action == "archive":
         for i in [i for i in chosen if i in pending]:
             c = pending[i]
@@ -1266,6 +1289,10 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
                 where = "the local state file"
             state["applied"].append(dict(c, action="keep", resolved_at=_now(), review_by=until))
             print(f"KEEP {cid} {c['path']} until {until} ({where})")
+        elif cid in drop_keep:                      # nothing flags it now: the keep is not needed
+            _drop_keep(root, state, c["path"])
+            state["applied"].append(dict(c, action="reject", resolved_at=_now(), keep_dropped=True))
+            print(f"REJECT {cid} {c['path']} keep-expired: no rule fires now, keep entry dropped")
         else:
             state["rejected"].append({"path": c["path"], "rule": c["rule"], "rejected_at": _now()})
             print(f"REJECT {cid} {c['path']} {c['rule']}")

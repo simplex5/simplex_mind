@@ -104,6 +104,17 @@ def test_git_add_other_failure_exits_cleanly(repo, monkeypatch, capsys):
     assert "[git_commit] git add failed (exit 128): fatal: pathspec 'nope'" in err
 
 
+def test_git_add_takes_a_bracketed_name_literally(repo):
+    """Final review (older): `--paths "notes[1].md"` stages that file only, never
+    a sibling the bracket would match as a glob."""
+    (repo / "notes[1].md").write_text("one\n", encoding="utf-8")
+    (repo / "notes1.md").write_text("sibling\n", encoding="utf-8")
+    git_commit._git_add(["notes[1].md"])
+    staged = subprocess.run(["git", "diff", "--cached", "--name-only", "-z"], cwd=repo,
+                            capture_output=True, text=True).stdout.split("\0")
+    assert [p for p in staged if p] == ["notes[1].md"]
+
+
 def test_git_add_lock_persisting_exits_cleanly(repo, monkeypatch, capsys):
     monkeypatch.setattr(git_commit, "ADD_RETRY_DELAY", 0)
     lock = "fatal: Unable to create '.git/index.lock': File exists."
@@ -260,6 +271,18 @@ def test_file_gate_passes_a_kept_file_and_an_expired_keep_is_no_refusal(brain):
     _write(brain, "notes/old.txt")
     _commit("add expired-kept", paths=["notes/old.txt"])
     assert {"notes/kept.txt", "notes/old.txt"} <= _tracked(brain)
+
+
+def test_file_gate_refuses_only_unused_files(brain, monkeypatch):
+    """Final review important 1 (ruling): the gate refuses unreached, doc-only and
+    test-only; a sweep-only rule (copy-of-rules, registry-names-missing,
+    keep-expired) is never a commit failure."""
+    import file_sweep
+    rows = [file_sweep.Candidate(f"f_{rule}.md", rule, "why", True) for rule in file_sweep.RULES]
+    monkeypatch.setattr(file_sweep, "unreached_among", lambda root, paths: rows)
+    refused = git_commit._file_gate(["anything.md"])
+    assert [line.split(":")[0] for line in refused] == [
+        "REFUSED f_unreached.md", "REFUSED f_doc-only.md", "REFUSED f_test-only.md"]
 
 
 def test_file_gate_ignores_a_machine_local_keep(brain, capsys):

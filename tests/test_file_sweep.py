@@ -636,7 +636,38 @@ def test_reject_on_keep_expired_is_refused(tmp_path, monkeypatch, capsys):
     assert fs.resolve([ids[f"{SKILLS}/kept.py"]], "reject", repo_root=root) == 1
     out = capsys.readouterr().out
     assert "--keep with a new --until, or --archive" in out and "Nothing applied" in out
+    assert "a rule still fires (fires now: unreached)" in out
     assert (root / fs.STATE_REL).read_text(encoding="utf-8") == before
+
+
+def test_reject_on_keep_expired_with_no_rule_firing_drops_the_keep(tmp_path, monkeypatch, capsys):
+    """Final review minor 4 (ruling): a keep-expired row for a path no rule flags
+    any more is settled by --reject, which drops the keep entry (committed or
+    local) and records it; the next sweep has nothing for that path."""
+    keep = dict(KEEP, keep=[{"path": "docs/used.md", "reason": "r", "review_by": "2030-01-01"},
+                            {"path": "LICENSE", "reason": "r", "review_by": "2099-01-01"}])
+    root = make_repo(tmp_path, {"docs/used.md": "# used\n", "LICENSE": "x\n",
+                                "README.md": "See [the guide](docs/used.md).\n"}, keep=keep)
+    _write(root, "young_scratch.txt", "x")                      # untracked, under 14 days: no rule fires
+    state = fs._empty_state()
+    state["local_keep"] = [{"path": "young_scratch.txt", "reason": "r", "review_by": "2030-01-01"}]
+    fs.save_state(root / fs.STATE_REL, state)
+    monkeypatch.setattr(fs, "_today", lambda: "2031-01-01")
+    assert fs.run(root)["ok"]
+    rows = {c["path"]: c for c in _state(root)["pending"] if c["rule"] == "keep-expired"}
+    assert set(rows) == {"docs/used.md", "young_scratch.txt"}
+    assert all(c["why"].endswith(fs.NO_RULE_FIRES) for c in rows.values())
+    capsys.readouterr()
+    assert fs.resolve([rows["docs/used.md"]["id"], rows["young_scratch.txt"]["id"]], "reject", repo_root=root) == 0
+    out = capsys.readouterr().out
+    assert f"REJECT {rows['docs/used.md']['id']} docs/used.md keep-expired: no rule fires now, keep entry dropped" in out
+    assert [e["path"] for e in json.loads((root / fs.KEEP_REL).read_text(encoding="utf-8"))["keep"]] == ["LICENSE"]
+    state = _state(root)
+    assert state["local_keep"] == [] and state["rejected"] == []
+    assert {(c["path"], c["action"], c["keep_dropped"]) for c in state["applied"]} == {
+        ("docs/used.md", "reject", True), ("young_scratch.txt", "reject", True)}
+    assert fs.run(root)["ok"]
+    assert not [c for c in _state(root)["pending"] if c["path"] in rows]
 
 
 def test_archiving_a_path_settles_every_row_for_it(tmp_path, archive_ok):
@@ -868,9 +899,10 @@ def test_cli_files_commands_dispatch_to_file_sweep(tmp_path, monkeypatch, capsys
 # ------------------------------------------------------------------ this checkout
 
 def _blocking(cands):
-    """What fails the repo-wide check: a tracked candidate. An expired keep is
-    the weekly sweep's matter, never a CI or commit failure."""
-    return [c for c in cands if c.tracked and c.rule != "keep-expired"]
+    """What fails the repo-wide check: a tracked file nothing uses (unreached,
+    doc-only, test-only). copy-of-rules, keep-expired and registry-names-missing
+    are the weekly sweep's matters, never a CI or commit failure."""
+    return [c for c in cands if c.tracked and c.rule in fs.BLOCKING_RULES]
 
 
 def test_an_expired_keep_never_fails_the_repo_wide_check(tmp_path, monkeypatch):
@@ -881,6 +913,56 @@ def test_an_expired_keep_never_fails_the_repo_wide_check(tmp_path, monkeypatch):
     cands = fs.scan(root)
     assert {c.rule for c in cands} == {"keep-expired"} and all(c.tracked for c in cands)
     assert _blocking(cands) == []
+
+
+def test_only_unused_files_fail_the_repo_wide_check(tmp_path):
+    """Final review important 1 (ruling): copy-of-rules, registry-names-missing
+    and keep-expired are the weekly sweep's matters; only unreached, doc-only
+    and test-only fail CI and the commit gate."""
+    keep = dict(KEEP, keep=[{"path": "gone.txt", "reason": "r", "review_by": "2099-01-01"}])
+    root = make_repo(tmp_path, {
+        "docs/rules/100-x.md": "\n".join(LONG) + "\n",
+        "CLAUDE.md": "See `docs/rules/100-x.md` and `copy.md`.\n",
+        "copy.md": "\n".join(LONG[:5]) + "\n",
+    }, keep=keep)
+    cands = fs.scan(root)
+    rules = {(c.path, c.rule) for c in cands}
+    assert ("copy.md", "copy-of-rules") in rules and ("gone.txt", "registry-names-missing") in rules
+    assert next(c for c in cands if c.path == "copy.md").tracked                # a tracked candidate, still no failure
+    assert {(c.path, c.rule) for c in _blocking(cands)} == {(p, "unreached") for p in FIXTURE_UNREACHED}
+    assert fs.BLOCKING_RULES == ("unreached", "doc-only", "test-only")
+
+
+JUNK = ("simplex_mind.egg-info", "pkg/sub.egg-info", ".DS_Store", "docs/.DS_Store", "Thumbs.db", "a/Thumbs.db",
+        "x.swp", "src/a.swo", "notes.md~", "src/a~", "a.pyc", "src/b.pyo", "c.pyd")
+
+
+def test_regenerated_junk_is_a_runtime_path_and_git_ignored():
+    """Final review important 2 (ruling): editor, OS and build leftovers the
+    machine makes again are runtime paths in the committed keep file, at any
+    depth, as .gitignore ignores them; real files are not."""
+    runtime = fs.load_keep(REPO_ROOT)["runtime"]
+    for path in JUNK:
+        assert fs.matches_any(REPO_ROOT, path, runtime), path
+        folder = "/" if path.endswith(".egg-info") else ""        # `*.egg-info/` matches folders only
+        assert subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "--no-index", "-q",
+                               path + folder]).returncode == 0, path
+    for path in ("c.py", "src/x.pyx", "notes.md", "docs/DS_Store.md"):
+        assert not fs.matches_any(REPO_ROOT, path, runtime), path
+
+
+def test_regenerated_junk_is_never_queued(tmp_path):
+    runtime = fs.load_keep(REPO_ROOT)["runtime"]
+    gitignore = "*.swp\n*.swo\n*~\n*.py[cod]\n*.egg-info/\n.DS_Store\nThumbs.db\n"
+    # each junk file sits beside a tracked one, as on a real checkout (a folder of junk only is a leftover folder)
+    tracked = {f"{d}/x.txt": "x\n" for d in ("docs", "a", "pkg")}
+    root = make_repo(tmp_path, {".gitignore": BASE[".gitignore"] + gitignore, **tracked}, keep=dict(KEEP, runtime=runtime))
+    for path in JUNK:
+        _write(root, path + ("/PKG-INFO" if path.endswith(".egg-info") else ""), "x")
+        _age(root / path, 30)
+    _write(root, "stray.bak", "x")                               # ignored below, no runtime rule: still flagged
+    (root / ".gitignore").write_text(BASE[".gitignore"] + gitignore + "*.bak\n", encoding="utf-8")
+    assert set(_cands(root, "ignored-leftover")) == {"stray.bak"}
 
 
 def test_every_tracked_file_is_reached_or_kept():

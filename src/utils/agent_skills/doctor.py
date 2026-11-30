@@ -490,7 +490,9 @@ FILE_SWEEP_STALE_DAYS = 14      # two missed weekly runs
 
 def check_file_sweep(root: Path) -> dict:
     """Weekly file sweep (SIMP-D2-233, rule 640): the weekly memory sweep runs it;
-    its state file holds last_run, last_run_summary and last_run_error."""
+    its state file holds last_run, last_run_summary and last_run_error. Never run
+    is OK while the memory sweep has never run either (a fresh machine waits for
+    the first weekly run; the memory sweep's own WARN says so), else WARN."""
     name = "file sweep"
     state_path = root / FILE_SWEEP_STATE_REL
     try:
@@ -506,12 +508,24 @@ def check_file_sweep(root: Path) -> dict:
         return _result(name, FAIL, f"last run failed: {error}",
                        "run: simplex files sweep (it prints the error; logs/memory_sweep.log has the weekly run)")
     if not state.get("last_run"):
+        if not _memory_sweep_ran(root):     # a fresh machine: the first weekly run is still ahead
+            return _result(name, OK, "not run yet: waits for the first weekly sweep")
         return _result(name, WARN, "never ran (the weekly memory sweep runs it; simplex files sweep runs it now)")
     day = str(state["last_run"])[:10]
     if _older_than_days(state["last_run"], FILE_SWEEP_STALE_DAYS):
         return _result(name, WARN, f"last run {day}, over {FILE_SWEEP_STALE_DAYS} days ago: the weekly sweep has "
                                    f"not run it; simplex files sweep runs it now")
     return _result(name, OK, f"last run {day}: {state.get('last_run_summary') or ''}")
+
+
+def _memory_sweep_ran(root: Path) -> bool:
+    """True when the weekly memory sweep, which runs the file sweep, has a
+    last_run (check_memory_sweep reports its own state and errors)."""
+    try:
+        state = json.loads((root / "database" / "memory" / "memory_sweep_state.json").read_text(encoding="utf-8"))
+        return bool(isinstance(state, dict) and state.get("last_run"))
+    except (OSError, ValueError):
+        return False
 
 
 def _older_than_days(stamp, days: int) -> bool:

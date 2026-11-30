@@ -322,6 +322,15 @@ def test_file_sweep_check_states(fake_repo):
     root = fake_repo(config={"onboarding_complete": True})
     assert doctor.FILE_SWEEP_STATE_REL == file_sweep.STATE_REL                  # the same file the sweep writes
     state = root / doctor.FILE_SWEEP_STATE_REL
+    memory = root / "database" / "memory" / "memory_sweep_state.json"
+    # a fresh machine: neither sweep has run, the memory sweep's WARN is the one warning
+    assert not memory.exists()
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, "not run yet: waits for the first weekly sweep")
+    memory.write_text(json.dumps({"pending": []}), encoding="utf-8")                  # no last_run yet
+    assert doctor.check_file_sweep(root)["level"] == doctor.OK
+    # the memory sweep ran but the file sweep never did: the chain is broken
+    memory.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00", "pending": []}), encoding="utf-8")
     assert doctor.check_file_sweep(root) == doctor._result(
         "file sweep", doctor.WARN, "never ran (the weekly memory sweep runs it; simplex files sweep runs it now)")
     from datetime import datetime, timedelta, timezone
