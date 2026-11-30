@@ -339,28 +339,55 @@ See [`AGENT_PROTOCOL.md`](AGENT_PROTOCOL.md) for the full specification. Key too
 
 ## Response Summary (paste into CLAUDE.md or AGENTS.md)
 
-```markdown
+````markdown
 ## Response Summary
 
-Append this footer to **every** reply to the user, also when nothing was changed:
+End **every** reply to the user with this footer, also when nothing changed. A subagent's reply to
+the agent that launched it carries none. The footer is a fenced code block:
 
----
-**Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
-**Commit:** `<message>` / no commit — <reason>
-**Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
-**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
-**Notes:** <warnings, deferred items — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
-
-Rules:
-- Always include the **Branch**, **Commit** and **Ticket** lines. When nothing was done, each uses its "no ..." form with the reason.
-- Always include **DB** line. If the turn contained a user decision, correction, or preference,
-  or a new/changed system, the DB line MUST cite the memory id written this turn.
-- **Notes** is optional — only include if something actionable or surprising.
-- Always include **Commands:** as a persistent cheatsheet.
-- Keep each line to one sentence.
 ```
+---
+current mode: quick (default) - I build it now, you try it, your word closes it.
+  instruction:
+    to change mode: start your message with one of these words and its colon, like  careful: fix the login
+      careful: your task is reviewed with a checklist (old simplex_mind workflow)
+      debug: claude finds the cause and shows you before changing anything
+      talk: answer only, no changes
+status:
+  branch: on develop / created feature/PROJ-L1-NNN
+  commit: <message> / no commit - <reason>
+  ticket: created <ID> / updated <ID> / no ticket - <reason>
+  db: wrote memory <ID> / updated ticket db / no db write - <reason>
+  rules: read 220, 310
+  checklist: <path> awaiting your marks
+  notes: <warnings, deferred items>
+```
+
+- **current mode** is one of:
+  - `quick (default) - I build it now, you try it, your word closes it.` Typed by the user:
+    `quick (you typed it) - ...`.
+  - `careful (you typed it) - an agent builds it, reviewed from size M up, with a checklist when you would see the change.` Raised by
+    you: `careful (raised by claude: <which of the four kinds>) - ...`. Asked for inside a
+    sentence: `careful (you asked for it for this task) - ...`. A raise shows here from the reply
+    that announces it, also when that reply only asks a question; never only in `notes`.
+  - `debug (you typed it) - I find the cause and show you before changing anything.`
+  - `talk (you typed it) - answer only, no changes.`
+- **instruction** opens with the `to change mode` line word for word, then lists the three modes
+  that are not the current one, with these words: `quick: claude builds it now, you try it, your
+  word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
+  `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
+- **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
+  followed only by an indented `rules` line when one is due, never by `notes`.
+  Otherwise `branch`, `commit`, `ticket` and `db` always appear, each in its "no ... - <reason>"
+  form when that part did nothing.
+- **db:** a turn with a user decision, correction or preference, or a new or changed system, cites
+  the memory id written this turn. `no db write` is valid only when none of those occurred.
+- `rules` appears only when a rule file was read this turn, and lists the ids. Work a row covers
+  with no `rules` line that session is a skipped read.
+- `checklist` appears only when one was written or is pending this turn; `notes` only for
+  something actionable or surprising.
+- One sentence per line.
+````
 
 ---
 

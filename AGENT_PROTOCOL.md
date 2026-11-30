@@ -102,14 +102,16 @@ showed the user almost never words a correction (82) or a bug report (70) the sa
 no keyword list catches them, so you recognise them yourself. Full text: `subconscious/archive/`.
 
 - **The user corrects you or pushes back.** Your last answer most likely solved a neighbour of
-  what they asked. Re-read their original request beside the correction, say in one line what
-  you misread, then answer the request they actually made.
+  what they asked. Re-read their original request beside the correction. The reply opens with one
+  line on what you misread, before any answer; then answer the request they actually made and
+  add nothing they did not ask for.
 - **The user reports a bug.** Their symptom, in their scenario, is the acceptance test. Split it
   into claims you can check one at a time, upstream first. If the cause is somewhere other than
   what they named, tell them before implementing the reframe; the bug closes on their word.
 
 **Before you send** any substantive answer:
-1. Point to the sentence of the request it answers — your first sentence answers that.
+1. Point to the sentence of the request it answers — your first sentence answers that, after
+   the **Latest:** greeting or the misread line when one is due.
 2. Label load-bearing claims by provenance — verified here (ran it, read it), inferred, or
    assumed — and say what would show an assumption wrong.
 3. Effort went where being wrong is costly and silent, not where the volume was.
@@ -285,7 +287,7 @@ content.)
 7. Task incomplete — work stopped before finishing.
 
 **Session triggers:**
-- **Start**: greet the user from the session digest's Latest tickets section; run `ticket_list.py --status open --limit 0` only when the digest is missing or the user asks for the list.
+- **Start**: the first reply of every session (a `/clear` starts one) opens with a **Latest:** heading, before any other heading, even when the message is a question, built from the session digest's Latest tickets section; run `ticket_list.py --status open --limit 0` only when the digest is missing or the user asks for the list.
 - When the user asks about tickets without naming a project, ask which project — do not guess.
 - `--all-projects` only on master/develop; with a project active every ticket query scopes to it.
 - **During work**: record findings on the ticket being worked and ticket entirely new bugs as they surface; do not batch at the end.
@@ -379,24 +381,52 @@ Use `--paths` to stage specific files only.
 
 ### 4.4 Response Summary Block
 
-Append this block to **every** reply to the user, also when nothing was changed:
+End **every** reply to the user with this footer, also when nothing changed (CLAUDE.md,
+Response Summary, is the source; this copy follows it). A subagent's reply to the agent that
+launched it carries none.
 
 ```
 ---
-**Branch:** on `develop` / created `feature/PREFIX-<MACHINE>-NNN`
-**Commit:** `<message>` / no commit — <reason>
-**Ticket:** created <ID> / updated <ID> / no ticket — <reason>
-**DB:** wrote memory <ID> / updated ticket db / no db write — <reason>
-**Checklist:** <path> awaiting your marks — only when a checklist was written or is pending this turn
-**Notes:** <warnings, deferred items, anything actionable — omit if nothing>
-**Commands:** `feature:` `bug:` `task:` `improvement:` `docs:` `consider:` `question:`
+current mode: quick (default) - I build it now, you try it, your word closes it.
+  instruction:
+    to change mode: start your message with one of these words and its colon, like  careful: fix the login
+      careful: your task is reviewed with a checklist (old simplex_mind workflow)
+      debug: claude finds the cause and shows you before changing anything
+      talk: answer only, no changes
+status:
+  branch: on develop / created feature/PROJ-L1-NNN
+  commit: <message> / no commit - <reason>
+  ticket: created <ID> / updated <ID> / no ticket - <reason>
+  db: wrote memory <ID> / updated ticket db / no db write - <reason>
+  rules: read 220, 310
+  checklist: <path> awaiting your marks
+  notes: <warnings, deferred items>
 ```
 
-Valid "no commit" reasons: read-only task, no source changes, benchmark run.
-Valid "no ticket" reasons: pure conversation, already tracked, trivial one-liner.
-Valid "no db write" reasons: read-only task, pure conversation. A turn that contained a user
-decision, correction, or preference, or a new/changed system, MUST cite the memory id written.
-`Commands` is always included and never omitted — it serves as a persistent cheatsheet for input prefix shortcuts.
+- **current mode** is one of:
+  - `quick (default) - I build it now, you try it, your word closes it.` Typed by the user:
+    `quick (you typed it) - ...`.
+  - `careful (you typed it) - an agent builds it, reviewed from size M up, with a checklist when you would see the change.` Raised by
+    you: `careful (raised by claude: <which of the four kinds>) - ...`. Asked for inside a
+    sentence: `careful (you asked for it for this task) - ...`. A raise shows here from the reply
+    that announces it, also when that reply only asks a question; never only in `notes`.
+  - `debug (you typed it) - I find the cause and show you before changing anything.`
+  - `talk (you typed it) - answer only, no changes.`
+- **instruction** opens with the `to change mode` line word for word, then lists the three modes
+  that are not the current one, with these words: `quick: claude builds it now, you try it, your
+  word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
+  `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
+- **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
+  followed only by an indented `rules` line when one is due, never by `notes`.
+  Otherwise `branch`, `commit`, `ticket` and `db` always appear, each in its "no ... - <reason>"
+  form when that part did nothing.
+- **db:** a turn with a user decision, correction or preference, or a new or changed system, cites
+  the memory id written this turn. `no db write` is valid only when none of those occurred.
+- `rules` appears only when a rule file was read this turn, and lists the ids. Work a row covers
+  with no `rules` line that session is a skipped read.
+- `checklist` appears only when one was written or is pending this turn; `notes` only for
+  something actionable or surprising.
+- One sentence per line.
 
 ---
 
