@@ -361,7 +361,7 @@ def render(root, info):
     brief = (HERE / "judge-brief.md").read_text(encoding="utf-8")
     (root / "judge" / "judge-brief.md").write_text(brief, encoding="utf-8", newline="\n")
     (root / "judge" / "judge-brief-careful.md").write_text(
-        re.sub(r"core", "careful", brief).replace("../evidence/", "../evidence-careful/"), encoding="utf-8", newline="\n")
+        re.sub(r"\bcore\b", "careful", brief).replace("../evidence/", "../evidence-careful/"), encoding="utf-8", newline="\n")
     (root / "judge" / "key.txt").write_text(
         "\n".join(f"{info[name]['letter']} = {name}" for name in ("old", "new")) + "\n", encoding="utf-8")
 
