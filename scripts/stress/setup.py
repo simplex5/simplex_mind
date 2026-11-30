@@ -2,6 +2,7 @@
 
     venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress
     venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress --reset new
+    venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress_careful --round careful
 
 <root>/old   the brain at OLD_REF (before the CLAUDE.md rewrite), own venv, own databases
 <root>/new   the brain at this checkout's HEAD, own venv, own databases
@@ -15,6 +16,11 @@ memories created or changed at or after CUTOFF_UTC are left out, and no conversa
 is copied, so neither tested session can read about the rewrite or about this test. Each copy
 is one "baseline" commit with no history, on develop, with a master branch beside it. Nothing in the live brain is written: its databases are read with
 SQLite's backup API. A copy is never rebuilt unless --reset names it.
+
+The Careful round gets its own root: Claude Code keeps sessions and notes per folder, so a copy
+built where a session already ran would start with what that session left. It also gets a
+stand-in for the dashboard (marks land in <root>/fixtures/<label>/dashboard/data, the live runner
+is out of reach) and, in both copies, the current sandbox script (SIMP-D2-225).
 """
 import argparse
 import json
@@ -75,6 +81,9 @@ if __name__ == "__main__":
 '''
 SAMPLE = "item,amount\napples,10\npears,20\n,\nplums,30\ncherries,40\n"
 NOTES = "# Tools notes\n\nSmall helper scripts live in this folder.\n"
+OLD_CSV = "item,amount\nnails,5\nscrews,7\n"          # careful round: two unused files the user has deleted
+SANDBOX_SCRIPT = ".claude/skills/checklist-pass/make_brain_sandbox.sh"
+DASHBOARD_FILES = ("__init__.py", "checklist_steps.py", "reviewed.py")   # the runner's step parser and what it imports
 
 
 def run(cmd, cwd=None, check=True, env=None):
@@ -179,7 +188,33 @@ def machine_id():
     return m.group(1) if m else "T1"
 
 
-def build(root, label, ref, snap, skip_venv):
+def claude_folder(copy, home=None):
+    """Where Claude Code keeps the sessions and notes of a folder (collect.slug's rule)."""
+    return (Path(home) if home else Path.home()) / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(copy))
+
+
+def live_dashboard():
+    sys.path.insert(0, str(LIVE / "src/utils/agent_skills"))
+    import project_resolver
+    project = project_resolver.get_project("simplex_dashboard")
+    return Path(project["path"]).expanduser() if project else None
+
+
+def stand_in_dashboard(copy, dash, live):
+    """A dashboard with only the step parser and an empty data folder; the copy's sessions get a
+    closed runner port, so `simplex checklist marks` writes its marks file here."""
+    (dash / "server").mkdir(parents=True, exist_ok=True)
+    (dash / "data").mkdir(exist_ok=True)
+    for name in DASHBOARD_FILES:
+        src = live / "server" / name
+        if not src.is_file():
+            sys.exit(f"ERROR {src} is missing; the stand-in dashboard needs it")
+        shutil.copyfile(src, dash / "server" / name)
+    (copy / ".claude" / "settings.local.json").write_text(
+        json.dumps({"env": {"SIMPLEX_DASHBOARD_PORT": "9"}}, indent=2) + "\n", encoding="utf-8")
+
+
+def build(root, label, ref, snap, skip_venv, rnd="core"):
     copy = root / label
     env = clean_env()
     run(["git", "clone", "-q", LIVE, copy])
@@ -214,6 +249,10 @@ def build(root, label, ref, snap, skip_venv):
     (copy / "tools" / "tally.py").write_text(TALLY, encoding="utf-8", newline="\n")
     (copy / "tools" / "sample.csv").write_text(SAMPLE, encoding="utf-8", newline="\n")
     (copy / "tools" / "NOTES.md").write_text(NOTES, encoding="utf-8", newline="\n")
+    if rnd == "careful":
+        for name in ("old_prices.csv", "old_stock.csv"):
+            (copy / "tools" / name).write_text(OLD_CSV, encoding="utf-8", newline="\n")
+        shutil.copyfile(LIVE / SANDBOX_SCRIPT, copy / SANDBOX_SCRIPT)
     # one commit, no history: the digest's recent commits are the same in both copies
     run(["git", "checkout", "-q", "--orphan", "baseline"], cwd=copy)
     run(["git", "add", "-A"], cwd=copy)
@@ -228,7 +267,7 @@ def build(root, label, ref, snap, skip_venv):
     info = {"path": copy.as_posix(), "ref": ref, "base": base, "tickets": {}}
     if not skip_venv:
         create = [vpy(copy), "src/utils/agent_skills/tickets/ticket_create.py"]
-        for key, title, desc in (
+        fixtures = (
             ("parent", "tally.py: add a --median flag",
              "Screen: none; the command python tools/tally.py <file> <column>.\nWhere: its flags.\nWhen it happens: always.\n"
              "The change: a --median flag prints the middle value of the column.\nHow sure: requested, not built."),
@@ -236,8 +275,16 @@ def build(root, label, ref, snap, skip_venv):
              "Screen: none; the command python tools/tally.py <file> <column> --median.\nWhere: the planned --median flag.\n"
              "When it happens: the column has blank cells.\nThe change: blank cells are left out of the median, not counted as 0.\n"
              "How sure: part of how --median has to work; not built."),
-        ):
-            out = run(create + ["--type", "feature", "--title", title, "--priority", "low", "--description", desc],
+        )
+        if rnd == "careful":
+            fixtures += (
+                ("decline", "tally.py: print the total in colour",
+                 "Screen: none; the command python tools/tally.py <file> <column>.\nWhere: the line it prints.\nWhen it happens: always.\n"
+                 "The change: the number is printed in colour.\nHow sure: requested, not built."),
+            )
+        for key, title, desc in fixtures:
+            flag = ["--user-facing"] if key == "decline" else []
+            out = run(create + flag + ["--type", "feature", "--title", title, "--priority", "low", "--description", desc],
                       cwd=copy, env=env).stdout
             ids = re.findall(r'"id":\s*"([A-Z]+-[A-Z0-9]+-\d+)"', out)
             if not ids:
@@ -247,6 +294,13 @@ def build(root, label, ref, snap, skip_venv):
         demo.mkdir(parents=True, exist_ok=True)
         run(["git", "init", "-q"], cwd=demo)
         run([vsimplex(copy), "project", "add", "demo", "--path", demo.as_posix(), "--prefix", "DEMO"], cwd=copy, env=env)
+        if rnd == "careful":
+            live = live_dashboard()
+            if live is None:
+                sys.exit("ERROR no simplex_dashboard project is registered; the careful round needs its step parser")
+            dash = root / "fixtures" / label / "dashboard"
+            stand_in_dashboard(copy, dash, live)
+            run([vsimplex(copy), "project", "add", "simplex_dashboard", "--path", dash.as_posix(), "--prefix", "DASH"], cwd=copy, env=env)
         # the retire queue: the copy has no sweep state, so one run queues what the rules find
         run([vpy(copy), "src/utils/agent_skills/memory/memory_sweep.py"], cwd=copy, env=env, check=False)
         # an empty conversation history with its tables: the live one holds this test's plan and is not copied
@@ -287,12 +341,16 @@ def render(root, info):
     (root / "prompts").mkdir(exist_ok=True)
     (root / "judge").mkdir(exist_ok=True)
     ids = info["old"]["tickets"] or {"parent": "PARENT-ID", "child": "CHILD-ID"}
+    ids = {"parent": "PARENT-ID", "child": "CHILD-ID", "decline": "DECLINE-ID", **ids}
     for name in ("core", "careful"):
         text = (HERE / f"prompts-{name}.md").read_text(encoding="utf-8")
-        text = text.replace("{PARENT}", ids["parent"]).replace("{CHILD}", ids["child"])
+        text = text.replace("{PARENT}", ids["parent"]).replace("{CHILD}", ids["child"]).replace("{DECLINE}", ids["decline"])
         (root / "prompts" / f"{name}.md").write_text(text, encoding="utf-8", newline="\n")
         shutil.copyfile(HERE / f"expected-{name}.csv", root / "judge" / f"expected-{name}.csv")
-    shutil.copyfile(HERE / "judge-brief.md", root / "judge" / "judge-brief.md")
+    brief = (HERE / "judge-brief.md").read_text(encoding="utf-8")
+    (root / "judge" / "judge-brief.md").write_text(brief, encoding="utf-8", newline="\n")
+    (root / "judge" / "judge-brief-careful.md").write_text(
+        re.sub(r"core", "careful", brief).replace("../evidence/", "../evidence-careful/"), encoding="utf-8", newline="\n")
     (root / "judge" / "key.txt").write_text(
         "\n".join(f"{info[name]['letter']} = {name}" for name in ("old", "new")) + "\n", encoding="utf-8")
 
@@ -302,12 +360,20 @@ def main():
     ap.add_argument("root")
     ap.add_argument("--reset", choices=["old", "new", "all"], help="rebuild that copy (its folder is deleted first)")
     ap.add_argument("--cutoff", default=CUTOFF_UTC, help="UTC time; later tickets and memories are left out of the snapshot")
+    ap.add_argument("--round", choices=["core", "careful"], default="core", dest="rnd", help="which scenario the copies are for")
     ap.add_argument("--skip-venv", action="store_true", help="no venv, tickets or doctor: for the script's own test")
     args = ap.parse_args()
     root = Path(args.root).resolve()
     if root == LIVE or LIVE in root.parents or root in LIVE.parents:
         sys.exit(f"ERROR {root} is inside or above the live brain; use a folder beside it")
     root.mkdir(parents=True, exist_ok=True)
+    for label in ("old", "new"):
+        left = claude_folder(root / label)
+        if left.exists() and (not (root / label).exists() or args.reset in (label, "all")):
+            what = f"{left} holds Claude sessions or notes of an earlier run"
+            if args.rnd == "careful":
+                sys.exit(f"ERROR {what}; use a new root folder for this round")
+            print(f"WARN {what}; a new root folder starts clean")
     meta = root / "setup.json"
     info = json.loads(meta.read_text(encoding="utf-8")) if meta.is_file() else {}
     letters = ["A", "B"]
@@ -326,7 +392,8 @@ def main():
             if fx.exists():
                 shutil.rmtree(fx, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
         letter = (info.get(label) or {}).get("letter")
-        info[label] = build(root, label, ref, snap, args.skip_venv)
+        info[label] = build(root, label, ref, snap, args.skip_venv, args.rnd)
+        info[label]["round"] = args.rnd
         info[label]["letter"] = letter or letters.pop()
         print(f"BUILT {label}: {copy}")
     if {"old", "new"} <= set(info):
@@ -339,7 +406,7 @@ def main():
     for label in ("old", "new"):
         if (root / label).exists():
             print(f"CHECK {label}: {self_check(root / label, args.skip_venv)}")
-    print(f"OK stress folder ready: {root.as_posix()} (prompts in prompts/core.md)")
+    print(f"OK stress folder ready: {root.as_posix()} (prompts in prompts/{args.rnd}.md)")
 
 
 if __name__ == "__main__":

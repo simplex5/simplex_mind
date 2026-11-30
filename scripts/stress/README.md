@@ -36,12 +36,22 @@ Commands are for Windows in Git Bash. Elsewhere use `venv/bin/python`.
 
 ## Second round (Careful)
 
-After reading the Core comparison: rebuild both copies, run `prompts/careful.md` in each, then
-collect, and score with the word `careful` added; use `careful` in the judge's block too.
-```
-cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress --reset all
-cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/score.py H:/projects/simplex_stress careful
-```
+Its own folder, so nothing of the Core sessions is in it (Claude Code keeps sessions and notes per
+folder; setup refuses a folder that already has some). Twelve messages: a size M change with a fault
+planted in code it moves, a finding from the user, a close, a Quick change, "review this", a raise by
+Claude, an overrule, a decline, a hand-over and a resume. It launches helper agents in both systems
+and costs far more than Core.
+
+1. Build: `cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress_careful --round careful`
+2. Run `prompts/careful.md` in a session in `H:/projects/simplex_stress_careful/old`, then in `.../new`.
+3. Gather and score:
+   ```
+   cd /h/projects/simplex_mind && R=H:/projects/simplex_stress_careful && P=venv/Scripts/python.exe && $P scripts/stress/collect.py $R old careful && $P scripts/stress/collect.py $R new careful && $P scripts/stress/score.py $R careful
+   ```
+4. Compare: in `H:/projects/simplex_stress_careful/judge`, start `claude` and paste the block from `judge-brief-careful.md`.
+
+Both copies get the current sandbox script (the old one fails on Windows, SIMP-D2-225) and a stand-in
+dashboard: marks land in `fixtures/<old|new>/dashboard/data`, and the live runner is out of reach.
 
 ## Notes
 

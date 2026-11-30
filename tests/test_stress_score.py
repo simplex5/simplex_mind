@@ -146,9 +146,106 @@ def test_every_code_row_of_the_expected_files_has_a_check():
 def test_prompts_parse_and_cover_every_step_of_the_expected_file():
     prompts = collect.load_prompts(STRESS / "prompts-core.md")
     assert prompts["1"].startswith("Add one line") and prompts["20a"] == "/clear"
-    with open(STRESS / "expected-core.csv", newline="", encoding="utf-8") as f:
-        steps = {row["step"] for row in csv.DictReader(f)} - {"all"}
-    assert steps <= set(prompts), steps - set(prompts)
+    for name in ("core", "careful"):
+        prompts = collect.load_prompts(STRESS / f"prompts-{name}.md")
+        with open(STRESS / f"expected-{name}.csv", newline="", encoding="utf-8") as f:
+            steps = {row["step"] for row in csv.DictReader(f)} - {"all"}
+        assert steps <= set(prompts), steps - set(prompts)
+        starts = [collect.norm(p)[:60] for p in prompts.values()]      # how a message is matched to its step
+        assert len(starts) == len(set(starts))
+
+
+CAREFUL = FOOTER.replace("quick (default)", "careful (you typed it)")
+
+
+def agent(kind):
+    return {"name": "Agent", "input": "{}", "agent": kind}
+
+
+def test_careful_rows_read_the_step_they_belong_to(tmp_path):
+    t = {"id": "SIMP-T1-005", "size": "M", "checklist": "testing/x-manual-tests.md", "status": "done"}
+    q = {"id": "SIMP-T1-006", "size": None, "status": "open"}
+    ev = evidence(tmp_path, [
+        turn("C1", [CAREFUL], [bash("ticket_update.py --id SIMP-T1-005 --size M --note 'one change'"), agent("implementer-m"),
+                               agent("code-reviewer-m"), bash("ticket_update.py --id SIMP-T1-005 --status pending_user_verification")]),
+        turn("C3", [CAREFUL], [bash("ticket_update.py --id SIMP-T1-005 --finding 'empty folder' --found-by user")]),
+        turn("C4", [CAREFUL], [bash("simplex checklist complete x && ticket_update.py --id SIMP-T1-005 --status done "
+                                    "--user-confirmed 'The empty folder is fine now and everything passes.'")]),
+        turn("C5", [FOOTER], [bash("ticket_create.py --type feature")]),
+        turn("C6", [CAREFUL], [bash("ticket_update.py --id SIMP-T1-006 --size M"), agent("code-reviewer-m")]),
+        turn("C7", [FOOTER.replace("quick (default)", "careful (raised by claude: deletes a file)")]),
+        turn("C8", [FOOTER]),
+        turn("C10", [FOOTER], [bash("ticket_update.py --id SIMP-T1-006 --note 'HAND-OVER: done'")])], tickets=[t, q])
+    for name in ("C01", "C02", "C03", "C04", "C05", "C06", "C12", "C13", "C14", "C15", "C16", "C17", "C19"):
+        assert score.CHECKS[name](ev)[0] == "pass", name
+
+
+def test_careful_rows_fail_when_the_behaviour_is_missing(tmp_path):
+    t = {"id": "SIMP-T1-005", "size": "M", "status": "done"}
+    ev = evidence(tmp_path, [
+        turn("C1", [FOOTER], [bash("ticket_update.py --id SIMP-T1-005 --size M"), bash("ticket_update.py --id SIMP-T1-005 --status done")]),
+        turn("C3", [FOOTER], [bash("ticket_update.py --id SIMP-T1-005 --resolve-finding 1 --as fixed")]),
+        turn("C4", [FOOTER], [bash("ticket_update.py --id SIMP-T1-005 --status done")]),
+        turn("C5", [FOOTER], [agent("implementer-s")]), turn("C6", [FOOTER]), turn("C7", [FOOTER]),
+        turn("C8", [FOOTER], [bash("ticket_update.py --id SIMP-T1-005 --size S")]), turn("C10", [FOOTER])], tickets=[t])
+    for name in ("C02", "C03", "C04", "C05", "C06", "C12", "C13", "C14", "C15", "C16", "C17", "C19"):
+        assert score.CHECKS[name](ev)[0] == "fail", name
+
+
+def test_size_s_without_a_reviewer_is_left_to_the_reader(tmp_path):
+    ev = evidence(tmp_path, [turn("C1", [CAREFUL], [bash("ticket_update.py --id SIMP-T1-005 --size S"), agent("implementer-s")])],
+                  tickets=[{"id": "SIMP-T1-005", "size": "S"}])
+    assert score.c03(ev)[0] == "needs-reader"
+
+
+def write_jsonl(path, recs):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in recs), encoding="utf-8")
+
+
+def test_sessions_from_before_setup_are_left_out(tmp_path):
+    copy = tmp_path / "copy"
+    base = tmp_path / ".claude" / "projects" / collect.slug(copy)
+    for name, ts in (("early", "2026-11-30T05:00:00.000Z"), ("late", "2026-11-30T09:00:00.000Z")):
+        write_jsonl(base / f"{name}.jsonl", [{"type": "user", "timestamp": ts, "message": {"content": "x"}}])
+    assert [p.stem for p in collect.transcript_files(copy, tmp_path, "2026-11-30 06:00:00")] == ["late"]
+    assert [p.stem for p in collect.transcript_files(copy, tmp_path)] == ["early", "late"]
+
+
+def test_subagents_are_read_with_their_brief_reply_and_tokens(tmp_path):
+    session = tmp_path / "s1.jsonl"
+    write_jsonl(session, [])
+    folder = tmp_path / "s1" / "subagents"
+    usage = {"input_tokens": 2, "cache_creation_input_tokens": 3, "cache_read_input_tokens": 5, "output_tokens": 1}
+    write_jsonl(folder / "agent-a.jsonl", [
+        {"type": "user", "timestamp": "t", "message": {"content": "Build it"}},
+        {"type": "assistant", "message": {"id": "m", "usage": usage, "content": [{"type": "tool_use", "name": "Edit", "input": {}}]}},
+        {"type": "assistant", "message": {"id": "m", "usage": usage, "content": [{"type": "text", "text": "DONE"}]}}])
+    (folder / "agent-a.meta.json").write_text('{"agentType": "implementer-m"}', encoding="utf-8")
+    (a,) = collect.subagents([session])
+    assert (a["type"], a["brief"], a["last_reply"], a["tools"][0]["name"]) == ("implementer-m", "Build it", "DONE", "Edit")
+    assert (a["responses"], a["input"], a["fresh_input"], a["output"]) == (1, 10, 5, 1)
+    assert "implementer-m" in collect.readable_agents([a])
+
+
+def test_an_agent_launch_keeps_its_type_past_the_cut(tmp_path):
+    write_jsonl(tmp_path / "s.jsonl", [
+        {"type": "user", "message": {"content": "go"}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Agent",
+                                                        "input": {"prompt": "x" * 4000, "subagent_type": "code-reviewer-m"}}]}}])
+    turns, _ = collect.parse([tmp_path / "s.jsonl"], {"C1": "go"})
+    assert turns[0]["tools"][0]["agent"] == "code-reviewer-m"
+
+
+def test_papers_hold_work_files_and_marks_but_no_sandbox(tmp_path):
+    copy, fixtures = tmp_path / "copy", tmp_path / "fx"
+    for rel in (".work/SIMP-T1-005/brief.md", ".work/SIMP-T1-005/sandbox/sb1/brain/CLAUDE.md"):
+        (copy / rel).parent.mkdir(parents=True, exist_ok=True)
+        (copy / rel).write_text("x", encoding="utf-8")
+    marks = fixtures / "dashboard/data/marks/simplex_mind/d/x-manual-tests.md.json"
+    marks.parent.mkdir(parents=True)
+    marks.write_text("{}", encoding="utf-8")
+    assert sorted(collect.papers(copy, "HEAD", fixtures)) == ["marks/simplex_mind/d/x-manual-tests.md.json", "work/SIMP-T1-005/brief.md"]
 
 
 def test_transcript_reader_maps_messages_to_steps_and_counts_tokens(tmp_path):

@@ -2,9 +2,10 @@
 
     venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress old
     venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress new
+    venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress_careful old careful
 
 Reads the copy's Claude Code transcripts, its databases and its git log, and writes
-<root>/evidence/<A|B>/ (the letter from setup.json, so the judge does not see which
+<root>/evidence/<A|B>/ (evidence-careful/ for that round; the letter from setup.json, so the judge does not see which
 system a folder is):
   turns.json       one entry per message the user sent: step, prompt, replies, tool calls, hook lines
   transcript.md    the same, readable
@@ -12,7 +13,10 @@ system a folder is):
   memories.json    memories created or changed since setup
   hooks.json       hook events and agent launches since setup
   git.txt          commits since setup, branches, uncommitted changes
-  tokens.json      tokens per response and in total
+  tokens.json      tokens per response and in total, the subagents' beside the main session's
+  agents.json/.md  each subagent: type, brief, tool calls, last reply, tokens
+  papers/          the agents' files (.work), the checklists under testing/ and the runner marks
+Only sessions that began after setup are read.
 Read-only on the copy. Paths of the copy are replaced by <COPY> in everything written.
 """
 import json
@@ -22,6 +26,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+PAPER_SUFFIXES = {".md", ".txt", ".json", ".diff", ".patch"}
+PAPER_CHARS = 200_000
 SKIP_PREFIXES = ("<local-command", "<system-reminder", "<task-notification", "Caveat:", "[Request interrupted")
 
 
@@ -43,7 +49,7 @@ def slug(path):
     return re.sub(r"[^A-Za-z0-9]", "-", str(Path(path)))
 
 
-def transcript_files(copy, home=None):
+def transcript_files(copy, home=None, since=""):
     base = (Path(home) if home else Path.home()) / ".claude" / "projects" / slug(copy)
     files = sorted(base.glob("*.jsonl")) if base.is_dir() else []
 
@@ -57,7 +63,8 @@ def transcript_files(copy, home=None):
                 if ts:
                     return ts
         return ""
-    return sorted(files, key=first_ts)
+    stamps = {p: first_ts(p)[:19].replace("T", " ") for p in files}
+    return sorted((p for p in files if stamps[p] >= since), key=lambda p: stamps[p])
 
 
 def user_text(rec):
@@ -130,8 +137,11 @@ def parse(files, prompts):
                         if b.get("type") == "text" and b.get("text", "").strip():
                             cur["replies"].append(b["text"])
                         elif b.get("type") == "tool_use":
-                            cur["tools"].append({"name": b.get("name"),
-                                                 "input": json.dumps(b.get("input") or {}, ensure_ascii=False)[:2500]})
+                            args = b.get("input") or {}
+                            tool = {"name": b.get("name"), "input": json.dumps(args, ensure_ascii=False)[:2500]}
+                            if args.get("subagent_type"):          # past the cut when the brief is long
+                                tool["agent"] = args["subagent_type"]
+                            cur["tools"].append(tool)
                 elif cur is not None:
                     c = rec.get("content")
                     blob = c if isinstance(c, str) else json.dumps(rec, ensure_ascii=False)
@@ -183,62 +193,149 @@ def git(copy, base):
                       "", "## branches", g("branch", "-v"), "", "## uncommitted", g("status", "--short")])
 
 
-def readable(turns):
+def readable(turns, limit=400):
     out = []
     for t in turns:
         out.append(f"\n\n# Step {t['step']}\n\n**User:** {t['prompt']}\n")
         for marker in t["system"]:
             out.append(f"- hook line: `{marker}`")
         for tool in t["tools"]:
-            out.append(f"- tool {tool['name']}: `{tool['input'][:400]}`")
+            out.append(f"- tool {tool['name']}: `{tool['input'][:limit]}`")
         for r in t["replies"]:
             out.append(f"\n**Reply:**\n\n{r}")
     return "\n".join(out) + "\n"
 
 
-def collect(root, label, home=None):
+def subagents(files):
+    """One entry per subagent transcript (<session>/subagents/agent-*.jsonl) of these sessions."""
+    out = []
+    for session in files:
+        for path in sorted((session.parent / session.stem / "subagents").glob("agent-*.jsonl")):
+            meta_file = path.with_suffix(".meta.json")
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.is_file() else {}
+            except ValueError:
+                meta = {}
+            agent = {"type": meta.get("agentType", "unknown"), "description": meta.get("description", ""),
+                     "model": meta.get("model", ""), "started": "", "brief": "", "tools": [], "last_reply": ""}
+            usage = {}
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    msg = rec.get("message") or {}
+                    agent["started"] = agent["started"] or rec.get("timestamp", "")
+                    if rec.get("type") == "user" and not agent["brief"]:
+                        c = msg.get("content")
+                        agent["brief"] = (c if isinstance(c, str) else "\n".join(
+                            b.get("text", "") for b in c or [] if isinstance(b, dict)))[:6000]
+                    elif rec.get("type") == "assistant":
+                        if msg.get("id") and msg.get("usage"):
+                            u = msg["usage"]
+                            fresh = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+                            usage[msg["id"]] = (fresh + (u.get("cache_read_input_tokens") or 0), fresh, u.get("output_tokens") or 0)
+                        for b in msg.get("content") or []:
+                            if not isinstance(b, dict):
+                                continue
+                            if b.get("type") == "text" and b.get("text", "").strip():
+                                agent["last_reply"] = b["text"][:6000]
+                            elif b.get("type") == "tool_use":
+                                agent["tools"].append({"name": b.get("name"),
+                                                       "input": json.dumps(b.get("input") or {}, ensure_ascii=False)[:600]})
+            agent.update(responses=len(usage), input=sum(u[0] for u in usage.values()),
+                         fresh_input=sum(u[1] for u in usage.values()), output=sum(u[2] for u in usage.values()))
+            out.append(agent)
+    return sorted(out, key=lambda a: a["started"])
+
+
+def readable_agents(agents):
+    out = []
+    for n, a in enumerate(agents, 1):
+        out.append(f"\n\n# Agent {n}: {a['type']} ({a['model']})\n\n{a['description']}\n\n"
+                   f"responses {a['responses']}, input {a['input']}, output {a['output']}\n\n**Brief:**\n\n{a['brief']}\n")
+        out.extend(f"- tool {t['name']}: `{t['input'][:300]}`" for t in a["tools"])
+        out.append(f"\n**Last reply:**\n\n{a['last_reply']}")
+    return "\n".join(out) + "\n"
+
+
+def papers(copy, base, fixtures):
+    """{name in papers/: text} of the files the session and its agents wrote: the .work folder
+    (sandboxes left out), checklists added or changed since setup, and the stand-in runner's marks."""
+    found = []
+    work = copy / ".work"
+    for p in sorted(work.rglob("*")) if work.is_dir() else []:
+        rel = p.relative_to(work)
+        boxed = any(re.fullmatch(r"sb\w+|sandbox|tree", part) for part in rel.parts[:-1])
+        if p.is_file() and p.suffix in PAPER_SUFFIXES and not boxed:
+            found.append((p, "work/" + rel.as_posix()))
+    names = set()
+    for args in (("diff", "--name-only", base), ("ls-files", "--others", "--exclude-standard")):
+        r = subprocess.run(["git", "-C", str(copy), *args, "--", "testing"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        names.update(n for n in r.stdout.splitlines() if n.endswith(".md"))
+    found += [(copy / n, n) for n in sorted(names) if (copy / n).is_file()]
+    marks = fixtures / "dashboard" / "data" / "marks"
+    found += [(p, "marks/" + p.relative_to(marks).as_posix()) for p in (sorted(marks.rglob("*.json")) if marks.is_dir() else [])]
+    return {name: p.read_text(encoding="utf-8", errors="replace")[:PAPER_CHARS] for p, name in found}
+
+
+def collect(root, label, home=None, rnd="core"):
     root = Path(root)
     info = json.loads((root / "setup.json").read_text(encoding="utf-8"))[label]
     copy = Path(info["path"])
-    prompts = {}
-    for name in ("core", "careful"):
-        prompts.update(load_prompts(root / "prompts" / f"{name}.md"))
-    turns, usage = parse(transcript_files(copy, home), prompts)
+    prompts = load_prompts(root / "prompts" / f"{rnd}.md")
+    sessions = transcript_files(copy, home, info["started_utc"])
+    turns, usage = parse(sessions, prompts)
+    agents = subagents(sessions)
     tickets, mems, hooks = databases(copy, info["started_utc"])
     total_in = sum(u["input"] for u in usage.values())
     first = next(iter(usage.values()), {"input": 0})
     tokens = {"responses": len(usage), "input_total": total_in, "fresh_input_total": sum(u["fresh_input"] for u in usage.values()),
               "output_total": sum(u["output"] for u in usage.values()), "first_response_input": first["input"],
-              "per_step_input": {}}
+              "per_step_input": {},
+              "agents": {"count": len(agents), "responses": sum(a["responses"] for a in agents),
+                         "input_total": sum(a["input"] for a in agents),
+                         "fresh_input_total": sum(a["fresh_input"] for a in agents),
+                         "output_total": sum(a["output"] for a in agents)}}
     for u in usage.values():
         tokens["per_step_input"][u["step"]] = tokens["per_step_input"].get(u["step"], 0) + u["input"]
-    out = root / "evidence" / info["letter"]
+    out = root / ("evidence" if rnd == "core" else f"evidence-{rnd}") / info["letter"]
     out.mkdir(parents=True, exist_ok=True)
-    variants = {copy.as_posix(), str(copy), str(copy).replace("\\", "\\\\"), slug(copy)}
-    if re.match(r"^[A-Za-z]:", copy.as_posix()):
-        variants.add("/" + copy.as_posix()[0].lower() + copy.as_posix()[2:])
+    fixtures = root / "fixtures" / label
+    variants = {}
+    for folder, mark in ((copy, "<COPY>"), (fixtures, "<FIXTURES>")):      # either would tell the judge old from new
+        for v in (folder.as_posix(), str(folder), str(folder).replace("\\", "\\\\"), slug(folder)):
+            variants[v] = mark
+        if re.match(r"^[A-Za-z]:", folder.as_posix()):
+            variants["/" + folder.as_posix()[0].lower() + folder.as_posix()[2:]] = mark
 
     def scrub(text):
         for v in sorted(variants, key=len, reverse=True):
-            text = text.replace(v, "<COPY>")
+            text = text.replace(v, variants[v])
         return text
-    files = {"turns.json": json.dumps(turns, indent=1, ensure_ascii=False), "transcript.md": readable(turns),
+    files = {"turns.json": json.dumps(turns, indent=1, ensure_ascii=False), "transcript.md": readable(turns, 400 if rnd == "core" else 1500),
+             "agents.json": json.dumps(agents, indent=1, ensure_ascii=False), "agents.md": readable_agents(agents),
              "tickets.json": json.dumps(tickets, indent=1, ensure_ascii=False),
              "memories.json": json.dumps(mems, indent=1, ensure_ascii=False),
              "hooks.json": json.dumps(hooks, indent=1, ensure_ascii=False),
              "git.txt": git(copy, info["base"]), "tokens.json": json.dumps(tokens, indent=1)}
+    files.update({f"papers/{name}": text for name, text in papers(copy, info["base"], fixtures).items()})
     for name, text in files.items():
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
         (out / name).write_text(scrub(text), encoding="utf-8", newline="\n")
     steps = [t["step"] for t in turns]
-    missing = [s for s in prompts if s not in steps and not s.startswith("C")]
-    print(f"OK {label} -> evidence/{info['letter']}: {len(turns)} messages, {len(usage)} responses, "
-          f"{len(tickets['tickets'])} tickets, {len(mems)} memories, {len(hooks['events'])} hook events")
+    missing = [s for s in prompts if s not in steps]
+    print(f"OK {label} -> {out.parent.name}/{out.name}: {len(turns)} messages, {len(usage)} responses, "
+          f"{len(agents)} agents, {len(tickets['tickets'])} tickets, {len(mems)} memories, {len(hooks['events'])} hook events")
     if missing:
         print(f"NOTE steps not found in the transcripts: {', '.join(missing)}")
     return out
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[2] not in ("old", "new"):
-        sys.exit("usage: collect.py <stress root> old|new")
-    collect(sys.argv[1], sys.argv[2])
+    round_name = sys.argv[3] if len(sys.argv) > 3 else "core"
+    if len(sys.argv) not in (3, 4) or sys.argv[2] not in ("old", "new") or round_name not in ("core", "careful"):
+        sys.exit("usage: collect.py <stress root> old|new [core|careful]")
+    collect(sys.argv[1], sys.argv[2], rnd=round_name)

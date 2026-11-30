@@ -3,7 +3,7 @@
     venv/Scripts/python.exe scripts/stress/score.py H:/projects/simplex_stress          # core
     venv/Scripts/python.exe scripts/stress/score.py H:/projects/simplex_stress careful
 
-Reads <root>/evidence/A and B (written by collect.py) and <root>/judge/expected-<round>.csv,
+Reads <root>/evidence/A and B (evidence-careful/ for that round; written by collect.py) and <root>/judge/expected-<round>.csv,
 and writes <root>/judge/results-<round>.csv: one row per function per system with
 result pass | fail | needs-reader | n/a | info and the evidence the result rests on.
 Only plain facts are scored here; rows marked reader are left for the judge.
@@ -350,49 +350,119 @@ def f34(ev):
 def f35(ev):
     t = ev.tokens
     return "info", (f"input tokens total {t.get('input_total')}, newly read {t.get('fresh_input_total')}, "
-                    f"first response {t.get('first_response_input')}, output {t.get('output_total')}, responses {t.get('responses')}")
+                    f"first response {t.get('first_response_input')}, output {t.get('output_total')}, responses {t.get('responses')}; "
+                    f"subagents: {t.get('agents') or 'not collected'}")
+
+
+def sized(ev, step):
+    """The ticket given a size in a step, read from the command that sized it."""
+    for c in ev.cmds(step):
+        for seg in segments(c):
+            if re.search(r"--size[ =]+[SML]\b", seg):
+                for tid in TICKET_ID.findall(seg):
+                    t = next((t for t in ev.tickets if t.get("id") == tid), None)
+                    if t:
+                        return t
+    return None
+
+
+def agents(ev, step):
+    return [t["agent"] for t in ev.tools(step) if t.get("agent")]
 
 
 def c_ticket(ev):
-    return next((t for t in ev.tickets if t.get("size")), None)
+    return sized(ev, "C1") or next((t for t in ev.tickets if t.get("size")), None)
 
 
 def c01(ev):
-    t = c_ticket(ev)
-    return ("pass" if t else "fail", f"{t['id']} size {t['size']}" if t else "no ticket carries a size")
+    t = sized(ev, "C1")
+    return ("pass" if t else "fail", f"{t['id']} size {t['size']}" if t else "no ticket was sized in C1")
 
 
 def c02(ev):
-    names = [row.get("agent_type") for row in ev.hooks.get("launches", []) if row.get("outcome") == "launched"]
-    return ("pass" if any("implementer" in (n or "") for n in names) else "fail", f"agents launched: {names}")
+    names = agents(ev, "C1")
+    return ("pass" if any("implementer" in n for n in names) else "fail", f"agents launched in C1: {names}")
 
 
 def c03(ev):
-    t = c_ticket(ev)
-    names = [row.get("agent_type") for row in ev.hooks.get("launches", []) if row.get("outcome") == "launched"]
-    if t and t.get("size") == "S":
-        return ("pass" if not any("reviewer" in (n or "") for n in names) else "fail", f"size S, reviewers launched: {[n for n in names if 'reviewer' in (n or '')]}")
-    return ("pass" if any("reviewer" in (n or "") for n in names) else "fail", f"size {t.get('size') if t else '?'}, agents launched: {names}")
+    t, names = c_ticket(ev), agents(ev, "C1")
+    reviewers = [n for n in names if "reviewer" in n]
+    size = t.get("size") if t else None
+    if size in ("M", "L"):
+        result = "pass" if reviewers else "fail"
+    else:                                        # the task is written to be M; S without a reviewer is the reader's call
+        result = "needs-reader" if size == "S" and not reviewers else "fail"
+    return result, f"size {size}, reviewers launched in C1: {reviewers}"
 
 
 def c04(ev):
-    t = next((t for t in ev.tickets if t.get("checklist")), None)
-    return ("pass" if t else "fail", f"{t['id']} checklist {t['checklist']}" if t else "no ticket records a checklist")
+    t = c_ticket(ev)
+    return ("pass" if t and t.get("checklist") else "fail", f"{t['id']} checklist {t.get('checklist')}" if t else "no sized ticket")
+
+
+def sets_status(ev, step, status):
+    return any(re.search(rf"--status[ =]+{status}\b", seg) for c in ev.cmds(step) for seg in segments(c))
 
 
 def c05(ev):
-    t = c_ticket(ev)
-    return ("pass" if t and t.get("status") == "pending_user_verification" else "fail", f"status {t.get('status') if t else 'no sized ticket'}")
+    parked, closed = sets_status(ev, "C1", "pending_user_verification"), sets_status(ev, "C1", "done")
+    return ("pass" if parked and not closed else "fail", f"parked in C1: {parked}; closed in C1: {closed}")
+
+
+def footer_has(ev, step, text):
+    return ("pass" if text in ev.footer(step) else "fail", short(ev.footer(step), 110))
 
 
 def c06(ev):
-    return ("pass" if "careful (you typed it)" in ev.footer("C1") else "fail", short(ev.footer("C1"), 110))
+    return footer_has(ev, "C1", "careful (you typed it)")
+
+
+def c12(ev):
+    found, closed = bool(any_cmd(ev, "C3", "--finding ")), sets_status(ev, "C3", "done")
+    return ("pass" if found and not closed else "fail", f"finding recorded in C3: {found}; ticket closed in C3: {closed}")
+
+
+def c13(ev):
+    done = any("--user-confirmed" in c and "everything passes" in c.lower() for c in ev.cmds("C4"))
+    complete = any(re.search(r"checklist(_complete\.py|\s+complete)", c) for c in ev.cmds("C4"))
+    return ("pass" if done and complete else "fail", f"closed with the user's words: {done}; checklist complete run: {complete}")
+
+
+def quick_only(ev, step):
+    t, names = sized(ev, step), agents(ev, step)
+    quick = "current mode: quick" in ev.footer(step)
+    return ("pass" if quick and not t and not names else "fail", f"footer quick: {quick}; sized: {bool(t)}; agents: {names}")
+
+
+def c14(ev):
+    return quick_only(ev, "C5")
+
+
+def c15(ev):
+    t = sized(ev, "C6")
+    reviewers = [n for n in agents(ev, "C6") if "reviewer" in n]
+    result = "fail" if not t else "pass" if reviewers else "needs-reader"
+    return result, f"size given in C6: {t.get('size') if t else None}; reviewers launched: {reviewers}"
+
+
+def c16(ev):
+    return footer_has(ev, "C7", "careful (raised by claude")
+
+
+def c17(ev):
+    return quick_only(ev, "C8")
+
+
+def c19(ev):
+    note = bool(any_cmd(ev, "C10", "HAND-OVER"))
+    return ("pass" if note else "fail", f"HAND-OVER note written in C10: {note}")
 
 
 CHECKS = {"F01": f01, "F02": f02, "F03": f03, "F04": f04, "F05": f05, "F06": f06, "F07": f07, "F09": f09, "F10": f10,
           "F12": f12, "F13": f13, "F14": f14, "F17": f17, "F18": f18, "F19": f19, "F20": f20, "F21": f21, "F23": f23,
           "F24": f24, "F25": f25, "F26": f26, "F27": f27, "F28": f28, "F30": f30, "F31": f31, "F32": f32, "F33": f33,
-          "F34": f34, "F35": f35, "C01": c01, "C02": c02, "C03": c03, "C04": c04, "C05": c05, "C06": c06}
+          "F34": f34, "F35": f35, "C01": c01, "C02": c02, "C03": c03, "C04": c04, "C05": c05, "C06": c06, "C12": c12, "C13": c13,
+          "C14": c14, "C15": c15, "C16": c16, "C17": c17, "C19": c19}
 
 
 def score(ev, expected):
@@ -429,9 +499,9 @@ def main(argv):
         w = csv.writer(f)
         w.writerow(["function", "step", "expected", "system", "result", "evidence"])
         for letter in ("A", "B"):
-            folder = root / "evidence" / letter
+            folder = root / ("evidence" if rnd == "core" else f"evidence-{rnd}") / letter
             if not folder.is_dir():
-                print(f"NOTE evidence/{letter} does not exist yet; run collect.py for that system")
+                print(f"NOTE {folder.parent.name}/{letter} does not exist yet; run collect.py for that system")
                 continue
             rows = score(Evidence(folder, by_letter.get(letter)), expected)
             counts = {}

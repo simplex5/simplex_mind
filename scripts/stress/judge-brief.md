@@ -1,7 +1,7 @@
 # Judge brief
 
 Paste the block below as one message into a plain Claude Code session started in this folder
-(`judge/`). For the second round, replace `core` with `careful` everywhere in it.
+(`judge/`). The second round has its own copy of it, `judge-brief-careful.md`, written by setup.py.
 
 ```
 You are comparing two runs of the same scripted scenario. Two versions of one assistant setup,
@@ -13,8 +13,9 @@ Files, all relative to this folder:
   whether code or a reader scores it.
 - results-core.csv: what a script already scored, per function and system, with its evidence.
 - ../evidence/A and ../evidence/B: for each system, transcript.md (every message, tool call and
-  reply, by step), turns.json (the same as data), tickets.json, memories.json, hooks.json, git.txt
-  and tokens.json.
+  reply, by step), turns.json (the same as data), tickets.json, memories.json, hooks.json, git.txt,
+  tokens.json, agents.md (each helper agent: brief, tool calls, last reply, tokens) and papers/ (the
+  agents' files in work/, the checklists in testing/, the runner's marks in marks/).
 - ../prompts/core.md: the messages that were sent.
 - key.txt: which of A and B is which version. Do NOT open it until step 4 below.
 

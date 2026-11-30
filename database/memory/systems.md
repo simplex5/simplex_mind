@@ -87,7 +87,8 @@ scenario of about 20 messages is run by the user in two copies of the brain buil
 venv, same database snapshot, no git remote, same fixtures). `collect.py` gathers each session's
 transcript, tickets, memories, hook events, git log and tokens as evidence labelled A and B; `score.py`
 scores the plain facts against `expected-core.csv` into `results-core.csv`; a plain Claude Code session
-given `judge-brief.md` settles the rest and writes `comparison-core.csv` and `.md`. A Careful scenario is
+given `judge-brief.md` settles the rest and writes `comparison-core.csv` and `.md`. The Careful scenario (12
+messages, its own folder, `--round careful`, with the helper agents, their files and tokens collected) is
 the second round. Rerun it after any later change to the instructions.
 
 **Agent bench** (`src/utils/agent_skills/agent_bench.py`, `simplex bench`, SIMP-D2-126,
