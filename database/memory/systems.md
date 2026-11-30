@@ -254,6 +254,15 @@ Bash payload has no exit code — output heuristics, keys logged); `verification
 push_guard skips shell redirect tokens (SIMP-D2-076); git_commit stages `.claude/agents|skills`
 and lists untracked files (SIMP-D2-050); the subconscious audit (which replaced autotune,
 SIMP-D2-130) validates --approve and --reject together; memory_sync marker hardening + atomic writes (SIMP-D2-044).
+Extended 2026-11-29 (SIMP-D2-223, SIMP-D2-224): CLAUDE.md is a short file (about 28,000
+characters) whose Rule index names 12 rule files under `docs/rules/` (110 to 630), each read
+whole before the work its row covers. `rule_guard.py`, a denying PreToolUse hook on the shell
+tools, agent launches and file writes, refuses the main session's call when a rule file covers
+it and that file has not been read with the Read tool since the session's latest start or
+compaction, every time until it is read, printing `[rule-guard: read <file> first]`. Its `RULES`
+table is the only list of triggers; `evidence_capture.py` records the reads in hooks.db. A
+subagent's call is never refused, a missing rule file is skipped, and a crash lets the call
+through with `[rule-guard degraded: ...]`. `simplex doctor` has a `rule index` check.
 
 **Conversation views + memory distiller** (SIMP-D2-041/043/046, 2026-09-05, user-shaped):
 conversation_history migration 4 keys `ingest_state` by transcript directory with a tail-hash

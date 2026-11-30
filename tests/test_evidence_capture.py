@@ -472,3 +472,54 @@ def test_the_fast_check_finds_the_stamp_hook_state_writes(env, record, monkeypat
         return json.dumps({"session_id": "tie-1", "tool_name": tool, "tool_input": {}}).encode()
     assert evidence_capture.fast_not_an_edit(payload("mcp__Foo__write_thing")) is False
     assert evidence_capture.fast_not_an_edit(payload("mcp__Foo__read_thing")) is True
+
+
+# ── SIMP-D2-223: a whole Read of a rule file is recorded for rule_guard ───────
+
+@pytest.fixture
+def rules_root(env, monkeypatch):
+    import rule_guard
+    root = env.tmp / "brain"
+    rel = rule_guard.RULES[0]["file"]
+    (root / rel).parent.mkdir(parents=True)
+    (root / rel).write_text("rules\n", encoding="utf-8")
+    monkeypatch.setattr(rule_guard, "_REPO_ROOT", root)
+    return SimpleNamespace(root=root, rel=rel, path=root / rel)
+
+
+def _rule_reads(session_id="s1"):
+    """{rule file: read time} from the one-row-per-rule-file records."""
+    import rule_guard
+    found = {}
+    for rule in rule_guard.RULES:
+        at = hook_state.get_state(rule_guard.read_hook(hook_state, rule), session_id)
+        if at is not None:
+            found[rule["file"]] = at
+    return found
+
+
+@pytest.mark.parametrize("style", ["native", "posix"])
+def test_a_whole_read_of_a_rule_file_is_recorded(env, rules_root, style):
+    path = str(rules_root.path) if style == "native" else rules_root.path.as_posix()
+    rc, out = env.run("Read", {"file_path": path})
+    assert rc == 0 and out is None
+    assert list(_rule_reads()) == [rules_root.rel] and len(_rule_reads()[rules_root.rel]) == 19
+    assert env.rows() == []
+
+
+@pytest.mark.parametrize("extra", [{"limit": 100}, {"offset": 20}])
+def test_a_partial_read_of_a_rule_file_records_nothing(env, rules_root, extra):
+    env.run("Read", {"file_path": str(rules_root.path), **extra})
+    assert _rule_reads() == {}
+
+
+def test_a_subagents_read_of_a_rule_file_records_nothing(env, rules_root):
+    env.run("Read", {"file_path": str(rules_root.path)}, agent_type="scribe")
+    assert _rule_reads() == {}
+
+
+def test_a_rule_file_read_leaves_the_ref_file_owed(env, rules_root):
+    """The rule-file record comes first and does not touch the ref-file state."""
+    _ref_owed(env)
+    env.run("Read", {"file_path": str(rules_root.path)})
+    assert list(_rule_reads()) == [rules_root.rel] and _read_at() is None

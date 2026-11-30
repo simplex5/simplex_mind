@@ -47,6 +47,11 @@ try:
 except ImportError:
     import project_resolver
 
+try:
+    from . import rule_guard
+except ImportError:
+    import rule_guard
+
 OK, WARN, FAIL = "ok", "warn", "fail"
 INFO = "info"        # worth knowing, nothing to do: never counted as a warning or a failure
 HOUSE_IDENTITY = ("simplex5", "dev@simplex5.com")
@@ -509,13 +514,40 @@ def check_hooks(root: Path) -> dict:
     required = ["session_digest.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py", "pip_guard.py",
                 "rm_guard.py", "memory_recall.py", "evidence_capture.py", "verification_stop.py",
-                "agent_guard.py", "doctor_stop.py", "private_data_guard.py"]
+                "agent_guard.py", "doctor_stop.py", "private_data_guard.py", "rule_guard.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
     return _result("hooks", OK, "digest, gate, memory-recall, ingest, ticket-gate, push-guard, "
                                 "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard, "
-                                "doctor-stop, private-data-guard registered")
+                                "doctor-stop, private-data-guard, rule-guard registered")
+
+
+_RULE_PATH_RE = re.compile(r"`(docs/rules/[\w.-]+\.md)`")
+
+
+def check_rule_index(root: Path) -> dict:
+    """SIMP-D2-223: every rule file CLAUDE.md's Rule index names and every one
+    rule_guard.RULES guards exists. A missing guarded file makes the guard skip it
+    (rule-file-missing); a missing indexed one leaves a moment with no rules. A
+    CLAUDE.md with no index (an older branch) is OK."""
+    name = "rule index"
+    try:
+        text = (root / "CLAUDE.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    start = text.find("## Rule index")
+    if start < 0:
+        return _result(name, OK, "no rule index")
+    end = text.find("\n## ", start + 1)
+    indexed = set(_RULE_PATH_RE.findall(text[start:end if end > 0 else len(text)]))
+    guarded = {r["file"] for r in rule_guard.RULES}
+    missing = sorted(p for p in indexed | guarded if not (root / p).is_file())
+    if missing:
+        return _result(name, WARN, f"missing rule files: {', '.join(missing)}",
+                       "restore the file from git, or correct CLAUDE.md's Rule index or rule_guard.RULES "
+                       "(src/utils/agent_skills/rule_guard.py)")
+    return _result(name, OK, f"{len(indexed)} rule files, {len(guarded)} guarded")
 
 
 def check_db_integrity(root: Path) -> dict:
@@ -1532,6 +1564,7 @@ CHECKS = [
     check_memory_sweep,
     check_venv,
     check_hooks,
+    check_rule_index,
     check_hook_events,
     check_tab_project,
     check_claude_code_version,

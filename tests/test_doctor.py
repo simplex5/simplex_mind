@@ -819,7 +819,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 35   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check
+    assert len(doctor.CHECKS) == 36   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check
 
 
 def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):
@@ -2018,3 +2018,47 @@ def test_tab_project_ignores_rows_older_than_7_days_and_never_fails(fake_repo, m
     (root / "database" / "hooks.db").unlink()
     (root / "database" / "hooks.db").write_bytes(b"not a database at all, just bytes" * 20)
     assert doctor.check_tab_project(root)["level"] != doctor.FAIL
+
+
+# ── SIMP-D2-223: the rule files the index names and rule_guard guards exist ──
+
+def _rule_tree(root, index_rows=("docs/rules/120-projects.md",)):
+    import rule_guard
+    for rel in [r["file"] for r in rule_guard.RULES] + list(index_rows):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("rules\n", encoding="utf-8")
+    rows = "\n".join(f"| x | y | `{rel}` |" for rel in index_rows)
+    (root / "CLAUDE.md").write_text(f"# x\n\n## Rule index\n\n| Id | Before | Read |\n|---|---|---|\n{rows}\n\n"
+                                    "## Next\n\n`docs/rules/999-not-in-the-index.md`\n", encoding="utf-8")
+
+
+def test_rule_index_ok_counts_indexed_and_guarded_files(tmp_path):
+    import rule_guard
+    _rule_tree(tmp_path, ("docs/rules/120-projects.md", "docs/rules/610-cli.md"))
+    res = doctor.check_rule_index(tmp_path)
+    assert res["level"] == doctor.OK and res["detail"] == f"2 rule files, {len(rule_guard.RULES)} guarded"
+
+
+def test_rule_index_warns_on_a_missing_guarded_file(tmp_path):
+    _rule_tree(tmp_path)
+    (tmp_path / "docs/rules/630-git.md").unlink()
+    res = doctor.check_rule_index(tmp_path)
+    assert res["level"] == doctor.WARN and res["detail"] == "missing rule files: docs/rules/630-git.md"
+
+
+def test_rule_index_warns_on_a_missing_indexed_file(tmp_path):
+    _rule_tree(tmp_path, ("docs/rules/610-cli.md",))
+    (tmp_path / "docs/rules/610-cli.md").unlink()
+    res = doctor.check_rule_index(tmp_path)
+    assert res["level"] == doctor.WARN and "docs/rules/610-cli.md" in res["detail"]
+
+
+def test_rule_index_without_an_index_is_ok(tmp_path):
+    (tmp_path / "CLAUDE.md").write_text("# an older branch\n", encoding="utf-8")
+    assert doctor.check_rule_index(tmp_path) == doctor._result("rule index", doctor.OK, "no rule index")
+    assert doctor.check_rule_index(tmp_path / "nowhere")["detail"] == "no rule index"
+
+
+def test_rule_index_holds_on_this_checkout():
+    from conftest import REPO_ROOT
+    assert doctor.check_rule_index(REPO_ROOT)["level"] == doctor.OK

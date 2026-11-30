@@ -38,6 +38,9 @@ mcp__ tool call (settings.json matcher) and appends one row to hooks.db `evidenc
                     read_at is set, which ends the protocol gate's demand. Any
                     other Read, and every subagent's Read (the payload has
                     agent_type), returns at once and writes nothing.
+                    A whole read of a rule file in rule_guard.RULES is
+                    recorded for the session (one hook_state row per
+                    file, RULE_READ_HOOK:<rule id>, SIMP-D2-223), which ends rule_guard's refusal for it.
 
 Payload note (measured 2026-09-05 on a live pytest run): the harness's Bash
 tool_response is an object with keys interrupted, isImage, noOutputExpected,
@@ -306,6 +309,32 @@ def _ref_read(session_id: str, tool_input: dict, done) -> int:
         return done("degraded", f"ref-file read: {type(e).__name__}")
 
 
+def _rule_read(session_id: str, tool_input: dict, done) -> int:
+    """Record a whole read of a rule file in rule_guard.RULES (SIMP-D2-223), which ends
+    rule_guard's refusal for it. A Read of any other file returns before hooks.db is
+    touched; a partial read records nothing. Never prints, never blocks."""
+    try:
+        try:
+            from . import rule_guard
+        except ImportError:
+            import rule_guard
+        path = tool_input.get("file_path")
+        if not path or not _whole_read(tool_input):
+            return 0
+        root = Path(rule_guard._REPO_ROOT)
+        rule = next((r for r in rule_guard.RULES if _same_file(path, root / r["file"])), None)
+        if rule is None:
+            return 0
+        # One row per rule file, written without reading first: two reads whose hooks
+        # run at once both stand (fix round 1).
+        at = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+        if not hook_state.set_state(rule_guard.read_hook(hook_state, rule), session_id, at):
+            return done("degraded", "rule-file read not recorded: hooks.db write failed")
+        return done("captured", f"rule-file read {rule['file']}")
+    except Exception as e:
+        return done("degraded", f"rule-file read: {type(e).__name__}")
+
+
 def main() -> int:
     t0 = time.time()
     try:
@@ -328,6 +357,7 @@ def main() -> int:
             # tells it apart. Its Read puts nothing in the main agent's context.
             if data.get("agent_type"):
                 return 0
+            _rule_read(session_id, tool_input, _done)
             return _ref_read(session_id, tool_input, _done)
         if tool in EDIT_TOOLS:
             scope = _edit_scope(tool_input)

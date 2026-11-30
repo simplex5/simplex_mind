@@ -57,7 +57,7 @@ def _hooks_running(script):
             for g in groups for h in g["hooks"] if script in h["command"]]
 
 
-@pytest.mark.parametrize("module", ["push_guard", "pip_guard"])
+@pytest.mark.parametrize("module", ["push_guard", "pip_guard", "rule_guard"])
 def test_guard_matcher_names_every_gated_tool(module):
     """SIMP-D2-148: a tool in a guard's GATED_TOOLS the matcher does not name never
     reaches the guard (Monitor carried a shell command past both). pip_guard: SIMP-L3-062."""
@@ -95,8 +95,20 @@ def test_private_data_guard_registered_first_for_its_gated_tools():
     assert first["hooks"][0].get("shell") == "bash"
 
 
+def test_rule_guard_registered_once_after_agent_guard():
+    """SIMP-D2-223: one PreToolUse registration, right after agent_guard's, in the bash form
+    of the other guards."""
+    data = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    (_, hook), = _hooks_running("rule_guard.py")
+    assert hook.get("shell") == "bash"
+    order = [h["command"] for g in data["hooks"]["PreToolUse"] for h in g["hooks"]]
+    agent = next(i for i, c in enumerate(order) if "agent_guard.py" in c)
+    rule = next(i for i, c in enumerate(order) if "rule_guard.py" in c)
+    assert rule == agent + 1
+
+
 @pytest.mark.parametrize("script", ["push_guard.py", "pip_guard.py", "rm_guard.py", "pretooluse_gate.py",
-                                    "protocol_gate.py", "private_data_guard.py"])
+                                    "protocol_gate.py", "private_data_guard.py", "rule_guard.py"])
 def test_gate_hooks_get_thirty_seconds(script):
     """Measured cancellations at the old limits: push_guard at 10 s (4x on 2026-09-27 — a
     timed-out deny hook lets the push through), pretooluse_gate at 16 s, protocol_gate at 15.5 s.

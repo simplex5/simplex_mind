@@ -59,9 +59,14 @@ Never resolve a conflict silently.
 
 ## Rule index
 
-Detail lives in rule files. **Hard rule: read the row's file whole before the work in its left
-column, once per session. No exceptions (MANDATORY).** Unsure whether a moment applies: read it. A
-rule file binds like this file. The footer's `rules:` line names every rule file read that turn.
+Detail lives in rule files. **Hard rule: read the row's file whole, with the Read tool, before
+the work in its left column. No exceptions (MANDATORY).** One read lasts the session; read it again
+after a compaction. Unsure whether a moment applies: read it. A rule file binds like this file. The
+footer's `rules:` line names every rule file read that turn.
+
+The `rule_guard.py` hook refuses a command a rule file covers until that file is read, printing
+`[rule-guard: read <file> first]`. Read the file, then run the command again.
+`[rule-guard degraded: ...]`: run `simplex doctor`.
 
 | Id | Before you... | Read |
 |---|---|---|

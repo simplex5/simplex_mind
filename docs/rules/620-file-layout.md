@@ -60,5 +60,6 @@ simplex_mind/                          ← brain repo (Claude launches here)
     ├── pip_guard.py                   ← PreToolUse hook: refuses package installs into the brain's venv and --user / system-Python installs
     ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode denies any Bash/Monitor permission prompt
     ├── private_data_guard.py          ← PreToolUse hook: refuses a Read, search, edit or shell call that names a project's private folder (projects.yaml `private_paths`)
-    └── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, another project's <project>-- agents and skills, or names a report file Claude Code refuses, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
+    ├── agent_guard.py                 ← PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, another project's <project>-- agents and skills, or names a report file Claude Code refuses, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
+    └── rule_guard.py                  ← PreToolUse hook: refuses a main-session call a docs/rules/ file governs until that file was read whole since the latest SessionStart (triggers in its RULES table)
 ```

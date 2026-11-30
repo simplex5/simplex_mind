@@ -62,9 +62,10 @@ Never resolve a conflict silently.
 
 ## Rule index
 
-Detail lives in rule files. **Hard rule: read the row's file whole before the work in its left
-column, once per session. No exceptions (MANDATORY).** Unsure whether a moment applies: read it. A
-rule file binds like this file. The footer's `rules:` line names every rule file read that turn.
+Detail lives in rule files. **Hard rule: read the row's file whole, with the Read tool, before
+the work in its left column. No exceptions (MANDATORY).** One read lasts the session; read it again
+after a compaction. Unsure whether a moment applies: read it. A rule file binds like this file. The
+footer's `rules:` line names every rule file read that turn.
 
 | Id | Before you... | Read |
 |---|---|---|
