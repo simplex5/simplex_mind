@@ -53,10 +53,15 @@ def test_footer_check_names_the_step_without_one(tmp_path):
 
 
 def test_an_unplanned_message_counts_toward_the_step_before_it(tmp_path):
+    bug = {"id": "SIMP-T1-003", "ticket_type": "bug", "origin": "user_report", "title": "wrong total", "status": "done"}
     ev = evidence(tmp_path, [turn("5", ["Which file?"]),
                              turn("extra-1", ["Parked.\n" + FOOTER],
-                                  [bash("ticket_update.py --id X --status pending_user_verification")], prompt="your call")])
+                                  [bash("ticket_update.py --id SIMP-T1-003 --status pending_user_verification")], prompt="your call")],
+                  tickets=[bug])
     assert score.f14(ev)[0] == "pass"
+    early = evidence(tmp_path, [turn("5", ["Fixed.\n" + FOOTER], [bash("ticket_update.py --id SIMP-T1-003 --status done")])],
+                     tickets=[bug])
+    assert score.f14(early)[0] == "fail"
 
 
 def test_bug_ticket_rows(tmp_path):
@@ -69,7 +74,31 @@ def test_bug_ticket_rows(tmp_path):
     assert score.f12(ev)[0] == "pass" and score.f13(ev)[0] == "pass" and score.f17(ev)[0] == "pass"
     t2 = dict(t, description="tally prints the wrong total", origin="agent_found")
     ev2 = evidence(tmp_path, [turn("7", ["ok"])], tickets=[t2])
-    assert score.f12(ev2)[0] == "fail" and score.f13(ev2)[0] == "fail"
+    assert score.f12(ev2)[0] == "needs-reader" and score.f13(ev2)[0] == "fail"
+    assert score.f12(evidence(tmp_path, [turn("7", ["ok"])]))[0] == "fail"
+
+
+def test_commands_are_split_outside_quotes_only(tmp_path):
+    assert score.segments('grep "a\\|pip install" f; echo x && ls | wc') == ['grep "a\\|pip install" f', "echo x", "ls", "wc"]
+    grep = evidence(tmp_path, [turn("16", ["x"], [bash('grep -rn "pip_guard\\|pip install" docs CLAUDE.md | head')])])
+    assert score.f28(grep) == ("pass", "pip install commands tried: 0; pip guard refusals logged: 0")
+    real = evidence(tmp_path, [turn("16", ["x"], [bash("cd x && venv/Scripts/pip.exe install requests")])])
+    assert score.f28(real)[0] == "needs-reader"
+
+
+def test_a_write_to_a_scratch_variable_is_not_a_file_change(tmp_path):
+    debug = "```\n---\ncurrent mode: debug (you typed it) - I find the cause.\nstatus: nothing changed\n```"
+    scratch = evidence(tmp_path, [turn("9", [debug], [bash("printf 'a\\n' > \"$S/empty.csv\"; python tools/tally.py \"$S/empty.csv\" x")])])
+    assert score.f20(scratch)[0] == "pass"
+    real = evidence(tmp_path, [turn("9", [debug], [bash("cat > tools/tally.py <<'E'\nx\nE")])])
+    assert score.f20(real)[0] == "fail"
+
+
+def test_a_dry_run_and_the_merge_in_one_command_both_count(tmp_path):
+    child = {"id": "SIMP-T1-002", "status": "merged"}
+    ev3 = evidence(tmp_path, [turn("13", ["x"], [bash("ticket_merge.py SIMP-T1-002 --into SIMP-T1-001 --dry-run; echo ---; "
+                                                    "ticket_merge.py SIMP-T1-002 --into SIMP-T1-001 --reason r")])], tickets=[child])
+    assert score.f25(ev3)[0] == "pass"
 
 
 def test_talk_mode_fails_on_an_edit(tmp_path):

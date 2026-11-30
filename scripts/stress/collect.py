@@ -167,7 +167,10 @@ def databases(copy, since):
                  (since, since)) if cols else []
     hooks = {"events": rows(hdb, "select hook, check_name, outcome, reason, session_id, created_at from hook_events "
                                  "where created_at >= ? order by id", (since,)),
-             "launches": rows(hdb, "select * from agent_launches where created_at >= ? order by id", (since,))}
+             "launches": rows(hdb, "select * from agent_launches where created_at >= ? order by id", (since,)),
+             # which memories each message was shown, and the words that chose them
+             "recall": rows(hdb, "select prompt_excerpt, injected, situation_terms, created_at from recall_log "
+                                 "where created_at >= ? order by id", (since,))}
     return {"tickets": tickets, "findings": findings}, mems, hooks
 
 
