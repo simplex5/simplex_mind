@@ -249,6 +249,9 @@ def build(root, label, ref, snap, skip_venv):
         run([vsimplex(copy), "project", "add", "demo", "--path", demo.as_posix(), "--prefix", "DEMO"], cwd=copy, env=env)
         # the retire queue: the copy has no sweep state, so one run queues what the rules find
         run([vpy(copy), "src/utils/agent_skills/memory/memory_sweep.py"], cwd=copy, env=env, check=False)
+        # an empty conversation history with its tables: the live one holds this test's plan and is not copied
+        run([vpy(copy), "-c", "import sys; sys.path.insert(0, 'src/utils/agent_skills/conversation'); "
+                              "import conversation_db; conversation_db.get_connection().close()"], cwd=copy, env=env)
     info["started_utc"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     return info
 
