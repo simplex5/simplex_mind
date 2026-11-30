@@ -14,8 +14,8 @@ gone" — mechanism verification in a fixture does not close a user-reported bug
 **Closure guard rule 2 (SIMP-D2-080):** a ticket marked `--user-facing` (set-only; `UF *` in
 list output) cannot park at `pending_user_verification` without `--checklist <path>` recorded
 (an existing `*-manual-tests.md`), and cannot reach `done`/`wont_fix` without that checklist
-AND `--user-confirmed` quoting the user's marks. See "User-Facing Changes Ship With a
-Checklist" above. Skipped for a project with `checklists: false` (SIMP-L3-025). `ticket_read` prints `User-facing:` and `Checklist:` lines.
+AND `--user-confirmed` quoting the user's marks. See rule file 410
+(`docs/rules/410-checklists.md`). Skipped for a project with `checklists: false` (SIMP-L3-025). `ticket_read` prints `User-facing:` and `Checklist:` lines.
 
 **Closure guard rule 3 (SIMP-D2-155):** `pending_user_verification`, `done` and `wont_fix`
 are DENIED while any finding on the ticket is `open`; the denial lists them and names the
@@ -36,7 +36,8 @@ into an S one); `--undo` clears a mark the parent took that way.
 `ticket_read` prints a Findings section. A finding is refused on a `done`/`wont_fix`/`merged`
 ticket (reopen it first, or it is a new ticket) and warned about on a parked one.
 `--subject <slug>` groups related tickets; `--epic <ID>` ties a ticket to the ticket in the same
-DB that is its epic (one level deep). `ticket_merge.py CHILD --into PARENT` turns the child's
+DB that is its epic (one level deep). Preview every merge first with `ticket_merge.py CHILD --into PARENT --dry-run`, then run it
+without `--dry-run`. `ticket_merge.py CHILD --into PARENT` turns the child's
 title, description and notes digest into one finding on the parent (state from the child's
 status: open/in_progress/blocked → `open`, pending_user_verification/done → `fixed`, wont_fix →
 `wont_fix`), moves the child's findings over, and leaves the child `merged` with

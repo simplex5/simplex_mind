@@ -249,7 +249,7 @@ systems changed.
 
 ```bash
 python3 src/utils/agent_skills/tickets/ticket_create.py \
-    --type <type> --title "Short summary" --priority <low|medium|high|critical> \
+    --type <type> --title "Short summary" --project <name> --priority <low|medium|high|critical> \
     --description "..." [--origin <user_report|agent_found|checklist_review|automated>]  # --origin required for a bug
 python3 src/utils/agent_skills/tickets/ticket_read.py --id PROJ-L1-001
 python3 src/utils/agent_skills/tickets/ticket_list.py --query "campfire"     # duplicate check, every status
@@ -259,7 +259,8 @@ python3 src/utils/agent_skills/tickets/ticket_update.py --id PROJ-L1-001 \
 python3 src/utils/agent_skills/tickets/ticket_update.py --id PROJ-L1-001 --finding "..." --found-by <role>
 ```
 
-Other commands: rule 210. Never pipe tool output through a truncating filter; use `--limit 0` for
+`--project` is a label only (`simplex_mind` for the brain); `--target` picks the database. Preview a
+ticket merge with `--dry-run` before running it. Other commands: rule 210. Never pipe tool output through a truncating filter; use `--limit 0` for
 a full list.
 
 ### Closing
