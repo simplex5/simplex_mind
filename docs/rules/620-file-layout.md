@@ -23,7 +23,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (it costs); the CI that runs is `simplex ci`
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (every "hook" below; the project relay on six events, idle until a project with a manifest is on); reads and edits under ~/projects/**/.work allowed
-│   ├── agents/                        ← one file per subagent, the only place a model or effort is set (never xhigh or max; Haiku never below high, except price-checker at low; rule 420); Explore and Plan pin the built-in agents; a project's own agents are generated as <project>--<name>
+│   ├── agents/                        ← one file per subagent, the only place a model or effort is set (never xhigh or max; Haiku never below high, except price-checker at low; rule 420); plus verifier and researcher; Explore and Plan pin the built-in agents; a project's own agents are generated as <project>--<name>
 │   ├── skills/delegated-work/         ← the delegated-work procedure and its three brief templates
 │   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 │   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol, 16 rules
@@ -54,10 +54,10 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── project_relay/                 ← the project hook relay: claude_code.py is the hook entry, generated.py reads database/generated.json
     ├── evidence_capture.py            ← PostToolUse hook: edits, test, lint and build runs, commits, rule-file reads → hooks.db
     ├── verification_stop.py           ← Stop hook: [verify-gate] when code edits outlive the last passing test run
-    ├── doctor_stop.py                 ← Stop hook: [doctor: healthy, N warnings] or [doctor: DEGRADED - ...]
+    ├── doctor_stop.py                 ← Stop hook: [doctor: healthy, N warnings] or [doctor: DEGRADED - ...] after every reply with no project active, and after a brain edit in a project session
     ├── push_guard.py                  ← PreToolUse hook: brain pushes of master and develop only; in project repos no force-push, delete, other remote or `--all`, and only what the ref file's `- Pushing:` line allows
     ├── pip_guard.py                   ← PreToolUse hook: no installs into the brain's venv, no --user or system-Python installs
-    ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about; in bypass mode any Bash or Monitor permission prompt
+    ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode any Bash or Monitor permission prompt
     ├── private_data_guard.py          ← PreToolUse hook: no read, search, edit or shell call that names a project's private folder
     ├── agent_guard.py                 ← PreToolUse hook: agent launches (own model or effort, no definition file, wrong size, another project's agents, a report path Claude Code refuses); logs launches; keeps report-only agents' writes in .work/
     └── rule_guard.py                  ← PreToolUse hook: a covered call waits until its rule file was read whole since the latest SessionStart (triggers in its RULES table)

@@ -26,7 +26,8 @@ The ticket tool refuses these; its refusal names the exits.
    copies it into the checklist's Known limits.
 4. **A fast mark** (`--fast <sha>`: built in Fast mode, never checked) blocks `done` and size S;
    `wont_fix` and parking are allowed. `--fast none` clears it after hardening or at the start of a
-   rebuild (rule 420). On a merge, an unfinished fast child's mark passes to an unmarked parent (refused
+   rebuild (rule 420; the `delegated-work`
+   skill, section 7). On a merge, an unfinished fast child's mark passes to an unmarked parent (refused
    into a size S parent); `--undo` clears a mark taken that way.
 
 ## Findings

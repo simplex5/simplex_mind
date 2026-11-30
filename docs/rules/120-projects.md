@@ -21,7 +21,7 @@ projects:
     does, so the user's data never enters the conversation.
   - `checklists: false` turns Careful checklists off for that project (rule 410). Only the user decides
     it; once they have, add the line yourself to every project the decision covers, never hand the
-    edit back to them. Today: the CAD projects.
+    edit back to them. projects.yaml shows which projects have it.
   - `commit_db: true`: the project keeps its databases in its own git repo (rule 320).
 
 ## Which project is active
@@ -43,7 +43,7 @@ projects:
   than its systems.md section.
 - To switch a tab: run it in that tab (`! simplex project use <name>`, or ask the agent), then `/clear`.
   The tab shows `[setting-drift: this tab moves to <name> at /clear]` until then. The switch survives a
-  compaction; a `/resume` in that tab, or closing the tab, forgets it.
+  compaction; a `/resume` in that tab, or closing the tab, forgets it: run the command again.
 - The same command in another terminal changes only what new sessions start on. Open tabs keep theirs.
 - A session uses only its own project's `<project>--` agents and skills; the others are listed but
   refused. A branch-mode session uses none.

@@ -74,7 +74,9 @@ tickets.db and memory.db are the only record, each line written when it happens,
 ## Fast mode (being retired)
 
 - Not used for new work: Quick replaced it, and no `fast:` prefix is typed. Its code is removed by
-  SIMP-D2-208; until then a ticket may still carry a fast mark (`--fast <sha>`).
+  SIMP-D2-208; until then a ticket may still carry a fast mark (`--fast <sha>`). The agent guard refuses a
+  `prototyper` on a ticket without the mark.
+- The user asks for a change to an existing fast build: resume the same `prototyper`; it stays fast.
 - A ticket with a fast mark cannot close `done` (rule 220, guard rule 4). Hardening it follows the
   `delegated-work` skill, section 7: size M or L, the size's reviewer reads the whole fast diff, the
   size's implementer fixes and adds the missing tests in the worktree, `rechecker`, at most 2 rounds; then

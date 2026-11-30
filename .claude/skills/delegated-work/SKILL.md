@@ -231,7 +231,7 @@ with what it costs if wrong. The list comes from memory.db, not from recollectio
 
 ## 7. Hardening a fast build (SIMP-D1-208, user decisions 2026-11-05)
 
-A fast build (CLAUDE.md, "Fast mode") is code no one has checked: the ticket carries `--fast <sha>`,
+A fast build (rule file 420, "Fast mode") is code no one has checked: the ticket carries `--fast <sha>`,
 the code sits on `fast/<ID>-<slug>` in a worktree in the scratch folder (`<repo>/.work/<ID>/tree`), and the `prototyper`'s short report says what it built and what
 is rough. The user said "keep it". Their words are now the acceptance test.
 
