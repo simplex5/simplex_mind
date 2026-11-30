@@ -263,7 +263,7 @@ Bash payload has no exit code — output heuristics, keys logged); `verification
 push_guard skips shell redirect tokens (SIMP-D2-076); git_commit stages `.claude/agents|skills`
 and lists untracked files (SIMP-D2-050); the subconscious audit (which replaced autotune,
 SIMP-D2-130) validates --approve and --reject together; memory_sync marker hardening + atomic writes (SIMP-D2-044).
-Extended 2026-11-29 (SIMP-D2-223, SIMP-D2-224): CLAUDE.md is a short file (about 28,000
+Extended 2026-11-29 (SIMP-D2-223, SIMP-D2-224): CLAUDE.md is a short file (under 30,000
 characters) whose Rule index names 12 rule files under `docs/rules/` (110 to 630), each read
 whole before the work its row covers. `rule_guard.py`, a denying PreToolUse hook on the shell
 tools, agent launches and file writes, refuses the main session's call when a rule file covers

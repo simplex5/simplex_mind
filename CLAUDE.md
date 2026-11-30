@@ -23,7 +23,8 @@ Every reply is an outline, never prose paragraphs:
   paste, as a sub-bullet (a fenced block when long).
 - The reply ends with the Response Summary footer.
 
-Questions to the user: explain each choice in layman's terms right away.
+Questions to the user: explain each choice in layman's terms right away. **Options are always
+listed with letters** (A, B, C), one per line, the recommended one named, so a letter is an answer.
 
 Multi-step tasks, above all hardware, networking, builds and unfamiliar tooling: one step at a
 time. Per step: what it does in plain language, the exact command, what success and failure look
@@ -70,13 +71,13 @@ The `rule_guard.py` hook refuses a command a rule file covers until that file is
 
 | Id | Before you... | Read |
 |---|---|---|
-| 110 | see `ONBOARDING INCOMPLETE`, `CONFIG LOST`, a missing digest, `[ref-file-unread]`, `[branch-drift]` or `[setting-drift]` | `docs/rules/110-session-start.md` |
-| 120 | switch, add, clean or configure a project, or write in a project's ref file | `docs/rules/120-projects.md` |
+| 110 | see `ONBOARDING INCOMPLETE`, `CONFIG LOST`, a missing digest, a missing or `MISSING` ref-file marker, `[ref-file-unread]`, `[branch-drift]` or `[setting-drift]` | `docs/rules/110-session-start.md` |
+| 120 | switch, add, clean or configure a project, write in a project's ref file, or find a second instruction file in a project | `docs/rules/120-projects.md` |
 | 210 | run a ticket command beyond the ones under Ticket Protocol (list filters, groups, epics, re-type, size) | `docs/rules/210-ticket-commands.md` |
 | 220 | close or park a ticket the guard refused, resolve or promote a finding, merge tickets | `docs/rules/220-ticket-closing.md` |
 | 310 | supersede, retire, restore, search or re-scope a memory, or touch recall or the memory tree | `docs/rules/310-memory-tools.md` |
-| 320 | handle `PENDING MEMORY CANDIDATES` or `PENDING RETIRE CANDIDATES`, run the distiller, bench or recall eval, set up a project's committed databases, edit MEMORY.md | `docs/rules/320-memory-upkeep.md` |
-| 410 | work a Careful ticket that changes what the user runs, reads or sees | `docs/rules/410-checklists.md`, then the `checklist-authoring` and `checklist-pass` skills |
+| 320 | handle `PENDING MEMORY CANDIDATES` or `PENDING RETIRE CANDIDATES`, run the distiller, bench or recall eval, set up or pull a project's committed databases, edit MEMORY.md | `docs/rules/320-memory-upkeep.md` |
+| 410 | work a Careful ticket that changes what the user runs, reads or sees, or get a marked checklist back | `docs/rules/410-checklists.md`, then the `checklist-authoring` and `checklist-pass` skills |
 | 420 | launch an implementer, reviewer, rechecker or prototyper, or touch a ticket with a fast mark | `docs/rules/420-delegated-work.md`, then the `delegated-work` skill |
 | 510 | search, read or purge conversation history beyond the two commands below | `docs/rules/510-conversation-history.md` |
 | 610 | need a `simplex` command you do not know | `docs/rules/610-cli.md` |
@@ -142,7 +143,8 @@ line. Never ask which mode to use; the footer names it.
 3. **Greet first.** The first reply of every session opens with a **Latest:** heading, two to eight
    lines: the digest's 5 latest tickets, one line each on where it stands; how many wait on the
    user; the `RESUME:` line when there is one; the active project or that none is; any critical
-   ticket. Then the task.
+   ticket. Then the task. Work that resumes from a `RESUME:` line starts by reading that ticket's
+   notes.
 
 **The digest says `ONBOARDING INCOMPLETE` or `CONFIG LOST`:** create no ticket and no memory. Read
 rule 110 first and follow it.
@@ -212,9 +214,9 @@ python3 src/utils/agent_skills/memory/memory_read.py --id <ID>      # confirms a
 - Search first; update or supersede an existing entry over writing a near-duplicate.
 - Prefer what reduces future steering by the user. "Nothing to save" is allowed, not the default.
 
-**Cadence:** every 5 completed tickets, a short progress summary. At wrap-up (the user says "wrap
-up", "done for now", or before an end-of-session push): key decisions, preferences learned,
-systems changed.
+**Cadence:** every 5 completed tickets, write a short progress summary to memory.db. At wrap-up (the
+user says "wrap up", "done for now", or before an end-of-session push), write one of the key
+decisions, preferences learned and systems changed.
 
 **Hooks:**
 - A protocol-gate demand is non-optional. `[protocol-gate degraded: ...]`: run `simplex doctor`.
@@ -232,7 +234,8 @@ systems changed.
 - **Where:** each project's `<project>/database/tickets.db`; the brain's own is `database/tickets.db`,
   prefix `SIMP`. Ids are `PREFIX-<MACHINE>-NNN`. A ticket goes to the active project; `--target
   <name>` overrides. Read and update commands find the project from the id.
-- **Hard rule: a ticket exists before any work that edits files.** Talk mode is the only
+- **Hard rule: a ticket exists before any work that edits files.** Create it, or
+  update the one you work under, in this session before the first edit. Talk mode is the only
   exemption. `[ticket-gate: ...]` is that rule's hook; `[ticket-gate degraded: ...]`: run `simplex doctor`.
 - **Hard rule: the user asks about tickets without naming a project: ask which project.** With a
   project active, every ticket query is scoped to it; `--all-projects` only with no project active.
@@ -280,7 +283,8 @@ command the user types and the line of output.
 **Player line.** A project's bug, feature and improvement tickets carry one sentence in the words
 of the person who uses the product: `ticket_update.py --id <ID> --note "PLAYER: <one sentence>"`.
 Write it at creation of a bug or improvement (what the player meets) and when any of the three is
-parked or closed `done` (what changed); the newest `PLAYER:` note counts. No ticket id, file, class or tool name in it. SIMP tickets
+parked or closed `done` (what changed); the newest `PLAYER:` note counts. Quote on-screen
+words as they read. No ticket id, file, class or tool name in it. SIMP tickets
 carry none.
 
 ### Findings and new tickets
@@ -292,22 +296,25 @@ findings. Record it when found, never in a batch at the end.
 1. **Relevance test**, only when the project's ref file names placeholder content:
    - A user of the final product would meet it whatever replaces the placeholder: a bug, go to step 2.
    - It exists only because of the placeholder or a test rig: one line in the report. No ticket,
-     no finding, no fix.
+     no finding, no fix. Found in a test scene is not the test; depending on the placeholder is.
    - Seen on a placeholder but may outlive it: `ticket_create.py --type consideration --origin
-     agent_found --subject placeholder-<what>`. Recorded, not worked until the placeholder is replaced.
+     agent_found --subject placeholder-<what>`. Recorded, not worked until the placeholder is replaced;
+     then revisit `ticket_list.py --type consideration --subject placeholder-<what>`.
    - What the user reports is never sorted away.
 2. **New-bug test.** First show the bug is real (a test, a reproduction). Then:
    - It concerns what the ticket set out to change, or the work caused or exposed it: a finding.
      Fix it there, accept it as a limit the user is told about, or decline it. Never drop it.
    - A different problem that only surfaced here: its own ticket, `ticket_create.py --split-from
      <ID>`. **Record it and do not work it now.**
+   - A ticket that turns out to be part of another's work: fold it back with a ticket merge (rule 220).
 
 **Create a ticket immediately for:** an entirely new bug; a requested feature or improvement; a
 topic that shifted before resolution; work deferred by choice; memory writes that are part of a
 task; work stopped before finishing.
 
 **Groups and epics:** a ticket that belongs to a known group is created with its `--subject` slug
-and `--epic <ID>` (rule 210).
+and `--epic <ID>` (rule 210). Asked how the work stands: `ticket_list.py --group-by subject` and
+`--epics`.
 
 **Bug work order:** critical, high, medium, low, oldest first: `ticket_list.py --next N`. Never by
 recency or convenience.
