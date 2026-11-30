@@ -3,8 +3,8 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-29_rule-guard-manual-tests_reviewed.md`. Ticket SIMP-D2-223 closes only on your marks.
 
-**Verified against:** 24623760a9518b499bb2719f80e3b06561ba2222
-**Covers:** src/utils/agent_skills/rule_guard.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/doctor.py, CLAUDE.md, docs/rules
+**Verified against:** 5a4598d50c696195aa268730054974cb8f507112
+**Covers:** src/utils/agent_skills/rule_guard.py, src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/doctor.py, CLAUDE.md, docs/rules
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).
 
@@ -26,7 +26,7 @@ for that name to `database/hooks.db` and changes nothing else.
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
       active: use `! venv/Scripts/simplex.exe ...` instead of `! simplex ...`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git pull` prints `Already up to date.` or fast-forwards to `2462376` or later.
+- [ ] `git pull` prints `Already up to date.` or fast-forwards to `5a4598d` or later.
 
 ---
 
@@ -37,7 +37,7 @@ for that name to `database/hooks.db` and changes nothing else.
       cd /h/projects/simplex_mind && source venv/Scripts/activate
       python -m pytest tests/test_rule_guard.py
       ```
-      Pass: the last line starts `95 passed in`. <!-- src: tests/test_rule_guard.py, counted by a run at 2462376 -->
+      Pass: the last line starts `123 passed in`. <!-- src: tests/test_rule_guard.py, counted by a run at 5a4598d -->
       Fail: any `failed` or `error` in the last line. Paste the last line under this box.
 
 - [ ] **A2. Doctor finds every rule file.**
@@ -136,6 +136,16 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
       Pass: `[rule-guard: read docs/rules/420-delegated-work.md first]`, then `[rule-guard: read docs/rules/410-checklists.md first]`, then `scribe PASSES`. Nothing is launched or written. <!-- src: rule_guard.py RULES 420, 410 -->
       Fail: a missing line, or `scribe REFUSED`.
 
+- [ ] **B8. A guarded script run behind a wrapper is refused; the same wrapper around a mention is not.**
+      ```
+      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      S="check223w-$(date +%s)"
+      OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"timeout 300 venv/Scripts/python.exe src/utils/agent_skills/tickets/ticket_merge.py A --into B"}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "wrapped run PASSES";; *deny*) echo "wrapped run REFUSED";; *) echo "wrapped run BROKEN: $OUT";; esac
+      OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"timeout 5 git add src/utils/agent_skills/tickets/ticket_merge.py"}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "wrapped mention PASSES";; *deny*) echo "wrapped mention REFUSED";; *) echo "wrapped mention BROKEN: $OUT";; esac
+      ```
+      Pass: `wrapped run REFUSED` then `wrapped mention PASSES`. Nothing is run. <!-- src: rule_guard.py wrapper words before the interpreter -->
+      Fail: any other pair.
+
 ---
 
 ## C. In a real session (Claude Code)
@@ -160,8 +170,8 @@ These two steps are typed at the Claude Code prompt, not in Git Bash.
 
 ## Known limits
 
-- Accepted limit (SIMP-D2-223 F4): when the rule guard refuses an agent launch (rule file 420 not read yet), `simplex agents` still lists that launch as launched, at most once per session start or compaction.
-- Accepted limit (SIMP-D2-223 F6): the rule guard sees a guarded script only when it is run directly (python, python3, py or the venv's python, or the `simplex` command); a run behind `timeout`, `uv run`, `python -m` or a shell variable is not seen.
+- Accepted limit (SIMP-D2-223 F7): the rule guard misses a guarded command run as `"$P" -m simplex_cli ...`, `env -S "python x.py"` or `sudo -u root python ...`, and it asks for the rule file when a command only prints a guarded command with `echo` (one read clears it).
+- A refused agent launch is logged as refused (`simplex agents --refused`). Not covered by a step here: it writes a launch row to the live log; `tests/test_agent_guard.py` covers it. Launch rows from before 5a4598d keep saying launched.
 - Four index rows have no guard, because no command reveals them: 110 (session start), 210 (ticket commands), 610 (the CLI list), 620 (file layout). They rest on the hard rule's wording and the footer's `rules:` line.
 - The guard proves a rule file was opened, not that the agent followed it.
 - Not covered here: that a read made before a compaction stops counting (it needs a real compaction; `tests/test_rule_guard.py` covers it with a made-up session-start row).
