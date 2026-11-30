@@ -85,6 +85,7 @@ footer's `rules:` line names every rule file read that turn.
 | 610 | need a `simplex` command you do not know | `docs/rules/610-cli.md` |
 | 620 | need to know where a file, hook or database lives | `docs/rules/620-file-layout.md` |
 | 630 | merge `develop` to `master`, push the brain, or decide whether to branch when unsure | `docs/rules/630-git.md` |
+| 640 | handle `PENDING FILE CANDIDATES`, archive or keep a file, add a file nothing uses yet, or see `[file-gate degraded]` | `docs/rules/640-file-sweep.md` |
 
 **No hooks, no subagents.** The rule files are shared with Claude Code and describe its hooks
 and subagents. Where a rule says a hook does something, do it yourself:
@@ -491,7 +492,7 @@ These work on simplex_mind's repo only; a project repo takes native git.
 - **A change updates, without asking, the documents that describe it:** the other instruction file
   (AGENTS.md for CLAUDE.md and the reverse), the rule file, `manifest.md`,
   `database/memory/systems.md`. Ask before updating any other documentation file that is not the
-  task's subject (README.md, SETUP files, PRIVACY.md, HUMAN_INSTRUCTIONS.md, AGENT_PROTOCOL.md,
+  task's subject (README.md, SETUP files, PRIVACY.md, HUMAN_INSTRUCTIONS.md,
   `database/ARCHITECTURE.md`).
 - **A new rule goes where it is needed:** in this file only when it applies to every reply or
   every task; otherwise in its rule file. State the rule; put its history in memory.db.

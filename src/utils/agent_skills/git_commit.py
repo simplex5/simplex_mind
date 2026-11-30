@@ -20,6 +20,13 @@ MEMORY.md / systems.md, any term of the local `private_names` list in
 database/config.json, and an added `[agent]` evidence line in a
 testing/**-manual-tests.md checklist (SIMP-D1-110: agent evidence goes to the
 runner's marks only). There is no override flag.
+
+File gate (SIMP-D2-233): `commit` also refuses a file the commit adds that
+nothing uses (file_sweep's reach: no hook, command, script, import or live doc
+reaches it) and no keep entry covers. When the scan itself fails it prints
+`[file-gate degraded: ...]` and the commit goes on; the repo-wide test in
+tests/test_file_sweep.py still catches the file in CI. The rules for the
+sweep, the keep entries and the archive: docs/rules/640-file-sweep.md.
 """
 
 import argparse
@@ -50,7 +57,6 @@ except ImportError:
 # Directories that are framework source
 FRAMEWORK_DIRS = [
     "src/",
-    "subconscious/",
     "tests/",
     ".github/",
     "scripts/",
@@ -71,17 +77,13 @@ DEVELOP_ONLY_DIRS = ["testing"]
 # Individual root files that are framework source
 FRAMEWORK_FILES = [
     "CLAUDE.md",
-    "CLAUDE.md.ref",
     "AGENTS.md",
-    "AGENTS.md.ref",
-    "AGENT_PROTOCOL.md",
     "SETUP.md",
     "SETUP-WINDOWS.md",
     "HUMAN_INSTRUCTIONS.md",
     "PRIVACY.md",
     ".gitattributes",
     "requirements.txt",
-    "requirements.base.txt",
     "requirements-dev.txt",
     "pyproject.toml",
     ".claude/settings.json",
@@ -90,6 +92,8 @@ FRAMEWORK_FILES = [
     "database/ARCHITECTURE.md",
     "database/memory/MEMORY.md",
     "database/memory/systems.md",
+    # the file sweep's folder rules and keep entries (SIMP-D2-233)
+    "database/file_keep.json",
 ]
 
 
@@ -151,10 +155,12 @@ def _git_add(paths: list[str]) -> None:
     if not paths:
         return
     before = set(_staged_generated())
-    res = _git("add", *paths, check=False)
+    # literal pathspecs: `--paths "notes[1].md"` must never stage a sibling notes1.md
+    specs = [f":(literal){p}" for p in paths]
+    res = _git("add", "--", *specs, check=False)
     if res.returncode != 0 and "index.lock" in (res.stderr or ""):
         time.sleep(ADD_RETRY_DELAY)
-        res = _git("add", *paths, check=False)
+        res = _git("add", "--", *specs, check=False)
     if res.returncode != 0:
         print(f"[git_commit] git add failed (exit {res.returncode}): "
               f"{(res.stderr or res.stdout).strip() or 'no message'}", file=sys.stderr)
@@ -162,6 +168,20 @@ def _git_add(paths: list[str]) -> None:
     swept = [p for p in _staged_generated() if p not in before]
     if swept:
         _unstage(swept)
+
+
+def _removal_staged(path: str) -> bool:
+    """True when `path` is gone from the working tree and from the index and its
+    removal is already staged (a `git rm`, as the archive mover runs): `git add`
+    would fail on it with "pathspec did not match" (SIMP-D2-233). Literal
+    pathspecs: a name holding `[1]` must not match a sibling."""
+    if (_PROJECT_ROOT / path).exists():
+        return False
+    if _git("--literal-pathspecs", "ls-files", "--", path, check=False).stdout.strip():
+        return False
+    res = _git("--literal-pathspecs", "diff", "--cached", "--name-only", "--diff-filter=D", "--", path,
+               check=False)
+    return bool(res.stdout.strip())
 
 
 def _staged_generated() -> list[str]:
@@ -349,6 +369,44 @@ def _staged_paths() -> list[str]:
     return [p for p in (res.stdout or "").split("\0") if p]
 
 
+def _staged_added() -> list[str]:
+    """Paths the staged change adds. No rename detection: a file moved to a new
+    path is an added path there, and the gate asks about it."""
+    res = _git("-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--no-renames",
+               "--diff-filter=A", "-z", check=False)
+    return [p for p in (res.stdout or "").split("\0") if p]
+
+
+# The file gate's two ways out, printed under its REFUSED lines (SIMP-D2-233).
+FILE_GATE_EXITS = (
+    "A file the commit adds must be used or kept. Either add a keep entry: `simplex files resolve "
+    "<ID> --keep \"<reason>\" --until <date>` after `simplex files sweep`, or an entry with a path, a "
+    "reason and a review_by date in database/file_keep.json; or make something use it: link it from a "
+    "live doc, import it, or name it from a hook, command or script."
+)
+
+
+def _file_gate(added: list[str]) -> list[str]:
+    """The REFUSED lines for the added paths nothing reaches and no keep entry
+    covers (file_sweep.unreached_among); empty = allowed. Only the rules in
+    file_sweep.BLOCKING_RULES refuse (unreached, doc-only, test-only); an expired
+    keep is the weekly sweep's matter, never a refusal. When the scan raises, prints
+    `[file-gate degraded: ...]` and allows: the repo-wide test still catches
+    the file in CI. Staged paths only: an untracked name is never printed."""
+    if not added:
+        return []
+    try:
+        try:
+            from . import file_sweep
+        except ImportError:
+            import file_sweep
+        cands = file_sweep.unreached_among(_PROJECT_ROOT, added)
+    except Exception as e:  # fail open: the gate never blocks on its own failure
+        print(f"[file-gate degraded: {type(e).__name__}: {e}]")
+        return []
+    return [f"REFUSED {c.path}: {c.rule} - {c.why}" for c in cands if c.rule in file_sweep.BLOCKING_RULES]
+
+
 def _staged_added_lines() -> list[tuple[str, int, str]]:
     """(path, line number in the new file, text) for every added line of the
     staged change. Removed lines never count."""
@@ -481,23 +539,29 @@ def cmd_commit(args: argparse.Namespace) -> None:
         print("[git_commit] Error: -m message required", file=sys.stderr)
         sys.exit(1)
 
+    removed = []
     if args.paths:
         # Stage only specified paths; never a generated one (SIMP-D1-120)
         paths = []
         for p in args.paths:
             if _is_generated(p):
                 print(f"[git_commit] Skipping {p}: generated by simplex project use, never committed")
+            elif _removal_staged(p):
+                # git rm already staged it (the archive mover does); git add would fail on it
+                print(f"[git_commit] {p}: removal already staged")
+                removed.append(p)
             else:
                 paths.append(p)
     else:
         # Stage all framework paths
         paths = _collect_framework_paths()
 
-    if not paths:
+    if not paths and not removed:
         print("[git_commit] No files to stage", file=sys.stderr)
         sys.exit(1)
 
-    _git_add(paths)
+    if paths:
+        _git_add(paths)
 
     # Show exactly what is being committed — blanket framework staging has
     # silently swept in unrelated files and silently missed unlisted ones before
@@ -530,12 +594,18 @@ def cmd_commit(args: argparse.Namespace) -> None:
     # staged, so the user can unstage the path or reword the line. With nothing
     # staged there is nothing to guard: git's clean-tree message below stands.
     refused = _commit_guard(args.message) if staged_out else []
-    if refused:
-        for line in refused:
+    # File gate (SIMP-D2-233): only what this commit adds; a removal-only commit is never scanned.
+    unused = _file_gate(_staged_added()) if staged_out else []
+    if refused or unused:
+        for line in refused + unused:
             print(f"[git_commit] {line}", file=sys.stderr)
-        print("[git_commit] Nothing committed; the index is left as staged. Unstage the path "
-              "(git restore --staged <path>) or reword the line, then commit again. "
-              "No flag overrides this guard.", file=sys.stderr)
+        if refused:
+            print("[git_commit] Nothing committed; the index is left as staged. Unstage the path "
+                  "(git restore --staged <path>) or reword the line, then commit again. "
+                  "No flag overrides this guard.", file=sys.stderr)
+        if unused:
+            lead = "" if refused else "Nothing committed; the index is left as staged. "
+            print(f"[git_commit] {lead}{FILE_GATE_EXITS}", file=sys.stderr)
         sys.exit(1)
 
     result = _git("commit", "-m", args.message, check=False)

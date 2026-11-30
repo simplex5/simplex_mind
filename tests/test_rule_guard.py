@@ -116,6 +116,12 @@ TRIGGERS = [
      "docs/rules/510-conversation-history.md"),
     ("Bash", {"command": "python src/utils/agent_skills/git_commit.py merge-master"}, "docs/rules/630-git.md"),
     ("Bash", {"command": "git push origin develop"}, "docs/rules/630-git.md"),
+    ("Bash", {"command": "simplex files resolve F1 --reject"}, "docs/rules/640-file-sweep.md"),
+    ("PowerShell", {"command": "venv/Scripts/simplex.exe files archive old.md --reason \"x\""},
+     "docs/rules/640-file-sweep.md"),
+    ("Bash", {"command": "venv/bin/python src/utils/agent_skills/file_sweep.py resolve all --archive"},
+     "docs/rules/640-file-sweep.md"),
+    ("Bash", {"command": "python file_sweep.py archive scratch.txt --reason x"}, "docs/rules/640-file-sweep.md"),
 ]
 
 
@@ -341,6 +347,23 @@ def test_two_reads_recorded_from_separate_starting_states_both_count(env, monkey
     "python scripts/run_memory_sweep.py",
 ])
 def test_a_mention_of_a_guarded_script_is_no_run(env, command):
+    assert env.sh(command) == (0, None)
+
+
+@pytest.mark.parametrize("command", [
+    "simplex files scan",
+    "simplex files scan --json",
+    "venv/Scripts/simplex.exe files review --json",
+    "simplex files sweep",
+    "venv/bin/python src/utils/agent_skills/file_sweep.py sweep",
+    "python src/utils/agent_skills/file_sweep.py review",
+    "venv/Scripts/python.exe -m pytest tests/test_file_sweep.py -k resolve",
+    "git add src/utils/agent_skills/file_sweep.py",
+    'git commit -m "simplex files resolve F1 --archive"',
+])
+def test_the_file_sweep_reads_and_its_queue_run_free(env, command):
+    """SIMP-D2-233: only resolve and archive need rule 640; scan, review and
+    sweep change nothing a user decides."""
     assert env.sh(command) == (0, None)
 
 

@@ -314,6 +314,55 @@ def test_memory_sweep_check_states(fake_repo):
     assert doctor.check_memory_sweep(root)["level"] == doctor.FAIL
 
 
+# ── SIMP-D2-233 weekly file sweep ────────────────────────────────────────────
+
+def test_file_sweep_check_states(fake_repo):
+    import json
+    import file_sweep
+    root = fake_repo(config={"onboarding_complete": True})
+    assert doctor.FILE_SWEEP_STATE_REL == file_sweep.STATE_REL                  # the same file the sweep writes
+    state = root / doctor.FILE_SWEEP_STATE_REL
+    memory = root / "database" / "memory" / "memory_sweep_state.json"
+    # a fresh machine: neither sweep has run, the memory sweep's WARN is the one warning
+    assert not memory.exists()
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, "not run yet: waits for the first weekly sweep")
+    memory.write_text(json.dumps({"pending": []}), encoding="utf-8")                  # no last_run yet
+    assert doctor.check_file_sweep(root)["level"] == doctor.OK
+    # the memory sweep ran but the file sweep never did: the chain is broken
+    memory.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00", "pending": []}), encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.WARN, "never ran (the weekly memory sweep runs it; simplex files sweep runs it now)")
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    recent, old = now - timedelta(days=13, hours=23), now - timedelta(days=14, hours=1)
+    summary = "scanned: 2 candidate(s), 2 queued, 0 dropped, 2 pending"
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary, "pending": [{"id": "F1"}, {"id": "F2"}]}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, f"last run {recent.isoformat()[:10]}: {summary}")
+    state.write_text(json.dumps({"last_run": old.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary}), encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.WARN, f"last run {old.isoformat()[:10]}, over 14 days ago: the weekly sweep has "
+                                   f"not run it; simplex files sweep runs it now")
+    state.write_text(json.dumps({"last_run": old.replace(tzinfo=None).isoformat()}), encoding="utf-8")
+    assert doctor.check_file_sweep(root)["level"] == doctor.WARN          # a naive time reads as UTC
+    state.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00",
+                                 "last_run_error": {"at": "2026-11-30", "error": "RuntimeError: git ls-files failed"}}),
+                     encoding="utf-8")
+    res = doctor.check_file_sweep(root)
+    assert res["level"] == doctor.FAIL and res["detail"] == "last run failed: RuntimeError: git ls-files failed"
+    assert "simplex files sweep" in res["remedy"]
+    state.write_text("{nope", encoding="utf-8")
+    res = doctor.check_file_sweep(root)
+    assert res["level"] == doctor.FAIL and "simplex files sweep" in res["remedy"]
+    state.write_text("[]", encoding="utf-8")
+    assert doctor.check_file_sweep(root)["level"] == doctor.FAIL
+    assert doctor.check_file_sweep in doctor.CHECKS
+
+
 # ── SIMP-D2-148: Claude Code version stamp ───────────────────────────────────
 
 def test_versions_compare_as_numbers_not_strings():
@@ -819,7 +868,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 36   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check
+    assert len(doctor.CHECKS) == 37   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):

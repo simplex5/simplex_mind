@@ -4,7 +4,9 @@ Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
 `hooks.db` (§4 — hook-layer session state + event log, verification evidence and the agent launch log).
 Non-DB state also lives under `database/`: `backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
-onboarding state) and the memory retire-sweep queue (§9) — all local, none committed.
+onboarding state), the memory retire-sweep queue (§9) and the file sweep's queue (§10) — all local, none committed.
+The one committed file under `database/` besides this document and the memory notes is the file sweep's
+`file_keep.json` (§10); the file archive lives outside the repo (§10).
 Also local and uncommitted: daily logs `database/memory/logs/YYYY-MM-DD.md` (memory_write) and
 journals under `logs/` (`conversation_ingest.log` via `--log`, `distiller.log`,
 `memory_sweep.log`). Two retired systems left files behind: the autotune (SIMP-D2-130),
@@ -89,12 +91,8 @@ Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, 
 - `memory_sweep.py` — weekly cron; `--approve` calls `retire_entry()` for user-approved candidates (SIMP-D2-102), otherwise read-only
 - `memory_recall.py` (hook) — the only hook write: bumps `last_accessed`/`access_count` and appends `memory_access_log`
 - `distiller.py` — `--approve` inserts candidates with `provenance='distiller'` and `authored_at` = the session's first message
-- `memory_post_run.py` — auto-called by orchestrator after each run:
-  1. Writes an `insight` entry summarising the run
-  2. Upserts a rolling-average `fact` entry for model performance
 - `embed_memory.py` — `store_embedding()` fills `embedding`/`embedding_model` (local fastembed `BAAI/bge-small-en-v1.5`, 384-dim; OpenAI fallback); `memory_write.py` auto-embeds each new entry
 - `memory_write.py --sync <date>` — `sync_log_to_db()` upserts `daily_logs`
-- `tickets/ticket_renumber.py` — rewrites legacy ticket ids in tags/content
 - `memory_tree.py` — `memory_nodes`, `node_keywords`, `memory_node_links` (`simplex memory tree add/move/merge/link/unlink`); `memory_write.py --path <node>` links a new entry (source `write`), a `--supersedes` write inherits the old entry's links, and any other write on a built tree is filed by `memory_tree.file_auto` (source `write`, SIMP-D1-147); `memory_tree_backfill.maintain` (the weekly upkeep in `memory_sweep.py`) adds nodes and links, and its grow step moves links out of `<scope>/unsorted` (link under the new node first, then unlink); memory_entries is never written
 
 ### Readers
@@ -140,17 +138,17 @@ does not apply the subject rule.
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
 simplex_mind's own `database/tickets.db` is the fallback used on `master` / no active project
 (prefix `SIMP`). Resolution order: explicit `--target` → prefix inference from ticket ID →
-active project (git branch) → brain DB. `ticket_migrate.py` is the historical one-time script
-that split the original shared DB into per-project databases; it is kept for reference only.
+active project (git branch) → brain DB. The original shared DB was split into per-project databases
+once; the one-time script that did it left the repo on 2026-11-30 (archived outside it).
 
 **Machine-scoped IDs:** ticket DBs and counters are per-machine, so IDs embed the machine's
 identifier (`<PREFIX>-<MACHINE>-NNN`, e.g. `SIMP-L1-042` — `L1` = laptop 1, `D1` = desktop 1)
 to stay globally unique. `NNN` is zero-padded to a 3-digit minimum, not a fixed width — the
 counter keeps counting past 999 (`SIMP-L1-1000`), and all parsing is digit-count-agnostic. The identifier comes from the top-level `machine:` key in the
-gitignored `projects.yaml`; minting fails loudly if it is unset. Legacy `PREFIX-NNN` IDs on a
-not-yet-migrated machine are converted in place (DBs, memory tags, daily logs) by the one-time
-`tickets/ticket_renumber.py` (`--dry-run` to preview). Legacy IDs in already-pushed git history
-are historical records and are not rewritten.
+gitignored `projects.yaml`; minting fails loudly if it is unset. Legacy `PREFIX-NNN` IDs were
+converted in place (DBs, memory tags, daily logs) once on each machine; the one-time script left the
+repo on 2026-11-30 (archived outside it). Legacy IDs in already-pushed git history are historical
+records and are not rewritten.
 
 ### Tables (identical schema in every ticket DB)
 
@@ -210,15 +208,12 @@ are historical records and are not rewritten.
 - `ticket_update.py` → `add_finding()` / `resolve_finding()` / `promote_finding()` (SIMP-D2-155) — findings on the ticket being worked; closure-guard rule 3 denies `pending_user_verification`/`done`/`wont_fix` while one is `open` (hooks.db reason `findings:open`); `promote_finding` mints an open agent_found bug (user_report when the finding was found by the user) with `split_from` set
 - `ticket_merge.py` → `merge_ticket()` / `unmerge_ticket()` — child becomes one finding on the parent and status `merged`; one transaction (`--dry-run` rolls it back); the parent inherits the child's unmet closure requirements
 - `checklist_new.py` — records the scaffolded checklist path (`checklist` column) and, with `--mark-user-facing`, the flag
-- `memory_post_run.py` → `_check_anomalies()` — auto-creates bug tickets for high fix-cycle files (with dedup against open tickets)
 - `memory/memory_write.py --ticket <ID>` — appends a cross-reference note via `ticket_db.append_note`
-- `tickets/ticket_renumber.py` — one-time legacy-id rewrite
 
 ### Readers
 
 - `ticket_list.py` — list/filter tickets (`--all-projects` iterates every project's DB; `--query` LIKE-searches title+description across all statuses, uncapped; `--next N`, `--subject`, `--epic`, `--group-by subject|epic`, `--epics` — SIMP-D2-155; order is priority, then `created_at`, then rowid)
 - `ticket_read.py` — read single ticket by ID, with its findings and merge pointer
-- `memory_post_run.py` — reads open tickets for dedup before creating new ones
 - `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`); open bugs by subject and the open-findings summary (SIMP-D2-155); open considerations by subject, left out of the open count (SIMP-D2-157); the `RESUME:` line, read from the newest note starting `HAND-OVER:` on an open, in-progress, blocked or parked ticket (SIMP-D1-079)
 - `checklist_new.py` — reads the ticket's `accepted_limit` findings into the scaffold's Known limits section
 - `scripts/statusline.sh` — read-only counts by status; `merged` is not active; open considerations are counted apart (SIMP-D2-157)
@@ -314,19 +309,6 @@ The memory recall hook logs every invocation as `hook = memory_recall`, `check_n
 
 ---
 
-## Data Flow (external PRD-driven pipeline — dormant unless such a project is active)
-
-```
-orchestrator run (external repo)
-    │
-    └─ memory_post_run.run()
-         ├─ _write_run_insight() ─────────► memory.db (memory_entries, type=insight)
-         ├─ _check_anomalies() ───────────► tickets.db (bug tickets, with dedup)
-         └─ _upsert_model_performance() ──► memory.db (memory_entries, type=fact)
-```
-
----
-
 ## Known Limitations
 
 - Daily log sync between disk files and the `daily_logs` table is manual (`memory_write.py --sync <date>` → `sync_log_to_db()`)
@@ -377,7 +359,8 @@ re-onboard). Also holds user-supplied project metadata (name, description, tech 
 ticket prefix) — see PRIVACY.md.
 Two optional keys are set by hand and read by tools; `init.py` merges into the file and leaves
 them alone: `work_dir` (root of the per-ticket scratch folders `simplex review-package` writes
-and the agent guard keeps report-only agents' writes in; default `<repo>/.work/` of the ticket's own checkout) and
+and the agent guard keeps report-only agents' writes in; default `<repo>/.work/` of the ticket's own checkout),
+`archive_dir` (where the file sweep's archive lives, §10; default `simplex_archive` beside the checkout) and
 `clear_context_tokens` (the context size from which the protocol gate's clear demand counts a
 context as large; a positive whole number, default 500,000).
 
@@ -392,4 +375,29 @@ until `--approve <id|all>` calls `memory_db.retire_entry()`; every entry point f
 pending ids that were superseded or retired by hand (SIMP-D2-106). Surfaced by
 `session_digest.py` (`## Memory Sweep`), `protocol_gate.py` (once per session) and `doctor.py`
 (`memory sweep` check: WARN never run, FAIL when `last_run_error` is set). Journal:
-`logs/memory_sweep.log`.
+`logs/memory_sweep.log`. A real run (not `--dry-run`) then runs the file sweep (§10) and journals
+one `FILES` line; the digest's `## Memory Sweep` section carries the file sweep's lines too.
+
+## 10. The file sweep: `database/file_sweep_state.json`, `database/file_keep.json` and the archive
+
+Written by `file_sweep.py` (`simplex files`, rule 640). The weekly memory sweep runs it; so does
+`simplex files sweep`.
+
+- `database/file_sweep_state.json` (gitignored, local): `{last_run, last_run_summary,
+  last_run_error, next_id, pending: [{id, path, rule, why, tracked, queued_at}], applied: [... action,
+  resolved_at], rejected: [{path, rule, rejected_at}], local_keep: [{path, reason, review_by}]}`.
+  `pending` holds up to 20 files nothing uses (ids F1, F2, …, never reused); `local_keep` holds the
+  keeps for untracked paths, which never go into a committed file. Surfaced by `session_digest.py`
+  (`FILE SWEEP FAILED`, `PENDING FILE CANDIDATES: N` under `## Memory Sweep`), `protocol_gate.py`
+  (once per session) and `doctor.py` (`file sweep` check: OK while neither sweep has run yet, WARN
+  never ran once the memory sweep has, or last run over 14 days ago, FAIL when `last_run_error` is set
+  or the file is unreadable).
+- `database/file_keep.json` (committed): `{version, folders: [{path, reason}], runtime: [patterns],
+  keep: [{path, reason, review_by}]}`. Folder rules mark whole folders as used, runtime patterns name
+  machine state the scan skips, keep entries hold a tracked file until `review_by`. `git_commit.py
+  commit` reads it through `file_sweep.unreached_among` to refuse a new file nothing uses.
+- The archive: `simplex_archive/` beside the checkout (`archive_dir` in `config.json`, §8), outside
+  the repo and never a git repository. Each dated folder holds moved files at their old repo paths;
+  `INDEX.md` lists date, path, file count, rule, reason and commit. Files reach it only by
+  `simplex files archive` or `resolve --archive`, copied and hash-checked before the original leaves
+  the repo; nothing in it is deleted by any tool.
