@@ -436,14 +436,16 @@ status:
     `quick (you typed it) - ...`.
   - `careful (you typed it) - an agent builds it, reviewed from size M up, with a checklist when you would see the change.` Raised by
     you: `careful (raised by claude: <which of the four kinds>) - ...`. Asked for inside a
-    sentence: `careful (you asked for it for this task) - ...`.
+    sentence: `careful (you asked for it for this task) - ...`. A raise shows here from the reply
+    that announces it, also when that reply only asks a question; never only in `notes`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
 - **instruction** opens with the `to change mode` line word for word, then lists the three modes
   that are not the current one, with these words: `quick: claude builds it now, you try it, your
   word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
-- **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`.
+- **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
+  followed only by an indented `rules` line when one is due, never by `notes`.
   Otherwise `branch`, `commit`, `ticket` and `db` always appear, each in its "no ... - <reason>"
   form when that part did nothing.
 - **db:** a turn with a user decision, correction or preference, or a new or changed system, cites
