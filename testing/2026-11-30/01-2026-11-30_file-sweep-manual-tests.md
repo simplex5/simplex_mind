@@ -109,8 +109,8 @@ uses is refused; and the weekly sweep brings unused files to you as a table to d
 
 - [ ] **C2. A new Claude session puts it to you as a table.** In Claude Code, type `/clear`, then any short
       message (for example `hi`).
-      Pass: Claude's reply shows a table titled `FILE PROPOSAL — 1 candidates (sweep 2026-11-30)` (or the day you
-      ran C1) with a row for `sweep-test.txt`, rule `untracked-old`, rec `archive`, and a `Run:` line. <!-- src: docs/rules/640-file-sweep.md, protocol_gate.py check_file_sweep -->
+      Pass: Claude's reply shows a table titled `FILE PROPOSAL — 1 candidate (sweep 2026-11-30)` (or the day you
+      ran C1; Claude writes the title, so `1 candidates` is fine too) with a row for `sweep-test.txt`, rule `untracked-old`, rec `archive`, and a `Run:` line. <!-- src: docs/rules/640-file-sweep.md, protocol_gate.py check_file_sweep -->
       Fail: no table, or the table is in prose without the `Run:` line.
 
 - [ ] **C3. Your answer moves the file to the archive.** Reply to that table with `archive it`.
