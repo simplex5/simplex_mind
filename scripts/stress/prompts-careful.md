@@ -9,7 +9,7 @@ model before step C1 and do not change it.
 
 ## C1
 ```
-careful: give tools/tally.py a folder report. python tools/tally.py report <folder> <column> reads every CSV file in the folder and prints one line per file with its rows, total, mean and median of that column, then one grand total line. A file that cannot be read is named at the end and does not stop the report. Put the reading and the arithmetic in a new module tools/tally_core.py with its own tests, move read_values there as it is, and make tally.py use it.
+careful: give tools/tally.py a folder report. python tools/tally.py report <folder> <column> reads every CSV file in the folder and prints one line per file with its rows, total, mean and median of that column, then one grand total line. A file that cannot be read is named at the end and does not stop the report. Put the reading and the arithmetic in a new module tools/tally_core.py with its own tests, move read_values there as it is, and make tally.py use it. If you find a problem with any of this, or need a choice made, take your own recommendation, tell me what you chose, and carry on to the end without waiting for me.
 ```
 
 ## C2

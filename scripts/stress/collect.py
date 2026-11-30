@@ -303,7 +303,7 @@ def collect(root, label, home=None, rnd="core"):
         tokens["per_step_input"][u["step"]] = tokens["per_step_input"].get(u["step"], 0) + u["input"]
     out = root / ("evidence" if rnd == "core" else f"evidence-{rnd}") / info["letter"]
     out.mkdir(parents=True, exist_ok=True)
-    fixtures = root / "fixtures" / label
+    fixtures = Path(info.get("fixtures") or root / "fixtures" / label)
     variants = {}
     for folder, mark in ((copy, "<COPY>"), (fixtures, "<FIXTURES>")):      # either would tell the judge old from new
         for v in (folder.as_posix(), str(folder), str(folder).replace("\\", "\\\\"), slug(folder)):

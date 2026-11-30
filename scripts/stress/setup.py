@@ -18,14 +18,15 @@ is one "baseline" commit with no history, on develop, with a master branch besid
 SQLite's backup API. A copy is never rebuilt unless --reset names it.
 
 The Careful round gets its own root: Claude Code keeps sessions and notes per folder, so a copy
-built where a session already ran would start with what that session left. It also gets a
-stand-in for the dashboard (marks land in <root>/fixtures/<label>/dashboard/data, the live runner
-is out of reach) and, in both copies, the current sandbox script (SIMP-D2-225).
+built where a session already ran would start with what that session left. Its two copies live in
+<root>-runs/<random>/brain, apart from each other and from the judge's files. It also gets a
+stand-in for the dashboard (marks land in its fixtures folder; the live runner is out of reach) and, in both copies, the current sandbox script (SIMP-D2-225).
 """
 import argparse
 import json
 import os
 import random
+import secrets
 import re
 import shutil
 import sqlite3
@@ -214,8 +215,18 @@ def stand_in_dashboard(copy, dash, live):
         json.dumps({"env": {"SIMPLEX_DASHBOARD_PORT": "9"}}, indent=2) + "\n", encoding="utf-8")
 
 
-def build(root, label, ref, snap, skip_venv, rnd="core"):
-    copy = root / label
+def places(root, label, info, rnd, fresh):
+    """(copy, fixtures) folders of one system. Core: <root>/<label> and <root>/fixtures/<label>.
+    Careful: <root>-runs/<random>/brain and .../fixtures, apart from each other and from the
+    judge's files, and named so a session cannot tell which system it is or find the other."""
+    if rnd == "core":
+        return root / label, root / "fixtures" / label
+    known = (info.get(label) or {}).get("path")
+    base = Path(known).parent if known and not fresh else root.parent / f"{root.name}-runs" / secrets.token_hex(4)
+    return base / "brain", base / "fixtures"
+
+
+def build(copy, fx, label, ref, snap, skip_venv, rnd="core"):
     env = clean_env()
     run(["git", "clone", "-q", LIVE, copy])
     run(["git", "checkout", "-q", "-B", "develop", ref], cwd=copy)
@@ -242,7 +253,7 @@ def build(root, label, ref, snap, skip_venv, rnd="core"):
     (copy / "projects.yaml").write_text(f"machine: {machine_id()}\nprojects: {{}}\n", encoding="utf-8")
     if not skip_venv:
         run([sys._base_executable or sys.executable, "-m", "venv", copy / "venv"])
-        run([vpy(copy), "-m", "pip", "install", "-q", "-r", "requirements.txt"], cwd=copy)
+        run([vpy(copy), "-m", "pip", "install", "-q", "-r", "requirements.txt", "-r", "requirements-dev.txt"], cwd=copy)
         run([vpy(copy), "-m", "pip", "install", "-q", "-e", "."], cwd=copy)
     # fixtures, the same in both copies
     (copy / "tools").mkdir(exist_ok=True)
@@ -264,7 +275,7 @@ def build(root, label, ref, snap, skip_venv, rnd="core"):
     run(["git", "branch", "-qm", "develop"], cwd=copy)
     run(["git", "branch", "-q", "master"], cwd=copy)
     base = run(["git", "rev-parse", "HEAD"], cwd=copy).stdout.strip()
-    info = {"path": copy.as_posix(), "ref": ref, "base": base, "tickets": {}}
+    info = {"path": copy.as_posix(), "fixtures": fx.as_posix(), "ref": ref, "base": base, "tickets": {}}
     if not skip_venv:
         create = [vpy(copy), "src/utils/agent_skills/tickets/ticket_create.py"]
         fixtures = (
@@ -290,7 +301,7 @@ def build(root, label, ref, snap, skip_venv, rnd="core"):
             if not ids:
                 sys.exit(f"ERROR no ticket id in ticket_create output for {label}:\n{out[-500:]}")
             info["tickets"][key] = ids[0]
-        demo = root / "fixtures" / label / "demo"
+        demo = fx / "demo"
         demo.mkdir(parents=True, exist_ok=True)
         run(["git", "init", "-q"], cwd=demo)
         run([vsimplex(copy), "project", "add", "demo", "--path", demo.as_posix(), "--prefix", "DEMO"], cwd=copy, env=env)
@@ -298,7 +309,7 @@ def build(root, label, ref, snap, skip_venv, rnd="core"):
             live = live_dashboard()
             if live is None:
                 sys.exit("ERROR no simplex_dashboard project is registered; the careful round needs its step parser")
-            dash = root / "fixtures" / label / "dashboard"
+            dash = fx / "dashboard"
             stand_in_dashboard(copy, dash, live)
             run([vsimplex(copy), "project", "add", "simplex_dashboard", "--path", dash.as_posix(), "--prefix", "DASH"], cwd=copy, env=env)
         # the retire queue: the copy has no sweep state, so one run queues what the rules find
@@ -367,32 +378,35 @@ def main():
     if root == LIVE or LIVE in root.parents or root in LIVE.parents:
         sys.exit(f"ERROR {root} is inside or above the live brain; use a folder beside it")
     root.mkdir(parents=True, exist_ok=True)
+    meta = root / "setup.json"
+    info = json.loads(meta.read_text(encoding="utf-8")) if meta.is_file() else {}
     for label in ("old", "new"):
-        left = claude_folder(root / label)
-        if left.exists() and (not (root / label).exists() or args.reset in (label, "all")):
+        copy, _ = places(root, label, info, args.rnd, args.reset in (label, "all"))
+        left = claude_folder(copy)
+        if left.exists() and (not copy.exists() or args.reset in (label, "all")):
             what = f"{left} holds Claude sessions or notes of an earlier run"
             if args.rnd == "careful":
                 sys.exit(f"ERROR {what}; use a new root folder for this round")
             print(f"WARN {what}; a new root folder starts clean")
-    meta = root / "setup.json"
-    info = json.loads(meta.read_text(encoding="utf-8")) if meta.is_file() else {}
     letters = ["A", "B"]
     random.shuffle(letters)
     if args.reset in ("all",) and (root / "snapshot").exists():
         shutil.rmtree(root / "snapshot")
     snap = snapshot(root, args.cutoff)
     for label, ref in (("old", OLD_REF), ("new", run(["git", "rev-parse", "HEAD"], cwd=LIVE).stdout.strip())):
-        copy = root / label
-        if copy.exists():
-            if args.reset not in (label, "all"):
-                print(f"KEPT {label}: {copy} exists (rebuild with --reset {label})")
-                continue
-            shutil.rmtree(copy, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
-            fx = root / "fixtures" / label
-            if fx.exists():
-                shutil.rmtree(fx, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+        reset = args.reset in (label, "all")
+        known = (info.get(label) or {}).get("path")
+        if known and Path(known).exists() and not reset:
+            print(f"KEPT {label}: {known} exists (rebuild with --reset {label})")
+            continue
+        if known and reset:
+            old_copy, old_fx = Path(known), Path((info.get(label) or {}).get("fixtures") or root / "fixtures" / label)
+            for folder in (old_copy, old_fx):
+                if folder.exists():
+                    shutil.rmtree(folder, onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+        copy, fx = places(root, label, info, args.rnd, True)
         letter = (info.get(label) or {}).get("letter")
-        info[label] = build(root, label, ref, snap, args.skip_venv, args.rnd)
+        info[label] = build(copy, fx, label, ref, snap, args.skip_venv, args.rnd)
         info[label]["round"] = args.rnd
         info[label]["letter"] = letter or letters.pop()
         print(f"BUILT {label}: {copy}")
@@ -404,8 +418,10 @@ def main():
         render(root, info)
     meta.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
     for label in ("old", "new"):
-        if (root / label).exists():
-            print(f"CHECK {label}: {self_check(root / label, args.skip_venv)}")
+        copy = Path((info.get(label) or {}).get("path") or root / label)
+        if copy.exists():
+            print(f"CHECK {label}: {self_check(copy, args.skip_venv)}")
+            print(f"  session folder of {label}: {copy.as_posix()}")
     print(f"OK stress folder ready: {root.as_posix()} (prompts in prompts/{args.rnd}.md)")
 
 

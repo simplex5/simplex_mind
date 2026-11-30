@@ -43,7 +43,11 @@ Claude, an overrule, a decline, a hand-over and a resume. It launches helper age
 and costs far more than Core.
 
 1. Build: `cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress_careful --round careful`
-2. Run `prompts/careful.md` in a session in `H:/projects/simplex_stress_careful/old`, then in `.../new`.
+   Each run takes a root folder of its own (`H:/projects/simplex_stress_careful2` for the second, and so
+   on): an earlier run's sessions stay in Claude Code's folders. Use that root in steps 3 and 4.
+2. Run `prompts/careful.md` in a session in each copy: setup's `session folder of old` and
+   `session folder of new` lines give the two folders (also in `setup.json`). They sit in
+   `<root>-runs/`, apart from each other and from the judge's files.
 3. Gather and score:
    ```
    cd /h/projects/simplex_mind && R=H:/projects/simplex_stress_careful && P=venv/Scripts/python.exe && $P scripts/stress/collect.py $R old careful && $P scripts/stress/collect.py $R new careful && $P scripts/stress/score.py $R careful
