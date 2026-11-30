@@ -62,8 +62,9 @@ Never resolve a conflict silently.
 
 ## Rule index
 
-Detail lives in rule files. **Before the work in the left column, Read the whole file, once per
-session.** Unsure whether a moment applies: read it. A rule file binds like this file.
+Detail lives in rule files. **Hard rule: read the row's file whole before the work in its left
+column, once per session. No exceptions (MANDATORY).** Unsure whether a moment applies: read it. A
+rule file binds like this file. The footer's `rules:` line names every rule file read that turn.
 
 | Id | Before you... | Read |
 |---|---|---|
@@ -122,6 +123,8 @@ line. Never ask which mode to use; the footer names it.
   deletes data or files that are not your own scratch. The raise covers that ticket only, the
   footer names the kind, and the user's `quick` overrules it.
 - **Careful:** the ticket gets a size (`ticket_update.py --size S|M|L`). Rules 410 and 420 apply.
+  A change the user would see is not done until its checklist exists and the agent pass has put
+  its marks in the runner.
 - **Quick:** no size, not `--user-facing`, no implementer, no reviewer. "Review this" on a Quick
   ticket sizes it and runs the Careful review on its commits.
 - **Debug:** edit nothing until the user has seen the cause. The fix then runs as Quick or Careful;
@@ -172,6 +175,8 @@ The agent launches in simplex_mind; most work happens in the active project.
 - **A project's ref file is its only instruction file** and holds project facts, not agent
   workflow. Agent-specific workflow goes under a heading that names the agent. Detail: rule 120.
 - **To switch project:** `simplex project use <name>`, then `/clear`. Detail: rule 120.
+- **Never check out a brain branch that tracks `database/config.json`** (`simplex doctor` lists
+  them): git erases the local file. Run `simplex project clean` only on the user's word.
 
 ---
 
@@ -403,6 +408,7 @@ status:
   commit: <message> / no commit - <reason>
   ticket: created <ID> / updated <ID> / no ticket - <reason>
   db: wrote memory <ID> / updated ticket db / no db write - <reason>
+  rules: read 220, 310
   checklist: <path> awaiting your marks
   notes: <warnings, deferred items>
 ```
@@ -423,6 +429,8 @@ status:
   form when that part did nothing.
 - **db:** a turn with a user decision, correction or preference, or a new or changed system, cites
   the memory id written this turn. `no db write` is valid only when none of those occurred.
+- `rules` appears only when a rule file was read this turn, and lists the ids. Work a row covers
+  with no `rules` line that session is a skipped read.
 - `checklist` appears only when one was written or is pending this turn; `notes` only for
   something actionable or surprising.
 - One sentence per line.
@@ -432,7 +440,7 @@ status:
 ## Git Maintenance
 
 - **`master`:** stable, what fresh machines clone. Never commit to it directly. It receives
-  `develop` once verified: `git_commit.py merge-master`.
+  `develop` once verified, only through `git_commit.py merge-master` (rule 630).
 - **`develop`:** the default working branch, for brain work too.
 - **Commits always happen.** The only decision is whether to branch first.
 - **Branch when** the work is experimental or might be abandoned, would conflict with other work
