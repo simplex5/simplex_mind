@@ -39,7 +39,8 @@ registry-names-missing reports their entries that name no existing path.
 
 Rules: unreached, doc-only (a code file named only in docs, manifest.md
 included), test-only (a code file reached only from tests/), copy-of-rules,
-registry-names-missing, untracked-old, ignored-leftover, keep-expired.
+registry-names-missing (also a keep entry whose path is gone), untracked-old,
+ignored-leftover, keep-expired.
 Folder rules, runtime paths and tracked keep entries: database/file_keep.json.
 Keeps on untracked paths live in the state file only: an untracked file name
 never reaches a committed file (SIMP-D2-172). Such a local keep covers
@@ -199,6 +200,21 @@ def _strip_hash_comments(lines: list, block: bool = False) -> list:
             i += 1
         out.append("".join(kept))
     return out
+
+
+def _unemphasise(word: str) -> str:
+    """A path word wrapped in markdown emphasis (`**scripts/x.py**`, `*x.md*`)
+    without it, so the glob test does not drop it. Only a balanced wrap of one
+    or two `*` around a word holding no other `*` or `?` counts: `docs/**`,
+    `**/x` and `*.md` stay glob patterns."""
+    lead = len(word) - len(word.lstrip("*"))
+    trail = len(word) - len(word.rstrip("*"))
+    if not lead or lead != trail or lead > 2:
+        return word
+    inner = word[lead:-trail]
+    if not inner or "*" in inner or "?" in inner or inner.startswith("/") or inner.endswith("/"):
+        return word
+    return inner
 
 
 class _Asset(str):
@@ -446,6 +462,21 @@ def registry_missing(root: Path, runtime: list) -> list:
             for rel, where in sorted(found.items())]
 
 
+def keep_missing(root: Path, keep: dict, state: dict) -> list:
+    """registry-names-missing for a keep entry whose path no longer exists: the
+    committed keep file's (`kept in database/file_keep.json`) and this
+    machine's local keeps (`kept in database/file_sweep_state.json`). Added
+    after the keeps are applied, so the entry cannot hide itself."""
+    out = {}
+    for entry, committed in _keeps(root, keep, state):
+        rel = _norm(entry.get("path", ""))
+        if not rel or rel in out or any(c in rel for c in "*?[") or _exists(root / rel):
+            continue
+        where = KEEP_REL if committed else STATE_REL
+        out[rel] = Candidate(rel, "registry-names-missing", f"kept in {where}; no such path", False)
+    return list(out.values())
+
+
 # ------------------------------------------------------------------ the graph
 
 class Graph:
@@ -583,7 +614,7 @@ class Graph:
         return [None]
 
     def _words(self, text: str) -> list:
-        return _PATH_WORD.findall(_SHELL_VAR.sub("", text.replace("\\", "/")))
+        return [_unemphasise(w) for w in _PATH_WORD.findall(_SHELL_VAR.sub("", text.replace("\\", "/")))]
 
     def _py_edges(self, rel: str, text: str) -> list:
         try:
@@ -993,7 +1024,13 @@ def scan(repo_root: Path) -> list:
     cands += registry_missing(root, runtime)
     cands += untracked_old(root, runtime)
     cands += ignored_leftover(root, runtime)
-    return _sort(_apply_keeps(cands, _keeps(root, keep, state), _today()))
+    missing = keep_missing(root, keep, state)
+    gone = {c.path for c in missing}
+    # an expired keep on a path that is gone is reported once, as its missing entry
+    cands = [c for c in _apply_keeps(cands, _keeps(root, keep, state), _today())
+             if not (c.rule == "keep-expired" and c.path in gone)]
+    known = {(c.path, c.rule) for c in cands}
+    return _sort(cands + [c for c in missing if (c.path, c.rule) not in known])
 
 
 def unreached_among(repo_root: Path, paths: list) -> list:
@@ -1033,6 +1070,10 @@ def run(repo_root: Path = None) -> dict:
         cands = scan(root)
         current = {(c.path, c.rule): c for c in cands}
         before = len(state["pending"])
+        # a row still found, and (but for a missing registry entry) on a path that still exists;
+        # a candidate on a missing path is not queued either, or it would come back every week
+        current = {k: c for k, c in current.items()
+                   if c.rule == "registry-names-missing" or _exists(root / c.path)}
         state["pending"] = [p for p in state["pending"] if (p["path"], p["rule"]) in current]
         dropped = before - len(state["pending"])
         known = {(p["path"], p["rule"]) for p in state["pending"]}
@@ -1041,7 +1082,7 @@ def run(repo_root: Path = None) -> dict:
         for c in cands:
             if len(state["pending"]) + len(queued) >= MAX_PENDING:
                 break
-            if (c.path, c.rule) in known:
+            if (c.path, c.rule) in known or (c.path, c.rule) not in current:
                 continue
             queued.append(dict(id=_next_id(state), **c.to_dict(), queued_at=_now()))
         state["pending"].extend(queued)
@@ -1062,6 +1103,10 @@ def run(repo_root: Path = None) -> dict:
         except Exception:
             pass                  # an unreadable state file is left as it is
         return {"ok": False, "summary": None, "queued": [], "dropped": 0, "pending": None, "error": error}
+
+
+def _exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
 
 
 def _next_id(state: dict) -> str:
@@ -1142,7 +1187,11 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
     """Settle pending candidates. Every id and argument is checked first;
     any problem prints all of them and applies nothing. The state is saved
     after each settled id, so a later failure cannot lose an earlier record.
-    Archiving a path settles every pending row for that path (or under it)."""
+    Archiving a path settles every pending row for that path or under it,
+    keep-expired included, and drops the keep entries (committed and local)
+    for it and every path under it: archiving a folder is the user's decision
+    for everything inside it. A row `all` does not select is named on one
+    `left pending:` line per rule."""
     root = Path(repo_root or REPO_ROOT)
     state_path = _state_path(root)
     state = load_state(state_path)
@@ -1198,7 +1247,7 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
                 print(f"SKIP {cid} {c['path']}: {res['error']}")
                 rc = 1
                 continue
-            _drop_keep(root, state, c["path"])
+            _drop_keep(root, state, c["path"], under=True)
             settled = [p for p in state["pending"] if _under(p["path"], c["path"])]
             for p in settled:
                 state["applied"].append(dict(p, action="archive", resolved_at=_now(),
@@ -1223,16 +1272,32 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
         gone = {p["id"] for p in settled}
         state["pending"] = [p for p in state["pending"] if p["id"] not in gone]
         save_state(state_path, state)
+    # say what stays: the rows `all` did not select
+    left = set()
+    if any(str(i).strip().lower() == "all" for i in ids or []):
+        left = {i for i in pending if i not in chosen}
+    by_rule = {}
+    for p in state["pending"]:
+        if p["id"] in left:
+            by_rule.setdefault(p["rule"], []).append(p["id"])
+    rank = {r: i for i, r in enumerate(RULES)}
+    for rule in sorted(by_rule, key=lambda r: rank.get(r, len(RULES))):
+        print(f"left pending: {' '.join(by_rule[rule])} ({rule}; settle by id)")
     return rc
 
 
-def _drop_keep(root: Path, state: dict, path: str) -> None:
-    """Remove keep entries naming exactly `path` (replaced or archived)."""
+def _drop_keep(root: Path, state: dict, path: str, under: bool = False) -> None:
+    """Remove keep entries naming exactly `path` (replaced), or with `under`
+    also every path inside it (archived: the folder went whole)."""
     path = _norm(path)
-    state["local_keep"] = [e for e in state.get("local_keep", []) if _norm(e.get("path", "")) != path]
+
+    def gone(entry):
+        p = _norm(entry.get("path", ""))
+        return _under(p, path) if under else p == path
+    state["local_keep"] = [e for e in state.get("local_keep", []) if not gone(e)]
     if (root / KEEP_REL).exists():
         data = load_keep(root)
-        kept = [e for e in data["keep"] if _norm(e.get("path", "")) != path]
+        kept = [e for e in data["keep"] if not gone(e)]
         if len(kept) != len(data["keep"]):
             data["keep"] = kept
             save_keep(root, data)

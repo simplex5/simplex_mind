@@ -26,6 +26,7 @@ Run each only when the user asks.
 - A weekly job (`memory/memory_sweep.py`) proposes entries to retire, by fixed rules only: wording that
   marks pending work whose cited tickets are all closed, older near-duplicates, and events older than 45
   days at importance 8 or less. Preferences are never proposed.
+- The same weekly job then runs the file sweep, which queues files nothing uses: rule 640.
 - When the digest shows `PENDING RETIRE CANDIDATES` (the protocol gate repeats it once per session), run
   `simplex memory sweep --review --json`, show the proposal table below, and resolve with
   `--approve` / `--reject <id|all>` on the user's answer.

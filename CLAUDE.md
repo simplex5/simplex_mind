@@ -86,6 +86,7 @@ The `rule_guard.py` hook refuses a command a rule file covers until that file is
 | 610 | need a `simplex` command you do not know | `docs/rules/610-cli.md` |
 | 620 | need to know where a file, hook or database lives | `docs/rules/620-file-layout.md` |
 | 630 | merge `develop` to `master`, push the brain, or decide whether to branch when unsure | `docs/rules/630-git.md` |
+| 640 | handle `PENDING FILE CANDIDATES`, archive or keep a file, add a file nothing uses yet, or see `[file-gate degraded]` | `docs/rules/640-file-sweep.md` |
 
 One tool's flags: `grep -F '<command or file name>' src/utils/agent_skills/manifest.md`. Never
 read manifest.md whole. Check it before writing a new script.

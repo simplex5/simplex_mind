@@ -4,7 +4,9 @@ Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
 `hooks.db` (§4 — hook-layer session state + event log, verification evidence and the agent launch log).
 Non-DB state also lives under `database/`: `backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
-onboarding state) and the memory retire-sweep queue (§9) — all local, none committed.
+onboarding state), the memory retire-sweep queue (§9) and the file sweep's queue (§10) — all local, none committed.
+The one committed file under `database/` besides this document and the memory notes is the file sweep's
+`file_keep.json` (§10); the file archive lives outside the repo (§10).
 Also local and uncommitted: daily logs `database/memory/logs/YYYY-MM-DD.md` (memory_write) and
 journals under `logs/` (`conversation_ingest.log` via `--log`, `distiller.log`,
 `memory_sweep.log`). Two retired systems left files behind: the autotune (SIMP-D2-130),
@@ -357,7 +359,8 @@ re-onboard). Also holds user-supplied project metadata (name, description, tech 
 ticket prefix) — see PRIVACY.md.
 Two optional keys are set by hand and read by tools; `init.py` merges into the file and leaves
 them alone: `work_dir` (root of the per-ticket scratch folders `simplex review-package` writes
-and the agent guard keeps report-only agents' writes in; default `<repo>/.work/` of the ticket's own checkout) and
+and the agent guard keeps report-only agents' writes in; default `<repo>/.work/` of the ticket's own checkout),
+`archive_dir` (where the file sweep's archive lives, §10; default `simplex_archive` beside the checkout) and
 `clear_context_tokens` (the context size from which the protocol gate's clear demand counts a
 context as large; a positive whole number, default 500,000).
 
@@ -372,4 +375,28 @@ until `--approve <id|all>` calls `memory_db.retire_entry()`; every entry point f
 pending ids that were superseded or retired by hand (SIMP-D2-106). Surfaced by
 `session_digest.py` (`## Memory Sweep`), `protocol_gate.py` (once per session) and `doctor.py`
 (`memory sweep` check: WARN never run, FAIL when `last_run_error` is set). Journal:
-`logs/memory_sweep.log`.
+`logs/memory_sweep.log`. A real run (not `--dry-run`) then runs the file sweep (§10) and journals
+one `FILES` line; the digest's `## Memory Sweep` section carries the file sweep's lines too.
+
+## 10. The file sweep: `database/file_sweep_state.json`, `database/file_keep.json` and the archive
+
+Written by `file_sweep.py` (`simplex files`, rule 640). The weekly memory sweep runs it; so does
+`simplex files sweep`.
+
+- `database/file_sweep_state.json` (gitignored, local): `{last_run, last_run_summary,
+  last_run_error, next_id, pending: [{id, path, rule, why, tracked, queued_at}], applied: [... action,
+  resolved_at], rejected: [{path, rule, rejected_at}], local_keep: [{path, reason, review_by}]}`.
+  `pending` holds up to 20 files nothing uses (ids F1, F2, …, never reused); `local_keep` holds the
+  keeps for untracked paths, which never go into a committed file. Surfaced by `session_digest.py`
+  (`FILE SWEEP FAILED`, `PENDING FILE CANDIDATES: N` under `## Memory Sweep`), `protocol_gate.py`
+  (once per session) and `doctor.py` (`file sweep` check: WARN never ran or last run over 14 days
+  ago, FAIL when `last_run_error` is set or the file is unreadable).
+- `database/file_keep.json` (committed): `{version, folders: [{path, reason}], runtime: [patterns],
+  keep: [{path, reason, review_by}]}`. Folder rules mark whole folders as used, runtime patterns name
+  machine state the scan skips, keep entries hold a tracked file until `review_by`. `git_commit.py
+  commit` reads it through `file_sweep.unreached_among` to refuse a new file nothing uses.
+- The archive: `simplex_archive/` beside the checkout (`archive_dir` in `config.json`, §8), outside
+  the repo and never a git repository. Each dated folder holds moved files at their old repo paths;
+  `INDEX.md` lists date, path, file count, rule, reason and commit. Files reach it only by
+  `simplex files archive` or `resolve --archive`, copied and hash-checked before the original leaves
+  the repo; nothing in it is deleted by any tool.

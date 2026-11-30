@@ -62,6 +62,27 @@ from which the session renders the MANDATORY proposal table locked in CLAUDE.md/
 `id | type | date | rule | summary | rec | why`, keep rows first, one `Run:` line — the user's
 2026-09-06 decision after rejecting the first-60-characters snippet (SIMP-D2-109).
 
+**File sweep** (`file_sweep.py`, `simplex files`, SIMP-D2-233, 2026-11-30, user decision: a file
+leaves the brain only through the archive, nothing is deleted): a reachability scan answers "is
+this file used?" from the roots (hook commands, `simplex` commands, bootstrap and setup scripts, CI,
+CLAUDE.md, AGENTS.md, README.md, agents and skills) over imports, path strings, links and image
+links; lists that only name a file (manifest.md, git_commit.py's framework lists, the rule 620
+tree) never count, and a file only tests reach is not used. The weekly memory sweep chains it
+(same Sun 04:30 task, a `FILES` line in its journal, fail-open) to queue up to 20 candidates in
+`database/file_sweep_state.json` (machine-local); keeps live in the committed
+`database/file_keep.json` (reason and `review_by`; an expired one returns as `keep-expired`,
+never a CI or commit failure), and keeps on untracked paths only in the state file.
+session_digest prints `PENDING FILE CANDIDATES: N` (or `FILE SWEEP FAILED`) in its sweep section,
+protocol_gate demands the MANDATORY file proposal table once per session, doctor has a `file sweep`
+line, and rule_guard holds `files resolve`/`files archive` until rule 640 is read. Archiving copies
+to `simplex_archive` beside the checkout (never a git repository, never uploaded), checks the copy's
+sha256, writes INDEX.md, then takes the file out (`git rm` for a tracked one). `git_commit.py commit`
+refuses a newly added file nothing uses and no keep covers (`[file-gate degraded: ...]` when its
+scan fails), and the repo-wide test in `simplex ci` fails on any tracked file neither used nor kept.
+The first cleanup (2026-11-30) moved 250 tracked files (finished checklist rounds, the retired
+subconscious pieces, one-time migrations, old hand-overs) and the user's untracked scratch to the
+archive. Rules: `docs/rules/640-file-sweep.md`.
+
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
 SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): project-agnostic
 subagent definitions (since SIMP-D1-200, 2026-11-04: `implementer` and `project-implementer` in `-s/-m/-l` size variants,

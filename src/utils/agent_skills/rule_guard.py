@@ -230,6 +230,9 @@ RULES = (
         (_script("conversation_purge"), ()), (_simplex("history purge"), ()))},
     {"id": "630", "file": "docs/rules/630-git.md", "commands": ((_word("merge-master"), ()),),
      "git_push": True},
+    {"id": "640", "file": "docs/rules/640-file-sweep.md", "commands": (
+        (_simplex("files resolve"), ()), (_simplex("files archive"), ()),
+        (_script("file_sweep"), (_word("resolve"), _word("archive"))))},
 )
 
 _AGENT_NAMES = {"rechecker", "prototyper", "project-prototyper"}

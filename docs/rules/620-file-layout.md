@@ -42,6 +42,8 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── tickets.db                     ← the brain's SIMP tickets (a project's are in <project>/database/tickets.db)
 │   ├── conversation_history.db        ← conversation transcripts and token usage
 │   ├── hooks.db                       ← hook state, event log, verification evidence, agent launch log (runtime, git-ignored)
+│   ├── file_keep.json                 ← the file sweep's folder rules, runtime paths and keep entries (committed; rule 640)
+│   ├── file_sweep_state.json          ← the file sweep's queue, last run and machine-local keeps (git-ignored)
 │   ├── backups/                       ← `simplex backup` snapshots (git-ignored)
 │   └── ARCHITECTURE.md                ← database schema docs
 ├── src/simplex_cli/                   ← the installable `simplex` command
@@ -51,6 +53,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── tickets/                       ← ticket tools; pretooluse_gate.py is the ticket-gate hook; closure guard, findings and merge in ticket_db.py
     ├── conversation/                  ← history tools; conversation_ingest.py is the Stop hook and the cron job
     ├── project_relay/                 ← the project hook relay: claude_code.py is the hook entry, generated.py reads database/generated.json
+    ├── file_sweep.py                  ← `simplex files`: which files nothing uses, the weekly queue, the archive mover (rule 640)
     ├── evidence_capture.py            ← PostToolUse hook: edits, test, lint and build runs, commits, rule-file reads → hooks.db
     ├── verification_stop.py           ← Stop hook: [verify-gate] when code edits outlive the last passing test run
     ├── doctor_stop.py                 ← Stop hook: [doctor: healthy, N warnings] or [doctor: DEGRADED - ...] after every reply with no project active, and after a brain edit in a project session
@@ -61,3 +64,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── agent_guard.py                 ← PreToolUse hook: agent launches (own model or effort, no definition file, wrong size, another project's agents, a report path Claude Code refuses); logs launches; keeps report-only agents' writes in .work/
     └── rule_guard.py                  ← PreToolUse hook: a covered call waits until its rule file was read whole since the latest SessionStart (triggers in its RULES table)
 ```
+
+- Files that leave the repo go to `simplex_archive`, a plain folder beside the checkout and outside it
+  (`archive_dir` in `database/config.json` moves it). It is never a git repository and never uploaded;
+  its INDEX.md lists what came from where (rule 640).

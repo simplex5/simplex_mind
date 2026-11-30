@@ -483,6 +483,50 @@ def check_memory_sweep(root: Path) -> dict:
     return _result("memory sweep", OK, detail)
 
 
+# file_sweep.STATE_REL: read here with plain json, file_sweep is not imported
+FILE_SWEEP_STATE_REL = "database/file_sweep_state.json"
+FILE_SWEEP_STALE_DAYS = 14      # two missed weekly runs
+
+
+def check_file_sweep(root: Path) -> dict:
+    """Weekly file sweep (SIMP-D2-233, rule 640): the weekly memory sweep runs it;
+    its state file holds last_run, last_run_summary and last_run_error."""
+    name = "file sweep"
+    state_path = root / FILE_SWEEP_STATE_REL
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        if not isinstance(state, dict):
+            raise ValueError(f"not a JSON object: {type(state).__name__}")
+    except (OSError, ValueError) as e:
+        return _result(name, FAIL, f"state file unreadable ({e})",
+                       f"move {FILE_SWEEP_STATE_REL} aside and run: simplex files sweep")
+    err = state.get("last_run_error")
+    if err:
+        error = err.get("error", "unknown") if isinstance(err, dict) else err
+        return _result(name, FAIL, f"last run failed: {error}",
+                       "run: simplex files sweep (it prints the error; logs/memory_sweep.log has the weekly run)")
+    if not state.get("last_run"):
+        return _result(name, WARN, "never ran (the weekly memory sweep runs it; simplex files sweep runs it now)")
+    day = str(state["last_run"])[:10]
+    if _older_than_days(state["last_run"], FILE_SWEEP_STALE_DAYS):
+        return _result(name, WARN, f"last run {day}, over {FILE_SWEEP_STALE_DAYS} days ago: the weekly sweep has "
+                                   f"not run it; simplex files sweep runs it now")
+    return _result(name, OK, f"last run {day}: {state.get('last_run_summary') or ''}")
+
+
+def _older_than_days(stamp, days: int) -> bool:
+    """True when an ISO time (a naive one read as UTC) is more than `days` ago;
+    False when it does not parse."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - at > timedelta(days=days)
+
+
 def check_venv(root: Path) -> dict:
     if not (root / "venv").is_dir():
         if sys.platform.startswith("win"):
@@ -1562,6 +1606,7 @@ CHECKS = [
     check_ingest_discovery,
     check_ingest_freshness,
     check_memory_sweep,
+    check_file_sweep,
     check_venv,
     check_hooks,
     check_rule_index,

@@ -37,6 +37,13 @@ unplaced memories, grow nodes out of unsorted) and prints its summary as one
 run itself, in database/memory/memory_tree_state.json, so the sweep keeps no
 copy. Fail-open: it never changes the sweep's exit code or its candidates.
 
+File sweep (SIMP-D2-233): after the tree upkeep, a real run (never a dry
+run) calls file_sweep.run on the checkout and prints one `FILES <summary>`
+line, or `FILES file sweep failed: <error>`, journalled either way. The file
+sweep keeps its own state (database/file_sweep_state.json, rule 640) and
+records its own failures there; an import failure, which it cannot record,
+is in the journal line. Fail-open like the tree upkeep.
+
 State: database/memory/memory_sweep_state.json (machine-local, gitignored)
     {last_run, last_run_summary, last_run_error,
      pending:  [{id, rule, reason, snippet, type, importance, authored, scope, queued_at}],
@@ -88,6 +95,7 @@ except ImportError:
 
 STATE_PATH = _REPO_ROOT / "database" / "memory" / "memory_sweep_state.json"
 JOURNAL_PATH = _REPO_ROOT / "logs" / "memory_sweep.log"
+FILE_SWEEP_ROOT = _REPO_ROOT          # the checkout the chained file sweep scans
 
 STALE_EVENT_DAYS = 45
 STALE_EVENT_MAX_IMPORTANCE = 8
@@ -354,6 +362,25 @@ def tree_upkeep(dry_run: bool = False) -> tuple:
         return f"upkeep failed: {type(e).__name__}: {e}", f"{type(e).__name__}: {e}"[:300]
 
 
+def file_sweep_upkeep() -> tuple:
+    """(line, error) of the chained file sweep (SIMP-D2-233); error is None when
+    it ran. file_sweep.run records its own run, a failure included, in
+    database/file_sweep_state.json; an import error it cannot record is the
+    error here and reaches the journal line. Never raises."""
+    try:
+        try:
+            from .. import file_sweep
+        except (ImportError, ValueError):
+            import file_sweep
+        res = file_sweep.run(FILE_SWEEP_ROOT)
+        if res.get("ok"):
+            return f"FILES {res.get('summary') or ''}", None
+        error = str((res.get("error") or {}).get("error") or "unknown")[:300]
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"[:300]
+    return f"FILES file sweep failed: {error}", error
+
+
 def run(dry_run: bool = False) -> int:
     state = load_state()
     n_dropped = refresh_pending(state)
@@ -382,6 +409,11 @@ def run(dry_run: bool = False) -> int:
     tree_summary, _ = tree_upkeep()
     print(f"TREE {tree_summary}")
     journal(f"TREE {tree_summary}")
+    # The file sweep rides the same weekly job (SIMP-D2-233), after the tree
+    # upkeep and as fail-open: its state is its own file, never this one.
+    files_line, _ = file_sweep_upkeep()
+    print(files_line)
+    journal(files_line)
     return 0
 
 

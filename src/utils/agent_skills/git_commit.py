@@ -25,7 +25,8 @@ File gate (SIMP-D2-233): `commit` also refuses a file the commit adds that
 nothing uses (file_sweep's reach: no hook, command, script, import or live doc
 reaches it) and no keep entry covers. When the scan itself fails it prints
 `[file-gate degraded: ...]` and the commit goes on; the repo-wide test in
-tests/test_file_sweep.py still catches the file in CI.
+tests/test_file_sweep.py still catches the file in CI. The rules for the
+sweep, the keep entries and the archive: docs/rules/640-file-sweep.md.
 """
 
 import argparse

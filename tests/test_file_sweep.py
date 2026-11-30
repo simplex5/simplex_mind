@@ -674,6 +674,130 @@ def test_resolve_saves_each_applied_id_before_the_next(tmp_path, monkeypatch):
     assert f"{SKILLS}/o1.py" not in {c["path"] for c in state["pending"]}
 
 
+def _under_dir(path, folder):
+    return path == folder or path.startswith(folder + "/")
+
+
+def _left_lines(out):
+    return [ln for ln in out.splitlines() if ln.startswith("left pending:")]
+
+
+def test_all_names_the_rows_it_leaves_pending(tmp_path, archive_ok, monkeypatch, capsys):
+    """Minor F5 (piece 1 recheck): `all --archive` and `all --reject` skip rows
+    they do not select; one `left pending:` line per rule says which."""
+    root, ids = _queue_with_every_recommendation(tmp_path, monkeypatch)
+    copy_id, kept_id = ids["copy.md"], ids[f"{SKILLS}/kept.py"]
+    capsys.readouterr()
+    assert fs.resolve(["all"], "archive", repo_root=root) == 0
+    assert _left_lines(capsys.readouterr().out) == [f"left pending: {copy_id} (copy-of-rules; settle by id)",
+                                                    f"left pending: {kept_id} (keep-expired; settle by id)"]
+    assert fs.resolve(["all"], "reject", repo_root=root) == 0
+    assert _left_lines(capsys.readouterr().out) == [f"left pending: {kept_id} (keep-expired; settle by id)"]
+    assert {c["id"] for c in _state(root)["pending"]} == {kept_id}
+    # an id named outright leaves nothing unsaid
+    assert fs.resolve([kept_id], "keep", reason="still used", until="2099-01-01", repo_root=root) == 0
+    assert _left_lines(capsys.readouterr().out) == []
+
+
+def test_archiving_a_folder_settles_everything_inside_it(tmp_path, archive_ok, capsys):
+    """Ruling (piece 3, round 2, reversing minor F4): archiving a folder is the
+    user's decision for everything inside it. Every pending row inside it,
+    keep-expired included, is applied as archive, and every keep entry for a
+    path inside it, committed or local, is dropped; a keep elsewhere stays."""
+    keep = dict(KEEP, keep=[{"path": "scratchdir/b.txt", "reason": "r", "review_by": "2099-01-01"},
+                            {"path": "LICENSE", "reason": "r", "review_by": "2099-01-01"}])
+    root = make_repo(tmp_path, keep=keep)
+    for rel in ("scratchdir/a.txt", "scratchdir/b.txt"):
+        _write(root, rel, "x")
+        _age(root / rel, 30)
+    _age(root / "scratchdir", 30)
+    state = fs._empty_state()
+    state["local_keep"] = [{"path": "scratchdir/a.txt", "reason": "r", "review_by": "2020-01-01"},
+                           {"path": "other.txt", "reason": "r", "review_by": "2099-01-01"}]
+    fs.save_state(root / fs.STATE_REL, state)
+    assert fs.run(root)["ok"]
+    rows = {c["path"]: c for c in _state(root)["pending"]}
+    assert rows["scratchdir"]["rule"] == "untracked-old" and rows["scratchdir/a.txt"]["rule"] == "keep-expired"
+    capsys.readouterr()
+    assert fs.resolve([rows["scratchdir"]["id"]], "archive", repo_root=root) == 0
+    out = capsys.readouterr().out
+    assert not (root / "scratchdir").exists()
+    state = _state(root)
+    assert not [c for c in state["pending"] if _under_dir(c["path"], "scratchdir")]
+    assert sorted((c["path"], c["rule"], c["action"]) for c in state["applied"]) == [
+        ("scratchdir", "untracked-old", "archive"), ("scratchdir/a.txt", "keep-expired", "archive")]
+    assert [e["path"] for e in state["local_keep"]] == ["other.txt"]
+    assert [e["path"] for e in json.loads((root / fs.KEEP_REL).read_text(encoding="utf-8"))["keep"]] == ["LICENSE"]
+    assert _left_lines(out) == []
+    assert fs.run(root)["ok"]                                   # nothing comes back
+    assert not [c for c in _state(root)["pending"] if _under_dir(c["path"], "scratchdir")]
+
+
+def test_a_pending_row_on_a_path_that_is_gone_drops_at_the_next_sweep(tmp_path, monkeypatch):
+    """Ruling (piece 3, round 2): a pending row whose path no longer exists is
+    dropped by the next sweep and not queued again; a registry entry naming a
+    missing path (registry-names-missing) is the exception. Round 3: the keep
+    entry left behind comes back once, as registry-names-missing."""
+    keep = dict(KEEP, keep=[{"path": "notes/kept.txt", "reason": "r", "review_by": "2030-01-01"}])
+    root = make_repo(tmp_path, {"notes/kept.txt": "x",
+                                f"{SKILLS}/git_commit.py": 'FRAMEWORK_FILES = ["gone_registry.txt"]\n'},
+                     keep=keep)
+    monkeypatch.setattr(fs, "_today", lambda: "2031-01-01")
+    assert fs.run(root)["ok"]
+    rows = {c["path"]: c["rule"] for c in _state(root)["pending"]}
+    assert rows["notes/kept.txt"] == "keep-expired" and rows["gone_registry.txt"] == "registry-names-missing"
+    (root / "notes" / "kept.txt").unlink()                      # gone by hand; its keep entry stays
+    res = fs.run(root)
+    rows = {c["path"]: c for c in _state(root)["pending"]}
+    assert res["dropped"] == 1                                  # the keep-expired row
+    assert rows["notes/kept.txt"]["rule"] == "registry-names-missing"
+    assert rows["notes/kept.txt"]["why"] == "kept in database/file_keep.json; no such path"
+    assert rows["gone_registry.txt"]["rule"] == "registry-names-missing"
+    assert fs.run(root)["queued"] == []                         # nothing comes back twice
+
+
+def test_a_keep_entry_whose_path_is_gone_is_registry_names_missing(tmp_path, capsys):
+    """Round 3: a keep entry, committed or local, live or expired, whose path no
+    longer exists is reported by scan as registry-names-missing (drop the entry);
+    a keep on a path that exists is not."""
+    keep = dict(KEEP, keep=[{"path": "docs/gone.md", "reason": "r", "review_by": "2099-01-01"},
+                            {"path": "old/expired.py", "reason": "r", "review_by": "2020-01-01"},
+                            {"path": "README.md", "reason": "r", "review_by": "2099-01-01"}])
+    root = make_repo(tmp_path, keep=keep)
+    state = fs._empty_state()
+    state["local_keep"] = [{"path": "scratch_gone.txt", "reason": "r", "review_by": "2099-01-01"}]
+    fs.save_state(root / fs.STATE_REL, state)
+    cands = [c for c in fs.scan(root) if c.path in ("docs/gone.md", "old/expired.py", "README.md", "scratch_gone.txt")]
+    assert [(c.path, c.rule, c.why) for c in cands] == [
+        ("docs/gone.md", "registry-names-missing", "kept in database/file_keep.json; no such path"),
+        ("old/expired.py", "registry-names-missing", "kept in database/file_keep.json; no such path"),
+        ("scratch_gone.txt", "registry-names-missing", "kept in database/file_sweep_state.json; no such path")]
+    assert fs.run(root)["ok"]
+    capsys.readouterr()
+    assert fs.review(as_json=True, repo_root=root) == 0
+    recs = {c["path"]: c["recommendation"] for c in json.loads(capsys.readouterr().out)["pending"]}
+    assert recs["docs/gone.md"] == recs["scratch_gone.txt"] == "drop the entry"
+
+
+def test_a_path_word_in_markdown_emphasis_keeps_its_edge(tmp_path):
+    """Minor F3 (piece 1 recheck): `**scripts/x.sh**` is a reference, not a glob;
+    a lone or unbalanced `*` still makes a glob pattern."""
+    assert fs._unemphasise("**scripts/x.sh**") == "scripts/x.sh"
+    assert fs._unemphasise("*scripts/x.sh*") == "scripts/x.sh"
+    for glob in ("docs/**", "**/x.json", "*.md", "**scripts/**", "***x.sh***", "**a*b.sh**", "**x.sh*"):
+        assert fs._unemphasise(glob) == glob, glob
+    root = make_repo(tmp_path, {
+        f"{SKILLS}/tool_a.py": ('HELP = "run **scripts/bold.sh** or *scripts/ital.sh*"\n'
+                                'GLOBS = ("docs/**", "**/t.json", "*scripts/one.sh")\n'),
+        "scripts/bold.sh": "", "scripts/ital.sh": "", "scripts/one.sh": "",
+        "docs/page.html": "<p>x</p>", "data/t.json": "{}",
+    })
+    unreached = set(_cands(root, "unreached"))
+    assert "scripts/bold.sh" not in unreached and "scripts/ital.sh" not in unreached
+    for path in ("docs/page.html", "data/t.json", "scripts/one.sh"):
+        assert path in unreached, path
+
+
 def test_docstrings_comments_and_globs_are_not_edges(tmp_path):
     root = make_repo(tmp_path, {
         f"{SKILLS}/tool_a.py": ('"""Module: see scripts/mod_doc.sh for it"""\n'
