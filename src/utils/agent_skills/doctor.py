@@ -257,7 +257,7 @@ def check_instruction_files(root: Path) -> dict:
             extras.append(f"{name}: {fname}")
     if extras:
         return _result("instruction files", WARN, "; ".join(extras),
-                       "a project's ref file is its only instruction file (CLAUDE.md, Ref files are agent-agnostic): "
+                       "a project's ref file is its only instruction file (docs/rules/120-projects.md, Ref files are agent-agnostic): "
                        "fold anything still needed into the ref file, then git rm the extra file in that project, "
                        "or, for an upstream's file in a fork, add the line '- Upstream file kept: `<name>`' to the ref file")
     return _result("instruction files", OK, f"{checked} project(s), ref file only")
