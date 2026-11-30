@@ -46,7 +46,6 @@ Cursor …) and the next one puts on the same backpack.
 │   ├── AGENTS.md              ← instructions for Codex / Cursor / Windsurf
 │   ├── PRIVACY.md             ← what is stored, where, how to remove it
 │   ├── projects.yaml          ← maps project names → paths
-│   ├── subconscious/          ← retired reasoning pieces, kept for reading in archive/ (SIMP-D2-197)
 │   ├── office/                ← agent office page: source, images, committed bundle (simplex office up)
 │   ├── testing/               ← manual-test checklists by day (develop only — never on master)
 │   ├── .github/workflows/     ← CI (pytest + ruff on ubuntu/macos/windows, bootstrap job with the readiness check)
@@ -211,7 +210,6 @@ src/utils/agent_skills/
 ├── evidence_capture.py      # PostToolUse hook: edits, test/lint/build verdicts and commits → hooks.db
 ├── verification_stop.py     # Stop hook: [verify-gate] nag when code edits outlive the last passing test run
 ├── project_resolver.py      # Branch → project resolution, ticket DB routing
-├── track_tokens.py          # Token tracking (optional)
 ├── agent_office/            # simplex office — reader of Claude Code's per-agent files + local page/event server (up, down, status)
 ├── agent_bench.py           # simplex bench — sandboxed subagent model/effort benchmark (spends money; --dry-run/--self-test free)
 ├── agent_guard.py           # PreToolUse hook: refuses a launch that sets its own model/effort or has no definition file, a sized agent whose ticket has no size or the wrong one, another project's <project>-- agents and skills, or names a report file Claude Code refuses, logs launches, keeps report-only agents' Write-tool calls in a .work/ folder
@@ -237,8 +235,7 @@ src/utils/agent_skills/
 │   ├── recall_eval.py       # simplex memory eval: real-message recall comparison, judge spends money
 │   ├── hybrid_search.py     # BM25 + vector search
 │   ├── semantic_search.py   # Vector similarity search
-│   ├── embed_memory.py      # Embeddings (local fastembed; OpenAI fallback)
-│   └── memory_post_run.py   # Post-run metrics writer
+│   └── embed_memory.py      # Embeddings (local fastembed; OpenAI fallback)
 ├── tickets/
 │   ├── ticket_db.py         # SQLite CRUD (per-project routing; closure guard, findings, merge)
 │   ├── ticket_create.py     # CLI: create ticket
@@ -246,9 +243,7 @@ src/utils/agent_skills/
 │   ├── ticket_read.py       # CLI: read ticket
 │   ├── ticket_update.py     # CLI: update ticket
 │   ├── ticket_merge.py      # CLI: fold a ticket into the one it belongs to (--dry-run, --undo)
-│   ├── pretooluse_gate.py   # PreToolUse hook: warn-once ticket-before-edit gate
-│   ├── ticket_renumber.py   # CLI: renumber ticket IDs
-│   └── ticket_migrate.py    # Historical: one-time shared→per-project migration
+│   └── pretooluse_gate.py   # PreToolUse hook: warn-once ticket-before-edit gate
 └── conversation/
     ├── conversation_db.py    # SQLite + FTS5 CRUD
     ├── conversation_ingest.py # JSONL parser (multi-source)

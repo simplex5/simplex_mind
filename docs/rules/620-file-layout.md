@@ -17,8 +17,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 ├── PRIVACY.md                         ← what is stored, where, how to remove it
 ├── projects.yaml                      ← project names → paths (local, git-ignored; rule 120)
 ├── pyproject.toml                     ← the `simplex` entry point, pytest and ruff config
-├── docs/                              ← rules/ (these rule files), project-layer-spec.md, handover/, plans/
-├── subconscious/                      ← retired reasoning pieces, kept in archive/ for reading only
+├── docs/                              ← rules/ (these rule files), project-layer-spec.md
 ├── logs/                              ← job journals: conversation_ingest.log, memory_sweep.log (git-ignored; not the memory logs)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (it costs); the CI that runs is `simplex ci`
 ├── .claude/

@@ -42,7 +42,8 @@ included), test-only (a code file reached only from tests/), copy-of-rules,
 registry-names-missing, untracked-old, ignored-leftover, keep-expired.
 Folder rules, runtime paths and tracked keep entries: database/file_keep.json.
 Keeps on untracked paths live in the state file only: an untracked file name
-never reaches a committed file (SIMP-D2-172).
+never reaches a committed file (SIMP-D2-172). Such a local keep covers
+untracked paths only; a tracked file is judged by database/file_keep.json alone.
 
 Not seen: modules imported by a name built at run time (importlib with a
 variable), paths built from variables, a file named with a different letter
@@ -948,19 +949,25 @@ def _keeps(root: Path, keep: dict, state: dict) -> list:
 
 def _apply_keeps(cands: list, keeps: list, today: str) -> list:
     """Kept paths are hidden until review_by passes; then one keep-expired
-    candidate replaces their other rules."""
+    candidate replaces their other rules. A machine-local keep (tracked False:
+    the state file's local_keep) covers untracked candidates only: a tracked
+    file is judged by the committed keep file alone, the same on every machine
+    (the commit gate and the repo-wide test rest on this)."""
+    def covers(c, path, committed):
+        return _under(c.path, path) and (committed or not c.tracked)
+
     out, expired = [], {}
     for entry, tracked in keeps:
         path = _norm(entry.get("path", ""))
         if not path:
             continue
         if str(entry.get("review_by") or "") >= today:
-            cands = [c for c in cands if not _under(c.path, path)]
+            cands = [c for c in cands if not covers(c, path, tracked)]
         else:
             expired[path] = (entry, tracked)
     for path, (entry, tracked) in expired.items():
-        fired = sorted({c.rule for c in cands if _under(c.path, path)})
-        cands = [c for c in cands if not _under(c.path, path)]
+        fired = sorted({c.rule for c in cands if covers(c, path, tracked)})
+        cands = [c for c in cands if not covers(c, path, tracked)]
         now = f"; fires now: {', '.join(fired)}" if fired else "; no rule fires now"
         out.append(Candidate(path, "keep-expired",
                              f"kept until {entry.get('review_by')}: {entry.get('reason', '')}{now}", tracked))

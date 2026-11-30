@@ -324,6 +324,29 @@ def test_keep_goes_to_the_keep_file_for_tracked_and_to_the_state_for_untracked(t
     assert "private_scratch.txt" not in _cands(root) and f"{SKILLS}/orphan.py" not in _cands(root)
 
 
+def test_a_local_keep_never_covers_a_tracked_path(tmp_path):
+    """Ruling (piece 2): the scan, the commit gate and the repo-wide test judge a
+    tracked file by the committed keep file only; a machine-local keep covers
+    untracked paths, so a commit passes or fails the same on every machine."""
+    root = make_repo(tmp_path, {f"{SKILLS}/orphan.py": ""})
+    _write(root, "private_scratch.txt", "x")
+    _age(root / "private_scratch.txt", 30)
+    _write(root, f"{SKILLS}/staged.py", "")
+    _git(root, "add", f"{SKILLS}/staged.py")                       # staged: tracked from now on
+    local = [{"path": p, "reason": "mine", "review_by": "2099-01-01"}
+             for p in (f"{SKILLS}/orphan.py", f"{SKILLS}/staged.py", "private_scratch.txt")]
+    _write(root, fs.STATE_REL, json.dumps(dict(fs._empty_state(), local_keep=local)))
+    cands = _cands(root)
+    assert cands[f"{SKILLS}/orphan.py"].rule == "unreached" and cands[f"{SKILLS}/staged.py"].rule == "unreached"
+    assert "private_scratch.txt" not in cands
+    got = fs.unreached_among(root, [f"{SKILLS}/staged.py"])
+    assert [(c.path, c.rule) for c in got] == [(f"{SKILLS}/staged.py", "unreached")]
+    # an expired local keep on a tracked path does not replace its rule either
+    _write(root, fs.STATE_REL, json.dumps(dict(fs._empty_state(), local_keep=[
+        {"path": f"{SKILLS}/orphan.py", "reason": "mine", "review_by": "2000-01-01"}])))
+    assert (f"{SKILLS}/orphan.py", "unreached") in {(c.path, c.rule) for c in fs.scan(root)}
+
+
 def test_ids_are_never_reused_and_rejected_pairs_are_not_requeued(tmp_path):
     root = make_repo(tmp_path, {f"{SKILLS}/o1.py": "", f"{SKILLS}/o2.py": ""})
     fs.run(root)
@@ -736,6 +759,5 @@ def test_an_expired_keep_never_fails_the_repo_wide_check(tmp_path, monkeypatch):
     assert _blocking(cands) == []
 
 
-@pytest.mark.xfail(reason="SIMP-D2-233 piece 2 archives the backlog", strict=False)
 def test_every_tracked_file_is_reached_or_kept():
     assert _blocking(fs.scan(REPO_ROOT)) == []

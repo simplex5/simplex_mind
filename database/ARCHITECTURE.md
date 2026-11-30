@@ -89,12 +89,8 @@ Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, 
 - `memory_sweep.py` — weekly cron; `--approve` calls `retire_entry()` for user-approved candidates (SIMP-D2-102), otherwise read-only
 - `memory_recall.py` (hook) — the only hook write: bumps `last_accessed`/`access_count` and appends `memory_access_log`
 - `distiller.py` — `--approve` inserts candidates with `provenance='distiller'` and `authored_at` = the session's first message
-- `memory_post_run.py` — auto-called by orchestrator after each run:
-  1. Writes an `insight` entry summarising the run
-  2. Upserts a rolling-average `fact` entry for model performance
 - `embed_memory.py` — `store_embedding()` fills `embedding`/`embedding_model` (local fastembed `BAAI/bge-small-en-v1.5`, 384-dim; OpenAI fallback); `memory_write.py` auto-embeds each new entry
 - `memory_write.py --sync <date>` — `sync_log_to_db()` upserts `daily_logs`
-- `tickets/ticket_renumber.py` — rewrites legacy ticket ids in tags/content
 - `memory_tree.py` — `memory_nodes`, `node_keywords`, `memory_node_links` (`simplex memory tree add/move/merge/link/unlink`); `memory_write.py --path <node>` links a new entry (source `write`), a `--supersedes` write inherits the old entry's links, and any other write on a built tree is filed by `memory_tree.file_auto` (source `write`, SIMP-D1-147); `memory_tree_backfill.maintain` (the weekly upkeep in `memory_sweep.py`) adds nodes and links, and its grow step moves links out of `<scope>/unsorted` (link under the new node first, then unlink); memory_entries is never written
 
 ### Readers
@@ -140,17 +136,17 @@ does not apply the subject rule.
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
 simplex_mind's own `database/tickets.db` is the fallback used on `master` / no active project
 (prefix `SIMP`). Resolution order: explicit `--target` → prefix inference from ticket ID →
-active project (git branch) → brain DB. `ticket_migrate.py` is the historical one-time script
-that split the original shared DB into per-project databases; it is kept for reference only.
+active project (git branch) → brain DB. The original shared DB was split into per-project databases
+once; the one-time script that did it left the repo on 2026-11-30 (archived outside it).
 
 **Machine-scoped IDs:** ticket DBs and counters are per-machine, so IDs embed the machine's
 identifier (`<PREFIX>-<MACHINE>-NNN`, e.g. `SIMP-L1-042` — `L1` = laptop 1, `D1` = desktop 1)
 to stay globally unique. `NNN` is zero-padded to a 3-digit minimum, not a fixed width — the
 counter keeps counting past 999 (`SIMP-L1-1000`), and all parsing is digit-count-agnostic. The identifier comes from the top-level `machine:` key in the
-gitignored `projects.yaml`; minting fails loudly if it is unset. Legacy `PREFIX-NNN` IDs on a
-not-yet-migrated machine are converted in place (DBs, memory tags, daily logs) by the one-time
-`tickets/ticket_renumber.py` (`--dry-run` to preview). Legacy IDs in already-pushed git history
-are historical records and are not rewritten.
+gitignored `projects.yaml`; minting fails loudly if it is unset. Legacy `PREFIX-NNN` IDs were
+converted in place (DBs, memory tags, daily logs) once on each machine; the one-time script left the
+repo on 2026-11-30 (archived outside it). Legacy IDs in already-pushed git history are historical
+records and are not rewritten.
 
 ### Tables (identical schema in every ticket DB)
 
@@ -210,15 +206,12 @@ are historical records and are not rewritten.
 - `ticket_update.py` → `add_finding()` / `resolve_finding()` / `promote_finding()` (SIMP-D2-155) — findings on the ticket being worked; closure-guard rule 3 denies `pending_user_verification`/`done`/`wont_fix` while one is `open` (hooks.db reason `findings:open`); `promote_finding` mints an open agent_found bug (user_report when the finding was found by the user) with `split_from` set
 - `ticket_merge.py` → `merge_ticket()` / `unmerge_ticket()` — child becomes one finding on the parent and status `merged`; one transaction (`--dry-run` rolls it back); the parent inherits the child's unmet closure requirements
 - `checklist_new.py` — records the scaffolded checklist path (`checklist` column) and, with `--mark-user-facing`, the flag
-- `memory_post_run.py` → `_check_anomalies()` — auto-creates bug tickets for high fix-cycle files (with dedup against open tickets)
 - `memory/memory_write.py --ticket <ID>` — appends a cross-reference note via `ticket_db.append_note`
-- `tickets/ticket_renumber.py` — one-time legacy-id rewrite
 
 ### Readers
 
 - `ticket_list.py` — list/filter tickets (`--all-projects` iterates every project's DB; `--query` LIKE-searches title+description across all statuses, uncapped; `--next N`, `--subject`, `--epic`, `--group-by subject|epic`, `--epics` — SIMP-D2-155; order is priority, then `created_at`, then rowid)
 - `ticket_read.py` — read single ticket by ID, with its findings and merge pointer
-- `memory_post_run.py` — reads open tickets for dedup before creating new ones
 - `session_digest.py` — open/in-progress ticket summary at session start (count = uncapped `total`); open bugs by subject and the open-findings summary (SIMP-D2-155); open considerations by subject, left out of the open count (SIMP-D2-157); the `RESUME:` line, read from the newest note starting `HAND-OVER:` on an open, in-progress, blocked or parked ticket (SIMP-D1-079)
 - `checklist_new.py` — reads the ticket's `accepted_limit` findings into the scaffold's Known limits section
 - `scripts/statusline.sh` — read-only counts by status; `merged` is not active; open considerations are counted apart (SIMP-D2-157)
@@ -311,19 +304,6 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 - Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), `agent_usage.py` (`simplex agents`, read-only), `memory_recall.py --explain --eval` (`recall_log`, `recall_misses`, read-only), `memory/recall_eval.py` (`recall_log` and session stamps to set each sampled message's scope, read-only), `protocol_gate.py` (`agent_launches` for its delegation check, `commit` evidence for its clear-due check), same hooks for their own state
 
 The memory recall hook logs every invocation as `hook = memory_recall`, `check_name = invocation`, outcome `fired`/`skipped`/`degraded`; skip reasons include `short-or-command-prompt`, `task-notification` (SIMP-D2-020), `harness-prompt` (SIMP-D2-133, SIMP-D2-148), `no-match`. The agent guard logs `hook = agent_guard`, `check_name = invocation`: `fired` when it refuses, `skipped` otherwise, with reason `launch:<type>:<reason>` or `write:<type>:<reason>`, `ungated-tool` or `main-session`.
-
----
-
-## Data Flow (external PRD-driven pipeline — dormant unless such a project is active)
-
-```
-orchestrator run (external repo)
-    │
-    └─ memory_post_run.run()
-         ├─ _write_run_insight() ─────────► memory.db (memory_entries, type=insight)
-         ├─ _check_anomalies() ───────────► tickets.db (bug tickets, with dedup)
-         └─ _upsert_model_performance() ──► memory.db (memory_entries, type=fact)
-```
 
 ---
 

@@ -46,3 +46,6 @@ python3 src/utils/agent_skills/conversation/conversation_purge.py --older-than 9
 
 - A forced ingest re-reads every transcript still on disk, so a purged session comes back unless its
   JSONL file was deleted first (PRIVACY.md).
+- Take a backup (`simplex backup`) before any purge: without one a purge cannot be undone.
+- Only Claude Code transcripts are ingested. What a session in another agent decides reaches memory.db
+  and tickets only by being written there.

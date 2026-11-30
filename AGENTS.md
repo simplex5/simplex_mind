@@ -491,7 +491,7 @@ These work on simplex_mind's repo only; a project repo takes native git.
 - **A change updates, without asking, the documents that describe it:** the other instruction file
   (AGENTS.md for CLAUDE.md and the reverse), the rule file, `manifest.md`,
   `database/memory/systems.md`. Ask before updating any other documentation file that is not the
-  task's subject (README.md, SETUP files, PRIVACY.md, HUMAN_INSTRUCTIONS.md, AGENT_PROTOCOL.md,
+  task's subject (README.md, SETUP files, PRIVACY.md, HUMAN_INSTRUCTIONS.md,
   `database/ARCHITECTURE.md`).
 - **A new rule goes where it is needed:** in this file only when it applies to every reply or
   every task; otherwise in its rule file. State the rule; put its history in memory.db.

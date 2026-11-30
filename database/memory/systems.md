@@ -506,8 +506,8 @@ shows tokens per session, per agent and per ticket. A machine updated from befor
 A forced ingest re-reads every transcript still on disk, so a session removed with
 `simplex history purge` comes back unless its JSONL file was deleted first (PRIVACY.md).
 
-**Project layer, step C6: the project setting** (SIMP-D1-121, 2026-10-20; group plan
-`docs/plans/2026-10-19-project-layer-group-plan.md`, spec `docs/project-layer-spec.md` 1.7, 3.10, 4.4).
+**Project layer, step C6: the project setting** (SIMP-D1-121, 2026-10-20; the group plan, completed on
+2026-10-22 and archived outside the repo; spec `docs/project-layer-spec.md` 1.7, 3.10, 4.4).
 `project_resolver.get_active_project()` answers in order: the session's stamp in hooks.db (hooks pin
 their session with `use_session`), `SIMPLEX_PROJECT`, the local `active_project` in
 `database/config.json`, the brain branch. The SessionStart stamp records the project and the hook
@@ -612,15 +612,15 @@ prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <checks>; run sim
 
 **Subconscious** (retired 2026-10-27, SIMP-D2-197, user decision; why: its two live review pieces
 repeated CLAUDE.md's always-on "Before you send" items, and its weekly audit cost model calls every
-Sunday): context-triggered reasoning-piece injection, made of a piece library in the repo root
-`subconscious/` (SIMP-L1-019), a keyword-only UserPromptSubmit hook (`subconscious_recall.py`), a
+Sunday): context-triggered reasoning-piece injection, made of a piece library (SIMP-L1-019; retired
+on 2026-10-27 and archived outside the repo on 2026-11-30), a keyword-only UserPromptSubmit hook (`subconscious_recall.py`), a
 derived index with a personal keyword overlay (SIMP-D1-045/046), and from 2026-09-27 a weekly paid
 miss audit that labelled real prompts with headless `claude -p` and queued trigger proposals
 (SIMP-D2-130, which also moved corrections and bug reports to always-on CLAUDE.md rules). The
 engine, the hook, `simplex subconscious index|audit`, the cron line and
 `SimplexMind-SubconsciousAudit` task (the setup scripts now remove them), the digest's
 `## Subconscious` section, the protocol gate's candidates check and doctor's two checks were
-removed; every piece's text stays in `subconscious/archive/`, and the machine-local leftovers
+removed, and the machine-local leftovers
 (`subconscious_index.json`, `subconscious_audit_state.json`, `subconscious_keywords.json`,
 `logs/subconscious_audit*.log`) are read by nothing.
 
