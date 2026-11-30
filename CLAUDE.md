@@ -285,8 +285,9 @@ carry none.
 
 ### Findings and new tickets
 
-**What you find while working a ticket is a finding on that ticket, not a new ticket.** Record it
-when found, never in a batch at the end.
+**What you find while working a ticket is a finding on that ticket, not a new ticket.** A side
+measurement, a neighbouring case, a limit of the fix, something unexpected seen on the way: all
+findings. Record it when found, never in a batch at the end.
 
 1. **Relevance test**, only when the project's ref file names placeholder content:
    - A user of the final product would meet it whatever replaces the placeholder: a bug, go to step 2.
