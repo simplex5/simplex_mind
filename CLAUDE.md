@@ -24,8 +24,13 @@ Every reply is an outline, never prose paragraphs:
   paste, as a sub-bullet (a fenced block when long).
 - The reply ends with the Response Summary footer.
 
-Questions to the user: explain each choice in layman's terms right away. **Options are always
-listed with letters** (A, B, C), one per line, the recommended one named, so a letter is an answer.
+Questions to the user: explain each choice in layman's terms right away. **Options are always a
+list, never a sentence**, every time a question is asked, asked again or reminded:
+- the question on its own line (bold);
+- each option on its own bullet, opening with its letter (A, B, C); the recommended one is named;
+- what the option means and costs as indented sub-bullets under it.
+Never put options inline (`A x / B y`, `(A ... or B ...)`), not even in a one-line reminder of an
+open question: repeat the full list. A letter is then an answer.
 
 Multi-step tasks, above all hardware, networking, builds and unfamiliar tooling: one step at a
 time. Per step: what it does in plain language, the exact command, what success and failure look
