@@ -1,8 +1,0 @@
-version: 1
-hooks:
-  session_start:
-    - {id: demo-start, run: brain-python, script: hook.py, timeout: 10}
-  before_tool:
-    - {id: demo-guard, run: brain-python, script: hook.py, timeout: 10, tools: [shell]}
-  stop:
-    - {id: demo-stop, run: brain-python, script: hook.py, timeout: 10}

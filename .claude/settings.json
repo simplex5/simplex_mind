@@ -137,6 +137,17 @@
         ]
       },
       {
+        "matcher": "Bash|PowerShell|Monitor|Agent|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rule_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rule_guard.py\" ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "",
         "hooks": [
           {

@@ -192,7 +192,7 @@ ok "venv/ ready — $("$PY" -c 'import sys; print(sys.version.split()[0])' | noc
 # ── 5. projects.yaml ────────────────────────────────────────────────────────
 step "4/9  projects.yaml (local, gitignored)"
 if [ ! -f projects.yaml ]; then
-    printf '# Local config: gitignored, never committed. See CLAUDE.md "Project Navigation".\nmachine: %s\nprojects: {}\n' \
+    printf '# Local config: gitignored, never committed. See docs/rules/120-projects.md.\nmachine: %s\nprojects: {}\n' \
         "$machine" > projects.yaml
     ok "created with machine: $machine and no projects"
 elif [ -z "$existing_machine" ]; then

@@ -350,6 +350,9 @@ MODE_HOOK = "mode"
 # read and cleared by doctor_stop. Its own row: set_state replaces a whole blob,
 # so a flag inside the ticket_gate row would be lost to a concurrent write.
 BRAIN_EDIT_HOOK = "brain_edit"
+# The rule files read this session (SIMP-D2-223): one row per rule file, hook "rule_read:<rule id>",
+# state the UTC time of its latest whole read. Set by evidence_capture, read by rule_guard.
+RULE_READ_HOOK = "rule_read"
 # One Claude Code process (a terminal tab), SIMP-D2-211: one row per process,
 # session_id "pid-<CLAUDE_PID>", state {"current": "<project>" or "",
 # "pending": "<project>" or ""}. `current` is the project of the tab's latest

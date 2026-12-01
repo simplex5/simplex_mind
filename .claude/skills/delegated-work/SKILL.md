@@ -16,14 +16,8 @@ re-review on the top model setting.
 
 ## The record (SIMP-D1-079)
 
-| What happens | Recorded at that moment in |
-|---|---|
-| The ticket is sized | `--size` on the ticket and a note with the one-line reason |
-| An agent is dispatched or resumed (its id, scratch folder, base) | a note on its work ticket |
-| A piece is complete | the ticket's status and a note; git has the commits |
-| A finding is deferred or parked | a finding on the work ticket, or its own ticket when entirely new |
-| A ruling is made for the user | memory.db (`--type decision --ticket <ID>`, with what it costs if wrong) and a ticket note |
-| A brief, a report, a diff package, evidence | a file in the scratch folder, named in the ticket note |
+What is recorded where, at the moment it happens, is the table under "The record" in
+`docs/rules/420-delegated-work.md`; sizing the ticket is recorded as section 1 below says.
 
 No progress file, ledger or report is ever the record of what is owed or decided. Files in
 the scratch folder are papers: losing them loses no decision and no debt.
@@ -231,7 +225,7 @@ with what it costs if wrong. The list comes from memory.db, not from recollectio
 
 ## 7. Hardening a fast build (SIMP-D1-208, user decisions 2026-11-05)
 
-A fast build (CLAUDE.md, "Fast mode") is code no one has checked: the ticket carries `--fast <sha>`,
+A fast build (rule file 420, "Fast mode") is code no one has checked: the ticket carries `--fast <sha>`,
 the code sits on `fast/<ID>-<slug>` in a worktree in the scratch folder (`<repo>/.work/<ID>/tree`), and the `prototyper`'s short report says what it built and what
 is rough. The user said "keep it". Their words are now the acceptance test.
 

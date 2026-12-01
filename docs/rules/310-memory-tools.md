@@ -1,0 +1,93 @@
+# 310 Memory tools: routing, recall, write, scopes, tree, supersede, retire, search
+
+Rule file 310 of the index in CLAUDE.md. Read it whole before the work it covers. How each tool
+works inside is in `src/utils/agent_skills/manifest.md` (look it up, do not read it whole).
+
+## Which memory
+
+- Claude Code's own auto-memory (`~/.claude/projects/<dir>/memory/`) holds agent-workflow notes only:
+  tool quirks, how to operate.
+- memory.db, through `memory_write.py`, holds every project fact, decision, user correction, preference
+  and shipped system, written when it happens and before any report.
+- Test: if you would have to re-read a document to know what was decided, it goes to memory.db first.
+- Reports, checklists and summaries are outputs, never state. Never re-read one to rebuild decisions,
+  queues or blockers: those live in memory.db and tickets.db.
+- The `protocol_gate.py` hook demands a write when this slips (auto-memory used instead, a preference or
+  correction not saved, the 5-ticket summary overdue) and raises other demands, for example pending
+  queues, drift, an unread ref file, a diagnosis reframe not yet told, agent launches with no ticket
+  write since, or a large context after a finished piece. Its demands are not optional.
+  `[protocol-gate degraded: <check> failed]`: run `doctor.py`.
+
+## Recall
+
+- Session start runs no memory command: the digest carries recent decisions, and the
+  `memory_recall.py` hook injects up to four matching memories per prompt, each once per session,
+  shown as `[memory-recall: <id> topic]`.
+- Injected memories are recorded background. Check anything that may have changed, and still search
+  when the request depends on a past decision the hook did not show.
+- It skips the harness's own messages (a finished subagent's `<task-notification>`, the usage-limit
+  continuation prompts), prompts under 5 words and slash commands. It never injects an `event` entry
+  older than 14 days.
+- `simplex memory explain "<prompt>"` replays what recall would choose, read-only.
+- A memory that should have been shown and was not is a miss: `simplex memory miss <ID>`.
+  `simplex memory explain --eval` replays every logged miss.
+
+## Write
+
+```bash
+python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
+    --type <fact|preference|event|insight|task|relationship|decision> --importance <1-10> [--ticket PROJ-L1-042]
+```
+
+- `--type note` goes to the daily log only, never to memory.db, and is never recalled. Use a real type.
+- Check that a write landed with `memory_read.py --id <ID>` or a search, never by grepping
+  `memory_read.py --format markdown`: the daily log can hold a line the database refused.
+- `--authored <DATE>` dates a fact by when it was decided, not when it was filed.
+
+## Scopes and stores
+
+- Every memory has a scope: a project's name, `simplex_mind` (brain development) or `you` (rules about how
+  the user works, true everywhere). A write takes the session's scope: the active project, else
+  `simplex_mind`. `--scope you` or `--scope <project>` names another; `--scope global` is refused.
+- Stores: a project's `<project>/database/memory.db`, simplex_mind's `database/memory.db`, `you` in
+  `database/memory/you.db`. Until `simplex memory split --apply` has run on a computer, every scope is
+  in the one combined file `database/memory/memory.db`.
+- Listings (the digest, MEMORY.md, `memory_read.py --include-db`) show the session's scope plus `you`;
+  recall and search read every scope.
+- Ids are text: `<PREFIX>-M-<MACHINE>-NNN` (`SIMP-M-..` for simplex_mind, `USER-M-..` for `you`), shown
+  without `#`. An old number (`471`) still resolves on the computer that wrote it.
+
+## Supersede, retire, restore
+
+- A fact that replaces an earlier one: `--supersedes <ID>`. The old row closes in the same write. With no
+  `--scope` the new one takes the old one's scope; with `--scope` it may move, except out of a
+  `commit_db` project's store into one that is not synced (refused; write it in the project's scope).
+- A fact that stopped being true: `simplex memory retire <ID> --reason "..."`.
+  `simplex memory restore <ID> --reason "..."` reverses a retire or a supersede. Nothing is deleted;
+  `memory_read.py --id <ID>` shows the chain.
+- Every plain write is checked against active entries it can see: 0.85 coverage or more is REFUSED, and
+  the message names the only exits (`--supersedes <ID>`, `--supersedes <ID> --scope you`,
+  `--allow-duplicate`); 0.6 to 0.85 warns and writes.
+
+## The memory tree
+
+- Memories hang under context nodes (`<scope>/<context>/<sub-context>`, at most three levels below the
+  scope root). No person and no agent sorts them: each write is filed automatically and prints
+  `FILED under <path> (auto, …)`; below a 0.60 match it goes to `<scope>/unsorted`.
+  `memory_write.py --path <node>` overrides it (repeatable, checked before the write). A memory links
+  only under its own scope's nodes.
+- The weekly memory sweep does the upkeep (`simplex memory tree maintain` runs it now): files what is
+  unplaced, grows new nodes out of 3 or more alike memories in `unsorted`, and builds a machine's first
+  tree. Nothing is deleted; a merged node is deactivated.
+- `simplex memory tree` manages nodes (`show`, `add`, `move`, `merge`, `link`, `unlink`, `keywords`).
+  `show`, `keywords`, `draft` and `apply` take `--db <copy>` and refuse the live database.
+- `simplex memory battery` replays labelled recall cases under named scoring settings on such a copy, so
+  a setting is chosen from a controlled comparison.
+
+## Search and sync
+
+```bash
+python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/memory_read.py --id SIMP-M-D1-217      # one entry and its supersede chain
+python3 src/utils/agent_skills/memory/memory_sync.py [--dry-run]             # regenerate MEMORY.md from the database
+```

@@ -50,7 +50,11 @@ Agent (a launch):
 - Every decision is one row in hooks.db `agent_launches` (type, the ticket ids
   named in the launch, the model and effort the file sets, launched/refused), so
   agent use can be seen afterwards (`simplex agents`) and the protocol gate can
-  count launches against ticket writes.
+  count launches against ticket writes. rule_guard.py runs beside this hook on the
+  same call: a launch allowed here that it will refuse (a rule file unread,
+  `rule_guard.unread_rule_files`) is logged `refused`, reason `rule-guard:<ids>`;
+  this hook prints and denies nothing for it, and a failure to ask logs `launched`
+  (SIMP-D2-223).
 
 Write (inside a subagent):
 - DENIED, first and for every agent type, when the file name is a report name
@@ -669,6 +673,27 @@ def _tickets(*texts):
     return ",".join(seen[:MAX_TICKETS]) or None
 
 
+def _rule_guard_refusal(data: dict, tool_input: dict, outcome: str, reason: str):
+    """(outcome, reason) for the launch row of a launch this hook allows (SIMP-D2-223, fix
+    round 2): rule_guard runs beside this hook on the same Agent call and refuses it when a
+    rule file it needs is unread, so the row says `refused`, reason `rule-guard:<ids>`
+    (rule_guard prints the one denial; this hook prints and denies nothing). One decision
+    in one place: rule_guard.unread_rule_files. An import or a call that raises leaves the
+    row `launched` as before."""
+    try:
+        try:
+            from . import rule_guard
+        except ImportError:
+            import rule_guard
+        unread = rule_guard.unread_rule_files(data.get("session_id"), "Agent", tool_input,
+                                              data.get("agent_type"), data.get("cwd"))
+        if unread:
+            return "refused", "rule-guard:" + ",".join(rule_guard.rule_ids(unread))
+    except Exception:
+        pass
+    return outcome, reason
+
+
 def _deny(marker: str, message: str) -> None:
     print(json.dumps({
         "systemMessage": marker,
@@ -718,9 +743,11 @@ def main() -> int:
             d = decide_launch(tool_input, definitions, current=_current, ticket_size=ticket_size,
                               ticket_fast=ticket_fast, roots=review_package.work_roots,
                               cwd=data.get("cwd") or ".")
+            outcome, reason = ("launched" if d["kind"] == "allow" else "refused"), d["reason"]
+            if d["kind"] == "allow":
+                outcome, reason = _rule_guard_refusal(data, tool_input, outcome, reason)
             hook_state.log_launch(
-                session_id, d["agent_type"],
-                "launched" if d["kind"] == "allow" else "refused", reason=d["reason"],
+                session_id, d["agent_type"], outcome, reason=reason,
                 ticket=_tickets(tool_input.get("description"), tool_input.get("prompt")),
                 model=d["model"], effort=d["effort"],
                 tool_use_id=data.get("tool_use_id"), description=tool_input.get("description"))

@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Fourteen checks per prompt, read-only on every protocol database:
+Fifteen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -58,6 +58,10 @@ Fourteen checks per prompt, read-only on every protocol database:
    with the user's first request and loses.
 8. Pending retire candidates — the weekly memory sweep queued entries to
    retire (SIMP-D2-102); re-surfaced once per session, never applied.
+8b. Pending file candidates — the weekly file sweep (chained to the memory
+   sweep, SIMP-D2-233) queued files nothing uses; re-surfaced once per
+   session as a demand for the file proposal table (rule 640). Reads
+   database/file_sweep_state.json directly, never imports file_sweep.
 9. Preference / correction detector (SIMP-D2-095) — the user's own words
    match a directive shape ("from now on", "i'd prefer", "stop doing",
    "don't push …", "you keep …") -> demand the memory.db write now; on the
@@ -104,7 +108,7 @@ Guarantees:
   event log, replacing the leaked temp-dir JSON files (SIMP-D2-038).
 - Throttled: the cadence nag repeats at most every CADENCE_NAG_EVERY prompts
   while the condition holds, the delegation demand every DELEGATION_NAG_EVERY;
-  the distiller, sweep and substitution nags once per session; clear-due
+  the distiller, sweep, file sweep and substitution nags once per session; clear-due
   once per completed piece.
 - Background-task notifications and harness-sent prompts are not the user's
   turn (SIMP-D2-148): the gate returns before loading its state, so they count
@@ -156,6 +160,8 @@ except ImportError:
 MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
 DISTILLER_STATE = _REPO_ROOT / "database" / "memory" / "distiller_state.json"
 SWEEP_STATE = _REPO_ROOT / "database" / "memory" / "memory_sweep_state.json"
+# file_sweep.STATE_PATH, read here directly: the gate never imports the scanner
+FILE_SWEEP_STATE = _REPO_ROOT / "database" / "file_sweep_state.json"
 
 CADENCE_THRESHOLD = 5        # resolved tickets since last memory write that trigger the nag
 CADENCE_NAG_EVERY = 10       # min prompts between repeated cadence nags
@@ -316,6 +322,27 @@ def check_sweep(state: dict) -> str:
         f"retirement by the weekly sweep. Render the MANDATORY proposal table for the user "
         f"this session (simplex memory sweep --review --json, then --approve/--reject <id|all>) "
         f"— nothing is retired until the user approves; simplex memory restore reverses a mistake."
+    )
+
+
+def check_file_sweep(state: dict) -> str:
+    """Pending file candidates from the weekly file sweep (SIMP-D2-233) -> surface
+    them, once per session. Reads the state file itself (file_sweep.pending_count's
+    logic) so the scanner is never imported on a prompt."""
+    if "file_sweep" in state["once"]:
+        return ""
+    if not FILE_SWEEP_STATE.exists():
+        return ""  # the file sweep never ran on this machine
+    pending = json.loads(FILE_SWEEP_STATE.read_text(encoding="utf-8")).get("pending") or []
+    if not pending:
+        return ""
+    state["once"].append("file_sweep")
+    return (
+        f"- PENDING FILE CANDIDATES: {len(pending)} files in simplex_mind look unused (weekly file "
+        f"sweep). Render the MANDATORY file proposal table for the user this session (rule 640: "
+        f"simplex files review --json, then simplex files resolve <ids> --archive | --keep "
+        f"\"<reason>\" --until <date> | --reject) — nothing leaves the repo until the user decides; "
+        f"archived files go to simplex_archive outside the repo, never deleted."
     )
 
 
@@ -1057,6 +1084,7 @@ def main() -> int:
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
         ("distiller", lambda: check_distiller(state)),
         ("sweep", lambda: check_sweep(state)),
+        ("file_sweep", lambda: check_file_sweep(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active, session_id)),

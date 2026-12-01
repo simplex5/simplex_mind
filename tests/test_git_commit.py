@@ -2,6 +2,7 @@
 .claude/skills are framework content and get staged; anything untracked that
 is NOT staged is listed BEFORE the commit so a commit message can never claim
 content the commit lacks."""
+import json
 import subprocess
 from types import SimpleNamespace
 
@@ -20,6 +21,9 @@ def repo(tmp_path, monkeypatch):
     (root / "src").mkdir()
     (root / "src" / "tool.py").write_text("x = 1\n", encoding="utf-8")
     monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    # this repo has no roots, so the file gate would refuse every new file; its own
+    # tests (test_git_commit.py, "file gate") build a repo where it runs
+    monkeypatch.setattr(git_commit, "_file_gate", lambda added: [])
     return root
 
 
@@ -98,6 +102,17 @@ def test_git_add_other_failure_exits_cleanly(repo, monkeypatch, capsys):
     assert exc.value.code == 1 and len(calls) == 1
     err = capsys.readouterr().err
     assert "[git_commit] git add failed (exit 128): fatal: pathspec 'nope'" in err
+
+
+def test_git_add_takes_a_bracketed_name_literally(repo):
+    """Final review (older): `--paths "notes[1].md"` stages that file only, never
+    a sibling the bracket would match as a glob."""
+    (repo / "notes[1].md").write_text("one\n", encoding="utf-8")
+    (repo / "notes1.md").write_text("sibling\n", encoding="utf-8")
+    git_commit._git_add(["notes[1].md"])
+    staged = subprocess.run(["git", "diff", "--cached", "--name-only", "-z"], cwd=repo,
+                            capture_output=True, text=True).stdout.split("\0")
+    assert [p for p in staged if p] == ["notes[1].md"]
 
 
 def test_git_add_lock_persisting_exits_cleanly(repo, monkeypatch, capsys):
@@ -182,3 +197,139 @@ def test_merge_master_runs_the_command_it_builds(repo, monkeypatch, capsys):
     assert exc.value.code == 1
     assert ran == [[git_commit.sys.executable, "-m", "pytest", "-n", "auto"]]
     assert "pytest failed" in capsys.readouterr().err
+
+
+# ── SIMP-D2-233: the file gate, and commits of paths the archive mover removed ──
+
+KEEP_REL = "database/file_keep.json"
+
+
+def _keep(root, keep=()):
+    data = {"version": 1, "folders": [{"path": "tests/", "reason": "run by pytest"}],
+            "runtime": ["database/"], "keep": list(keep)}
+    (root / KEEP_REL).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def brain(tmp_path, monkeypatch):
+    """A committed repo with the doc roots and a keep file; the gate runs live."""
+    root = tmp_path / "brain"
+    (root / "database").mkdir(parents=True)
+    for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"],
+                 ["config", "core.autocrlf", "false"]):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    for name in ("README.md", "CLAUDE.md", "AGENTS.md"):
+        (root / name).write_text("# doc\n", encoding="utf-8")
+    (root / ".gitignore").write_text("database/*\n!database/file_keep.json\n", encoding="utf-8")
+    _keep(root)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=root, check=True)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    return root
+
+
+def _head(root):
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+
+
+def _write(root, rel, text="x\n"):
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def test_file_gate_refuses_a_new_file_nothing_uses_and_names_both_exits(brain, capsys):
+    _write(brain, "src/utils/agent_skills/orphan.py")
+    _write(brain, "scratch_unused.txt")                       # untracked, never named by the gate
+    before = _head(brain)
+    with pytest.raises(SystemExit) as exc:
+        _commit("add orphan", paths=["src/utils/agent_skills/orphan.py"])
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert ("[git_commit] REFUSED src/utils/agent_skills/orphan.py: unreached - "
+            "no root, import or path string reaches it") in err
+    assert "simplex files resolve" in err and KEEP_REL in err                       # way out 1: a keep entry
+    assert "link it from a live doc, import it, or name it from a hook" in err       # way out 2: a user
+    assert "scratch_unused" not in err
+    assert _head(brain) == before
+    assert "src/utils/agent_skills/orphan.py" in subprocess.run(
+        ["git", "diff", "--cached", "--name-only"], cwd=brain, capture_output=True, text=True).stdout
+
+
+def test_file_gate_passes_a_new_doc_a_live_doc_links(brain):
+    _write(brain, "docs/guide.md", "# guide\n")
+    _write(brain, "README.md", "# doc\n\nSee [the guide](docs/guide.md).\n")
+    _commit("add guide", paths=["docs/guide.md", "README.md"])
+    assert "docs/guide.md" in _tracked(brain)
+
+
+def test_file_gate_passes_a_kept_file_and_an_expired_keep_is_no_refusal(brain):
+    _keep(brain, [{"path": "notes/kept.txt", "reason": "r", "review_by": "2999-01-01"},
+                  {"path": "notes/old.txt", "reason": "r", "review_by": "2000-01-01"}])
+    _write(brain, "notes/kept.txt")
+    _commit("add kept", paths=["notes/kept.txt", KEEP_REL])
+    _write(brain, "notes/old.txt")
+    _commit("add expired-kept", paths=["notes/old.txt"])
+    assert {"notes/kept.txt", "notes/old.txt"} <= _tracked(brain)
+
+
+def test_file_gate_refuses_only_unused_files(brain, monkeypatch):
+    """Final review important 1 (ruling): the gate refuses unreached, doc-only and
+    test-only; a sweep-only rule (copy-of-rules, registry-names-missing,
+    keep-expired) is never a commit failure."""
+    import file_sweep
+    rows = [file_sweep.Candidate(f"f_{rule}.md", rule, "why", True) for rule in file_sweep.RULES]
+    monkeypatch.setattr(file_sweep, "unreached_among", lambda root, paths: rows)
+    refused = git_commit._file_gate(["anything.md"])
+    assert [line.split(":")[0] for line in refused] == [
+        "REFUSED f_unreached.md", "REFUSED f_doc-only.md", "REFUSED f_test-only.md"]
+
+
+def test_file_gate_ignores_a_machine_local_keep(brain, capsys):
+    """Only the committed keep file lets a new file through: a local keep in this
+    machine's state file would pass here and fail the repo-wide test elsewhere."""
+    (brain / "database" / "file_sweep_state.json").write_text(json.dumps({"local_keep": [
+        {"path": "notes/local.txt", "reason": "mine", "review_by": "2999-01-01"}]}), encoding="utf-8")
+    _write(brain, "notes/local.txt")
+    with pytest.raises(SystemExit):
+        _commit("add it", paths=["notes/local.txt"])
+    assert "REFUSED notes/local.txt: unreached" in capsys.readouterr().err
+
+
+def test_file_gate_asks_about_the_new_path_of_a_moved_file(brain, capsys):
+    _keep(brain, [{"path": "notes/kept.txt", "reason": "r", "review_by": "2999-01-01"}])
+    _write(brain, "notes/kept.txt")
+    _commit("add kept", paths=["notes/kept.txt", KEEP_REL])
+    subprocess.run(["git", "mv", "notes/kept.txt", "notes/moved.txt"], cwd=brain, check=True)
+    with pytest.raises(SystemExit):
+        _commit("move it", paths=["notes/moved.txt"])
+    assert "REFUSED notes/moved.txt: unreached" in capsys.readouterr().err
+
+
+def test_file_gate_degraded_when_the_scan_fails_and_the_commit_goes_on(brain, capsys):
+    (brain / KEEP_REL).write_text("{not json", encoding="utf-8")       # the scan cannot load its keep file
+    _write(brain, "src/utils/agent_skills/orphan.py")
+    _commit("add orphan", paths=["src/utils/agent_skills/orphan.py"])
+    out = capsys.readouterr().out
+    assert "[file-gate degraded: JSONDecodeError: " in out
+    assert "src/utils/agent_skills/orphan.py" in _tracked(brain)
+
+
+def test_a_removal_only_commit_is_not_scanned_and_takes_a_git_rm_path(brain, monkeypatch, capsys):
+    import file_sweep
+    asked = []
+    monkeypatch.setattr(file_sweep, "unreached_among", lambda root, paths: asked.append(paths) or [])
+    subprocess.run(["git", "rm", "-q", "--", "AGENTS.md"], cwd=brain, check=True)   # as the archive mover does
+    _commit("archive AGENTS.md", paths=["AGENTS.md"])
+    assert "AGENTS.md" not in _tracked(brain) and asked == []
+    assert "[git_commit] AGENTS.md: removal already staged" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as exc:                     # a path that never existed still fails
+        _commit("nothing", paths=["never-was.md"])
+    assert exc.value.code == 1
+
+
+def test_a_plain_commit_stages_the_keep_file(brain):
+    _keep(brain, [{"path": "x.txt", "reason": "r", "review_by": "2999-01-01"}])
+    _commit("keep x")
+    shown = subprocess.run(["git", "show", f"HEAD:{KEEP_REL}"], cwd=brain, capture_output=True, text=True).stdout
+    assert '"x.txt"' in shown

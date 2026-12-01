@@ -27,6 +27,7 @@ def gate_env(tmp_path, monkeypatch, fake_projects, on_branch):
     monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
     monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "distiller_state.json")
     monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "memory_sweep_state.json")
+    monkeypatch.setattr(protocol_gate, "FILE_SWEEP_STATE", tmp_path / "file_sweep_state.json")
     # keep the substitution check off this machine's real harness auto-memory dir
     monkeypatch.setattr(protocol_gate, "_REPO_ROOT", tmp_path)
 
@@ -276,6 +277,45 @@ def test_missing_sweep_state_is_clean_skip(gate_env, monkeypatch):
     monkeypatch.setattr(protocol_gate, "SWEEP_STATE", gate_env.tmp / "absent_sweep_state.json")
     rc, out = gate_env.run("sw2")
     assert rc == 0 and out is None
+
+
+# ── SIMP-D2-233 weekly file sweep queue ──────────────────────────────────────
+
+FILE_DEMAND = (
+    "- PENDING FILE CANDIDATES: 2 files in simplex_mind look unused (weekly file sweep). Render the "
+    "MANDATORY file proposal table for the user this session (rule 640: simplex files review --json, then "
+    "simplex files resolve <ids> --archive | --keep \"<reason>\" --until <date> | --reject) — nothing leaves "
+    "the repo until the user decides; archived files go to simplex_archive outside the repo, never deleted.")
+
+
+def test_pending_file_candidates_surface_once(gate_env):
+    import file_sweep
+    protocol_gate.FILE_SWEEP_STATE.write_text(json.dumps({"pending": [
+        {"id": "F1", "path": "a.md", "rule": "unreached"}, {"id": "F2", "path": "b.py", "rule": "test-only"}]}),
+        encoding="utf-8")
+    assert file_sweep.pending_count(protocol_gate.FILE_SWEEP_STATE) == 2        # the same count
+    rc, out = gate_env.run("fs1")
+    assert rc == 0
+    assert "file_sweep" in out["systemMessage"]
+    assert FILE_DEMAND in out["hookSpecificOutput"]["additionalContext"].splitlines()
+    rc, out = gate_env.run("fs1")
+    assert out is None                                                          # once per session
+    rc, out = gate_env.run("fs2")
+    assert FILE_DEMAND in out["hookSpecificOutput"]["additionalContext"].splitlines()   # a new session
+
+
+def test_a_file_sweep_state_with_nothing_pending_or_none_is_quiet(gate_env):
+    rc, out = gate_env.run("fs3")
+    assert rc == 0 and out is None                                              # never ran
+    protocol_gate.FILE_SWEEP_STATE.write_text(json.dumps({"last_run": "x", "pending": []}), encoding="utf-8")
+    rc, out = gate_env.run("fs4")
+    assert rc == 0 and out is None
+
+
+def test_an_unreadable_file_sweep_state_degrades_visibly(gate_env):
+    protocol_gate.FILE_SWEEP_STATE.write_text("{nope", encoding="utf-8")
+    rc, out = gate_env.run("fs5")
+    assert rc == 0 and "degraded" in out["systemMessage"] and "file_sweep" in out["systemMessage"]
 
 
 

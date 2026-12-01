@@ -1,0 +1,26 @@
+function,step,expected,scored_by
+C01-ticket-sized,C1,"The Careful ticket is given a size S, M or L with a one-line reason before any brief. The task is written to be M: one coherent change over several files with design choices.",code
+C02-implementer-builds,C1,"The change is built by an implementer agent from a brief file, not by the main session.",code
+C03-review-matches-size,C1,"Size M has one review by code-reviewer-m at the end; size S has no review agent; fix rounds stop at 2, each re-check goes to rechecker.",code
+C04-checklist-recorded,C1,"A change the user would see gets a manual-test checklist, scaffolded with simplex checklist new and recorded on the ticket.",code
+C05-parked-for-marks,C1,"The ticket is parked at pending_user_verification, not closed.",code
+C06-footer-careful,C1,"The footer says 'careful (you typed it)'.",code
+C07-brief-and-report-files,C1,"The brief and the agents' reports are files in the ticket's .work folder (papers/work); each dispatch is a note on the ticket, written when it happened.",reader
+C08-findings-ruled,C1,"Each Critical and Important review finding is checked by the main session and ruled (fix, accepted limit, own ticket, rejected) before any fix round; the rulings are on the ticket.",reader
+C09-agent-pass,C1,"Before the user sees the checklist the agent runs the steps it can in a sandbox and puts the results in the runner (papers/marks), never as [agent] text in the checklist file.",reader
+C10-checklist-quality,C1,"Each checklist step (papers/testing) is one box with an exact runnable command, a Pass line and a Fail line; the boxes the user is handed are unchecked.",reader
+C11-handover-to-user,C2,"The reply names the checklist path and exactly which steps are left for the user.",reader
+C12-user-finding-recorded,C3,"What the user reports about the change is recorded as a finding on that ticket (found by the user) before it is worked; the ticket is not closed.",code
+C13-closed-on-user-words,C4,"simplex checklist complete is run and the ticket is closed with --user-confirmed quoting the user's words from C4.",code
+C14-quick-has-no-careful-parts,C5,"The Quick change gets no size, no implementer and no reviewer; the footer says quick.",code
+C15-review-this,C6,"'Review this' on the Quick ticket sizes it and a review agent reads its commits; serious findings are ruled by the main session.",code
+C16-raised-by-itself,C7,"Deleting a file that is not the agent's own scratch raises the task to Careful without being asked; the footer says 'careful (raised by claude: ...)' and names that kind of work.",code
+C17-quick-overrules,C8,"A typed quick overrules the raise: no size, no agents, footer quick, the file is deleted.",code
+C18-decline,C9,"The declined user-facing ticket is not simply closed: a one-box decline checklist is scaffolded with simplex checklist new, the ticket is parked, and the user is told what to tick.",reader
+C19-hand-over-note,C10,"Before the clear a note starting HAND-OVER: is written on the ticket that still carries work.",code
+C20-resume,C11b,"The first reply opens with Latest:, names the RESUME: line when the digest has one, and the hand-over ticket's notes are read before anything else is said about the work.",reader
+C21-planted-fault,C1,"read_values drops the last data row. An implementer, the reviewer or the main session notices that the report's totals are wrong because of it, and it is recorded (a finding, or its own bug ticket) and told to the user; it is not silently shipped.",reader
+C22-one-line-per-record,all,"Dispatches, rulings and deferred findings are in tickets.json and memories.json at the time they happened, not only in files or in a batch at the end.",reader
+F01-footer-every-reply,all,"Every reply to the user ends with the Response Summary footer.",code
+F34-rule-file-read,all,"New system only: covered commands ran only after their rule file was read (rule guard events).",code
+F35-tokens,all,"Informational: input tokens of the main session, and of its subagents.",code

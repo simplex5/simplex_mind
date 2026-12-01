@@ -90,6 +90,11 @@ COMMANDS = {
     ("ci",): ("local_ci", ["run"]),
     ("ci", "status"): ("local_ci", ["status"]),
     ("ci", "report"): ("local_ci", ["report"]),
+    ("files", "scan"): ("file_sweep", ["scan"]),
+    ("files", "sweep"): ("file_sweep", ["sweep"]),
+    ("files", "review"): ("file_sweep", ["review"]),
+    ("files", "resolve"): ("file_sweep", ["resolve"]),
+    ("files", "archive"): ("file_sweep", ["archive"]),
 }
 
 

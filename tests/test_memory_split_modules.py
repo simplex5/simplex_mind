@@ -731,34 +731,12 @@ def test_init_creates_the_brains_store_beside_a_stray_empty_old_file(fake_projec
     assert (root / "database" / "memory.db").is_file() and (mem_dir / "memory.db").stat().st_size == 0
 
 
-def test_ticket_renumber_rewrites_every_store(split, monkeypatch, capsys):
-    from tickets import ticket_renumber
-    a = _add("alpha closed ALPH-12 last week", scope="alpha")
-    y = _add("the user asked about ALPH-12 twice", scope="you")
-    tickets = split.tmp / "tickets.db"
-    con = sqlite3.connect(tickets)
-    con.execute("CREATE TABLE tickets (id TEXT PRIMARY KEY, notes TEXT)")
-    con.execute("INSERT INTO tickets VALUES ('ALPH-12', NULL)")
-    con.commit()
-    con.close()
-    monkeypatch.setattr(ticket_renumber, "get_machine_id", lambda: "T9")
-    monkeypatch.setattr(ticket_renumber, "build_mapping", lambda machine: {str(tickets): {"ALPH-12": "ALPH-T9-12"}})
-    monkeypatch.setattr(ticket_renumber, "_LOGS_DIR", split.tmp / "no-logs")
-    assert ticket_renumber.migrate() == 0
-    assert _rows(split.store("alpha"), "SELECT content FROM memory_entries WHERE id = ?", (a,)) == [
-        ("alpha closed ALPH-T9-12 last week",)]
-    assert _rows(split.store("you"), "SELECT content FROM memory_entries WHERE id = ?", (y,)) == [
-        ("the user asked about ALPH-T9-12 twice",)]
-    out = capsys.readouterr().out
-    assert f"Updated {split.store('alpha')} (1 entries)" in out and f"Updated {split.store('you')} (1 entries)" in out
-
-
 # --- a fresh clone: split from the start (ruling memory #672) ------------------
 
 def test_a_fresh_clone_bootstraps_and_runs_digest_recall_and_writes_in_the_split_layout(tmp_path):
     """bootstrap's own steps on a copy of the tools with no memory database:
     init, init --mark-onboarded, the tree upkeep, then doctor's memory checks
-    pass; a memory write, a post-run insight, one session-start digest and
+    pass; a memory write, one session-start digest and
     one recall hook run work, each in its store, and the combined file is
     never made (F22)."""
     import os
@@ -797,10 +775,6 @@ def test_a_fresh_clone_bootstraps_and_runs_digest_recall_and_writes_in_the_split
 
     run("memory/memory_write.py", "--db-only", "--type", "fact", "--importance", "8", "--scope", "simplex_mind",
         "--content", "the brain keeps its welding jig notes beside the digest for every fresh clone")
-    metrics = tmp_path / "metrics.json"
-    metrics.write_text(json.dumps({"summary": {"run_id": "r1", "run_config": {}, "files_delivered": [],
-                                               "fix_cycles_per_file": {}}}), encoding="utf-8")
-    run("memory/memory_post_run.py", "--metrics-file", str(metrics))
     digest = run("memory/session_digest.py", stdin=json.dumps({"session_id": "fresh-1"}))
     assert "ONBOARDING INCOMPLETE" not in digest and "CONFIG LOST" not in digest
     out = run("memory/memory_recall.py",
@@ -808,10 +782,10 @@ def test_a_fresh_clone_bootstraps_and_runs_digest_recall_and_writes_in_the_split
                                 "prompt": "where does the brain keep its welding jig notes for a fresh clone"}))
     assert "SIMP-M-T9-001" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
     rows = _rows(brain / "database" / "memory.db", "SELECT id, type, access_count FROM memory_entries ORDER BY id")
-    assert rows == [("SIMP-M-T9-001", "fact", 1), ("SIMP-M-T9-002", "insight", 0)]
+    assert rows == [("SIMP-M-T9-001", "fact", 1)]
     assert not (brain / "database" / "memory" / "memory.db").exists()
     results = doctor()
-    assert results["memory"]["level"] == "ok" and results["memory"]["detail"].startswith("2 entries in 1 store(s)")
+    assert results["memory"]["level"] == "ok" and results["memory"]["detail"].startswith("1 entries in 1 store(s)")
 
 
 # --- fix round 1, F35 / F36 ------------------------------------------------------

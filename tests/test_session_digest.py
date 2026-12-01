@@ -287,6 +287,30 @@ def test_recent_low_importance_decision_survives_a_deep_pool(monkeypatch, mem_db
 
 # ── SIMP-D2-102 weekly retire sweep ──────────────────────────────────────────
 
+def test_the_file_sweep_lines_join_the_sweep_section(isolated_digest):
+    """SIMP-D2-233: a failed run and a pending queue each get a line, with or
+    without a memory sweep state; a clean run, an empty queue or no state, none."""
+    import json
+    out = session_digest.generate_digest()
+    assert "FILE SWEEP" not in out and "PENDING FILE" not in out and "Memory Sweep" not in out   # never ran
+    state = isolated_digest / "database" / "file_sweep_state.json"
+    state.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00", "last_run_error": None,
+                                 "last_run_summary": "scanned: 0 candidate(s)", "pending": []}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "FILE SWEEP" not in out and "PENDING FILE" not in out and "Memory Sweep" not in out   # clean run
+    state.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00", "pending": [{"id": "F1"}, {"id": "F2"}],
+                                 "last_run_error": {"at": "2026-11-30", "error": "OSError: disk gone"}}),
+                     encoding="utf-8")
+    lines = session_digest.generate_digest().splitlines()
+    i = lines.index("## Memory Sweep")
+    assert lines[i + 1:i + 3] == ["FILE SWEEP FAILED: OSError: disk gone — simplex doctor",
+                                  "PENDING FILE CANDIDATES: 2 — render the MANDATORY file proposal table (rule 640)"]
+    state.write_text("{nope", encoding="utf-8")
+    assert "PENDING FILE CANDIDATES: UNAVAILABLE — JSONDecodeError" in session_digest.generate_digest()
+    state.write_text("[]", encoding="utf-8")
+    assert "PENDING FILE CANDIDATES: UNAVAILABLE — ValueError: not a JSON object" in session_digest.generate_digest()
+
+
 def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
     import json
     state = tmp_path / "memory_sweep_state.json"
@@ -1099,6 +1123,26 @@ def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_size
             f"--limit 0`") in lines
     assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176") == {
         "mode": "read", "path": shown, "lines": 434, "read_at": None}
+
+
+FILE_PENDING_LINE = "PENDING FILE CANDIDATES: 2 — render the MANDATORY file proposal table (rule 640)"
+
+
+def _file_sweep_state(root, **state):
+    (root / "database" / "file_sweep_state.json").write_text(_json.dumps(state), encoding="utf-8")
+
+
+def test_the_file_sweep_lines_survive_the_hook_shortening(animal_sized, isolated_digest, monkeypatch, capsys):
+    """SIMP-D2-233: on a digest long enough to be shortened, the file sweep's
+    lines stay: awaiting rows, decisions, systems and commits give way first."""
+    _file_sweep_state(isolated_digest, last_run="2026-11-29T04:30:00+00:00", pending=[{"id": "F1"}, {"id": "F2"}],
+                      last_run_error={"at": "2026-11-29", "error": "RuntimeError: git ls-files failed"})
+    ctx = _hook_run(monkeypatch, capsys)["hookSpecificOutput"]["additionalContext"]
+    lines = ctx.rstrip("\n").splitlines()
+    assert lines[-1] == session_digest.SHORTENED_LINE
+    assert FILE_PENDING_LINE in lines
+    assert "FILE SWEEP FAILED: RuntimeError: git ls-files failed — simplex doctor" in lines
+    assert lines.index("## Memory Sweep") < lines.index(FILE_PENDING_LINE) < lines.index("## Environment")
 
 
 def test_plain_mode_on_the_animal_sized_fixture_is_the_whole_digest(animal_sized, capsys):
@@ -1933,6 +1977,7 @@ def _gate(monkeypatch, tmp_path, capsys, pid, sid):
     monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
     monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "gate-distiller.json")
     monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "gate-sweep.json")
+    monkeypatch.setattr(protocol_gate, "FILE_SWEEP_STATE", tmp_path / "gate-file-sweep.json")
     monkeypatch.setattr(protocol_gate, "_REPO_ROOT", tmp_path)
     monkeypatch.setenv("CLAUDE_PID", pid)
     raw = _json.dumps({"session_id": sid, "prompt": "hello there"}).encode()

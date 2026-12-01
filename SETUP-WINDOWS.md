@@ -134,4 +134,4 @@ In Git Bash: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"stat
 
 - Scheduled tasks run only while the user is logged on (per-user tasks, interactive
   token). Missed runs fire at next opportunity (`StartWhenAvailable`).
-- The statusline token tracker (`track_tokens.py --claude-delta`) works only with the statusline installed (`scripts/statusline.sh`, see "Statusline" above); its state file lives in `%LOCALAPPDATA%\Temp` instead of `/tmp`.
+- The statusline's state file lives in `%LOCALAPPDATA%\Temp` instead of `/tmp` (see "Statusline" above).

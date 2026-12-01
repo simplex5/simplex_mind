@@ -47,6 +47,11 @@ try:
 except ImportError:
     import project_resolver
 
+try:
+    from . import rule_guard
+except ImportError:
+    import rule_guard
+
 OK, WARN, FAIL = "ok", "warn", "fail"
 INFO = "info"        # worth knowing, nothing to do: never counted as a warning or a failure
 HOUSE_IDENTITY = ("simplex5", "dev@simplex5.com")
@@ -257,7 +262,7 @@ def check_instruction_files(root: Path) -> dict:
             extras.append(f"{name}: {fname}")
     if extras:
         return _result("instruction files", WARN, "; ".join(extras),
-                       "a project's ref file is its only instruction file (CLAUDE.md, Ref files are agent-agnostic): "
+                       "a project's ref file is its only instruction file (docs/rules/120-projects.md, Ref files are agent-agnostic): "
                        "fold anything still needed into the ref file, then git rm the extra file in that project, "
                        "or, for an upstream's file in a fork, add the line '- Upstream file kept: `<name>`' to the ref file")
     return _result("instruction files", OK, f"{checked} project(s), ref file only")
@@ -478,6 +483,64 @@ def check_memory_sweep(root: Path) -> dict:
     return _result("memory sweep", OK, detail)
 
 
+# file_sweep.STATE_REL: read here with plain json, file_sweep is not imported
+FILE_SWEEP_STATE_REL = "database/file_sweep_state.json"
+FILE_SWEEP_STALE_DAYS = 14      # two missed weekly runs
+
+
+def check_file_sweep(root: Path) -> dict:
+    """Weekly file sweep (SIMP-D2-233, rule 640): the weekly memory sweep runs it;
+    its state file holds last_run, last_run_summary and last_run_error. Never run
+    is OK while the memory sweep has never run either (a fresh machine waits for
+    the first weekly run; the memory sweep's own WARN says so), else WARN."""
+    name = "file sweep"
+    state_path = root / FILE_SWEEP_STATE_REL
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        if not isinstance(state, dict):
+            raise ValueError(f"not a JSON object: {type(state).__name__}")
+    except (OSError, ValueError) as e:
+        return _result(name, FAIL, f"state file unreadable ({e})",
+                       f"move {FILE_SWEEP_STATE_REL} aside and run: simplex files sweep")
+    err = state.get("last_run_error")
+    if err:
+        error = err.get("error", "unknown") if isinstance(err, dict) else err
+        return _result(name, FAIL, f"last run failed: {error}",
+                       "run: simplex files sweep (it prints the error; logs/memory_sweep.log has the weekly run)")
+    if not state.get("last_run"):
+        if not _memory_sweep_ran(root):     # a fresh machine: the first weekly run is still ahead
+            return _result(name, OK, "not run yet: waits for the first weekly sweep")
+        return _result(name, WARN, "never ran (the weekly memory sweep runs it; simplex files sweep runs it now)")
+    day = str(state["last_run"])[:10]
+    if _older_than_days(state["last_run"], FILE_SWEEP_STALE_DAYS):
+        return _result(name, WARN, f"last run {day}, over {FILE_SWEEP_STALE_DAYS} days ago: the weekly sweep has "
+                                   f"not run it; simplex files sweep runs it now")
+    return _result(name, OK, f"last run {day}: {state.get('last_run_summary') or ''}")
+
+
+def _memory_sweep_ran(root: Path) -> bool:
+    """True when the weekly memory sweep, which runs the file sweep, has a
+    last_run (check_memory_sweep reports its own state and errors)."""
+    try:
+        state = json.loads((root / "database" / "memory" / "memory_sweep_state.json").read_text(encoding="utf-8"))
+        return bool(isinstance(state, dict) and state.get("last_run"))
+    except (OSError, ValueError):
+        return False
+
+
+def _older_than_days(stamp, days: int) -> bool:
+    """True when an ISO time (a naive one read as UTC) is more than `days` ago;
+    False when it does not parse."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - at > timedelta(days=days)
+
+
 def check_venv(root: Path) -> dict:
     if not (root / "venv").is_dir():
         if sys.platform.startswith("win"):
@@ -509,13 +572,40 @@ def check_hooks(root: Path) -> dict:
     required = ["session_digest.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py", "pip_guard.py",
                 "rm_guard.py", "memory_recall.py", "evidence_capture.py", "verification_stop.py",
-                "agent_guard.py", "doctor_stop.py", "private_data_guard.py"]
+                "agent_guard.py", "doctor_stop.py", "private_data_guard.py", "rule_guard.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
     return _result("hooks", OK, "digest, gate, memory-recall, ingest, ticket-gate, push-guard, "
                                 "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard, "
-                                "doctor-stop, private-data-guard registered")
+                                "doctor-stop, private-data-guard, rule-guard registered")
+
+
+_RULE_PATH_RE = re.compile(r"`(docs/rules/[\w.-]+\.md)`")
+
+
+def check_rule_index(root: Path) -> dict:
+    """SIMP-D2-223: every rule file CLAUDE.md's Rule index names and every one
+    rule_guard.RULES guards exists. A missing guarded file makes the guard skip it
+    (rule-file-missing); a missing indexed one leaves a moment with no rules. A
+    CLAUDE.md with no index (an older branch) is OK."""
+    name = "rule index"
+    try:
+        text = (root / "CLAUDE.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    start = text.find("## Rule index")
+    if start < 0:
+        return _result(name, OK, "no rule index")
+    end = text.find("\n## ", start + 1)
+    indexed = set(_RULE_PATH_RE.findall(text[start:end if end > 0 else len(text)]))
+    guarded = {r["file"] for r in rule_guard.RULES}
+    missing = sorted(p for p in indexed | guarded if not (root / p).is_file())
+    if missing:
+        return _result(name, WARN, f"missing rule files: {', '.join(missing)}",
+                       "restore the file from git, or correct CLAUDE.md's Rule index or rule_guard.RULES "
+                       "(src/utils/agent_skills/rule_guard.py)")
+    return _result(name, OK, f"{len(indexed)} rule files, {len(guarded)} guarded")
 
 
 def check_db_integrity(root: Path) -> dict:
@@ -1530,8 +1620,10 @@ CHECKS = [
     check_ingest_discovery,
     check_ingest_freshness,
     check_memory_sweep,
+    check_file_sweep,
     check_venv,
     check_hooks,
+    check_rule_index,
     check_hook_events,
     check_tab_project,
     check_claude_code_version,

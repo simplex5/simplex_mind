@@ -725,9 +725,15 @@ def _get_distiller_status() -> List[str]:
 
 
 def _get_sweep_status() -> List[str]:
+    """The weekly sweeps' lines: the memory sweep's, then the file sweep's
+    (SIMP-D2-233). Neither hides the other."""
+    return _memory_sweep_lines() + _file_sweep_lines()
+
+
+def _memory_sweep_lines() -> List[str]:
     """Weekly retire sweep (SIMP-D2-102): last-run line, a failed-cron line,
     and the PENDING RETIRE CANDIDATES line when the queue is non-empty.
-    A missing state file means the sweep never ran — section omitted."""
+    A missing state file means the sweep never ran — no line."""
     try:
         if not SWEEP_STATE.exists():
             return []
@@ -748,6 +754,32 @@ def _get_sweep_status() -> List[str]:
                      f"table for the user (simplex memory sweep --review --json, then "
                      f"--approve/--reject <id|all>); "
                      f"nothing is retired until approved, simplex memory restore reverses it")
+    return lines
+
+
+def _file_sweep_lines() -> List[str]:
+    """Weekly file sweep (SIMP-D2-233, rule 640), chained to the memory sweep:
+    a failed-run line and the PENDING FILE CANDIDATES line; nothing when it
+    never ran, ran clean or has an empty queue. The state file is read from
+    PROJECT_ROOT at call time (file_sweep.STATE_REL)."""
+    path = PROJECT_ROOT / "database" / "file_sweep_state.json"
+    try:
+        if not path.exists():
+            return []
+        state = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(state, dict):
+            raise ValueError(f"not a JSON object: {type(state).__name__}")
+    except Exception as e:
+        log.warning("digest: file sweep state unreadable (%s)", e)
+        return [f"PENDING FILE CANDIDATES: UNAVAILABLE — {type(e).__name__}: {e} (file_sweep_state.json)"]
+    lines = []
+    err = state.get('last_run_error')
+    if err:
+        error = err.get('error', 'unknown') if isinstance(err, dict) else err
+        lines.append(f"FILE SWEEP FAILED: {error} — simplex doctor")
+    pending = state.get('pending') or []
+    if pending:
+        lines.append(f"PENDING FILE CANDIDATES: {len(pending)} — render the MANDATORY file proposal table (rule 640)")
     return lines
 
 
@@ -1080,7 +1112,9 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
         parts.extend(data["distiller"])
         parts.append("")
 
-    # 6. Retire sweep — only once the weekly job has run (SIMP-D2-102)
+    # 6. The weekly sweeps — the memory sweep's lines once it has run (SIMP-D2-102),
+    # the file sweep's when it failed or has pending candidates (SIMP-D2-233). The
+    # header stays `## Memory Sweep`: tests and database/ARCHITECTURE.md name it.
     if data["sweep"]:
         parts.append("## Memory Sweep")
         parts.extend(data["sweep"])

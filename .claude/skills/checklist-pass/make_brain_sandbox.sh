@@ -13,11 +13,18 @@
 # <root>/sb<K>/projects/<name>, which holds copies of that project's database/memory.db and tickets.db and its
 # ref file (a registered simplex_mind points at the copy itself): no step can reach a live store, and a sandbox
 # whose projects.yaml still names a path outside it is removed.
-# macOS/Linux (bash, venv/bin); on Windows adapt the venv paths.
+# macOS/Linux (bash, venv/bin, rsync) and Windows in Git Bash (venv/Scripts, a Python copy when rsync is
+# missing; paths are kept in the H:/... form Python prints, SIMP-D2-225).
 set -euo pipefail
 K="${1:?usage: make_brain_sandbox.sh <K> <root>}"; ROOT="${2:?usage: make_brain_sandbox.sh <K> <root>}"
-LIVE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"; LPY="$LIVE/venv/bin/python"
-ROOT="$("$LPY" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$ROOT")"   # checked before anything is created
+LIVE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
+WIN=""; SEP=":"
+if [ -f "$LIVE/venv/Scripts/python.exe" ]; then   # Windows, Git Bash
+  WIN=1; SEP=";"; LIVE="$(cygpath -m "$LIVE")"; LPY="$LIVE/venv/Scripts/python.exe"; LRUFF="$LIVE/venv/Scripts/ruff.exe"
+else
+  LPY="$LIVE/venv/bin/python"; LRUFF="$LIVE/venv/bin/ruff"
+fi
+ROOT="$("$LPY" -c 'import os, sys; print(os.path.realpath(sys.argv[1]).replace(os.sep, "/"))' "$ROOT")"   # checked before anything is created
 case "$ROOT/" in
   "$LIVE/.work/"*) ;;                      # the brain's git-ignored scratch folder: fine (rsync skips .work)
   "$LIVE/"*) echo "ERROR root $ROOT is inside the live brain; use $LIVE/.work/<TICKET-ID>/sandbox or a folder outside it" >&2; exit 1 ;;
@@ -25,7 +32,19 @@ esac
 mkdir -p "$ROOT"
 SB="$ROOT/sb$K"; BR="$SB/brain"
 rm -rf "$SB"; mkdir -p "$SB"
-rsync -a --exclude venv --exclude database/backups --exclude .work --exclude design --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.bak' "$LIVE/" "$BR/"
+if command -v rsync >/dev/null 2>&1; then
+  rsync -a --exclude venv --exclude database/backups --exclude .work --exclude design --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.bak' "$LIVE/" "$BR/"
+else   # no rsync (Git Bash on Windows): the same copy, with the same exclusions, in Python
+  "$LPY" - "$LIVE" "$BR" <<'PY'
+import pathlib, shutil, sys
+src, dst = map(pathlib.Path, sys.argv[1:])
+def skip(folder, names):
+    rel = pathlib.Path(folder).relative_to(src).as_posix()
+    return [n for n in names if n in ("venv", ".work", "design") or (rel == "database" and n == "backups")
+            or n.endswith((".db", ".db-wal", ".db-shm", ".bak"))]
+shutil.copytree(src, dst, ignore=skip, dirs_exist_ok=True)
+PY
+fi
 "$LPY" - "$LIVE" "$BR" "$SB" <<'PY'
 import json, re, shutil, sqlite3, sys, pathlib
 lb, sb, box = map(pathlib.Path, sys.argv[1:])
@@ -82,24 +101,28 @@ PY
 mkdir -p "$BR/venv/bin"
 cat > "$BR/venv/bin/python" <<W
 #!/bin/sh
-export PYTHONPATH="$BR/src\${PYTHONPATH:+:\$PYTHONPATH}"
+export PYTHONPATH="$BR/src\${PYTHONPATH:+$SEP\$PYTHONPATH}"
 exec "$LPY" "\$@"
 W
 printf '#!/bin/sh\nexec "%s/venv/bin/python" -m simplex_cli "$@"\n' "$BR" > "$BR/venv/bin/simplex"
 printf '#!/bin/sh\nexec "%s/venv/bin/python" -m pytest "$@"\n' "$BR" > "$BR/venv/bin/pytest"
 cp "$BR/venv/bin/python" "$BR/venv/bin/python3"
 chmod +x "$BR/venv/bin/python" "$BR/venv/bin/python3" "$BR/venv/bin/simplex" "$BR/venv/bin/pytest"
-ln -sf "$LIVE/venv/bin/ruff" "$BR/venv/bin/ruff"
+if [ -n "$WIN" ]; then printf '#!/bin/sh
+exec "%s" "$@"
+' "$LRUFF" > "$BR/venv/bin/ruff"; chmod +x "$BR/venv/bin/ruff"
+else ln -sf "$LRUFF" "$BR/venv/bin/ruff"; fi
+BRP="$BR"; [ -n "$WIN" ] && BRP="$(cygpath -u "$BR")"   # PATH entries need the /h/... form in Git Bash
 cat > "$SB/env.sh" <<E
 export SB="$SB" BR="$BR"
-export PATH="$BR/venv/bin:\$PATH"
+export PATH="$BRP/venv/bin:\$PATH"
 export SIMPLEX_DASHBOARD_PORT=9
 unset ANTHROPIC_API_KEY SIMPLEX_PROJECT CLAUDE_CODE_SESSION_ID CLAUDE_PID
 cd "$BR"
 E
 # Fail closed: read the copy's projects.yaml with the brain's own resolver; if a simplex_dashboard entry still points
 # anywhere but the missing folder (a format the line edit above did not recognise), the sandbox is removed.
-D="$(cd "$BR" && env -u SIMPLEX_PROJECT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; p = r.get_project("simplex_dashboard"); print(p["path"] if p else "-")')"
+D="$(cd "$BR" && env -u SIMPLEX_PROJECT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; p = r.get_project("simplex_dashboard"); print(str(p["path"]).replace(chr(92), "/") if p else "-")')"
 if [ "$D" != "-" ] && [ "$D" != "$SB/no-dashboard" ]; then
   rm -rf "$SB"; echo "ERROR the copy's simplex_dashboard entry still points at $D; sandbox removed" >&2; exit 1
 fi

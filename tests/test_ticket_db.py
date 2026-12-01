@@ -454,21 +454,6 @@ def test_doctor_names_the_dbs_still_awaiting_migration_6(fake_projects, tmp_path
     assert r["level"] == doctor.OK and r["detail"].endswith("consideration type, size, fast_base): alpha")
 
 
-def test_ticket_migrate_builds_its_tables_through_the_versioned_migrations(tmp_path):
-    """The historical migrate tool no longer carries its own CREATE TABLE."""
-    from tickets import ticket_migrate
-    path = tmp_path / "made-by-migrate.db"
-    con = sqlite3.connect(path)
-    con.row_factory = sqlite3.Row
-    ticket_migrate.init_db(con)
-    con.execute("INSERT INTO tickets (id, ticket_type, title, subject) VALUES "
-                "('X-T9-001', 'consideration', 't', 'placeholder-mobs')")
-    con.commit()
-    con.close()
-    assert _raw(path, "PRAGMA user_version") == [(7,)]
-    assert _raw(path, "SELECT next_num FROM ticket_counter") == [(1,)]
-
-
 # ── create rule ─────────────────────────────────────────────────────────────
 
 def test_consideration_needs_a_subject_and_no_origin(fake_projects):

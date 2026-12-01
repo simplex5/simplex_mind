@@ -62,6 +62,27 @@ from which the session renders the MANDATORY proposal table locked in CLAUDE.md/
 `id | type | date | rule | summary | rec | why`, keep rows first, one `Run:` line — the user's
 2026-09-06 decision after rejecting the first-60-characters snippet (SIMP-D2-109).
 
+**File sweep** (`file_sweep.py`, `simplex files`, SIMP-D2-233, 2026-11-30, user decision: a file
+leaves the brain only through the archive, nothing is deleted): a reachability scan answers "is
+this file used?" from the roots (hook commands, `simplex` commands, bootstrap and setup scripts, CI,
+CLAUDE.md, AGENTS.md, README.md, agents and skills) over imports, path strings, links and image
+links; lists that only name a file (manifest.md, git_commit.py's framework lists, the rule 620
+tree) never count, and a file only tests reach is not used. The weekly memory sweep chains it
+(same Sun 04:30 task, a `FILES` line in its journal, fail-open) to queue up to 20 candidates in
+`database/file_sweep_state.json` (machine-local); keeps live in the committed
+`database/file_keep.json` (reason and `review_by`; an expired one returns as `keep-expired`,
+never a CI or commit failure), and keeps on untracked paths only in the state file.
+session_digest prints `PENDING FILE CANDIDATES: N` (or `FILE SWEEP FAILED`) in its sweep section,
+protocol_gate demands the MANDATORY file proposal table once per session, doctor has a `file sweep`
+line, and rule_guard holds `files resolve`/`files archive` until rule 640 is read. Archiving copies
+to `simplex_archive` beside the checkout (never a git repository, never uploaded), checks the copy's
+sha256, writes INDEX.md, then takes the file out (`git rm` for a tracked one). `git_commit.py commit`
+refuses a newly added file nothing uses and no keep covers (`[file-gate degraded: ...]` when its
+scan fails), and the repo-wide test in `simplex ci` fails on any tracked file neither used nor kept.
+The first cleanup (2026-11-30) moved 250 tracked files (finished checklist rounds, the retired
+subconscious pieces, one-time migrations, old hand-overs) and the user's untracked scratch to the
+archive. Rules: `docs/rules/640-file-sweep.md`.
+
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
 SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): project-agnostic
 subagent definitions (since SIMP-D1-200, 2026-11-04: `implementer` and `project-implementer` in `-s/-m/-l` size variants,
@@ -80,6 +101,16 @@ they are the Unity project's roles, generated from its manifest as `<project>--<
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
 workflow. A project branch may retier its own copies. Those pins are recorded on that branch
 and never here.
+
+**Old-versus-new stress test** (`scripts/stress/`, SIMP-D2-227, 2026-11-30, user-shaped): one scripted
+scenario of about 20 messages is run by the user in two copies of the brain built outside the repo
+(`setup.py`: the instructions before the CLAUDE.md rewrite, commit 584ba51, and the current ones; own
+venv, same database snapshot, no git remote, same fixtures). `collect.py` gathers each session's
+transcript, tickets, memories, hook events, git log and tokens as evidence labelled A and B; `score.py`
+scores the plain facts against `expected-core.csv` into `results-core.csv`; a plain Claude Code session
+given `judge-brief.md` settles the rest and writes `comparison-core.csv` and `.md`. The Careful scenario (12
+messages, its own folder, `--round careful`, with the helper agents, their files and tokens collected) is
+the second round. Rerun it after any later change to the instructions.
 
 **Agent bench** (`src/utils/agent_skills/agent_bench.py`, `simplex bench`, SIMP-D2-126,
 2026-09-22): decides roster pins with evidence instead of guesses. It runs one agent
@@ -250,6 +281,15 @@ Bash payload has no exit code — output heuristics, keys logged); `verification
 (Stop) prints `[verify-gate: N code edit(s) since last passing test run]` once per gap.
 push_guard skips shell redirect tokens (SIMP-D2-076); git_commit stages `.claude/agents|skills`
 and lists untracked files (SIMP-D2-050); memory_sync marker hardening + atomic writes (SIMP-D2-044).
+Extended 2026-11-29 (SIMP-D2-223, SIMP-D2-224): CLAUDE.md is a short file (under 30,000
+characters) whose Rule index names 12 rule files under `docs/rules/` (110 to 630), each read
+whole before the work its row covers. `rule_guard.py`, a denying PreToolUse hook on the shell
+tools, agent launches and file writes, refuses the main session's call when a rule file covers
+it and that file has not been read with the Read tool since the session's latest start or
+compaction, every time until it is read, printing `[rule-guard: read <file> first]`. Its `RULES`
+table is the only list of triggers; `evidence_capture.py` records the reads in hooks.db. A
+subagent's call is never refused, a missing rule file is skipped, and a crash lets the call
+through with `[rule-guard degraded: ...]`. `simplex doctor` has a `rule index` check.
 
 **Conversation views + memory distiller** (SIMP-D2-041/043/046, 2026-09-05, user-shaped):
 conversation_history migration 4 keys `ingest_state` by transcript directory with a tail-hash
@@ -482,8 +522,8 @@ shows tokens per session, per agent and per ticket. A machine updated from befor
 A forced ingest re-reads every transcript still on disk, so a session removed with
 `simplex history purge` comes back unless its JSONL file was deleted first (PRIVACY.md).
 
-**Project layer, step C6: the project setting** (SIMP-D1-121, 2026-10-20; group plan
-`docs/plans/2026-10-19-project-layer-group-plan.md`, spec `docs/project-layer-spec.md` 1.7, 3.10, 4.4).
+**Project layer, step C6: the project setting** (SIMP-D1-121, 2026-10-20; the group plan, completed on
+2026-10-22 and archived outside the repo; spec `docs/project-layer-spec.md` 1.7, 3.10, 4.4).
 `project_resolver.get_active_project()` answers in order: the session's stamp in hooks.db (hooks pin
 their session with `use_session`), `SIMPLEX_PROJECT`, the local `active_project` in
 `database/config.json`, the brain branch. The SessionStart stamp records the project and the hook
@@ -570,7 +610,11 @@ guard, a merge to master, or a deletion), Debug (cause shown before any change) 
 The user switches by starting a message with the mode word; the footer of every reply names the mode
 and the words that change it, replacing the Commands line and the typed prefixes. Instruction text
 (CLAUDE.md and AGENTS.md, section Modes); since SIMP-D2-207 the hooks print the mode marker and doctor's result.
-Fast mode is being retired (SIMP-D2-208).
+Fast mode is being retired (SIMP-D2-208). Since 2026-11-30 (SIMP-D2-228, 229, 230) the footer has a
+`quick (you typed it)` line, the careful line reads 'an agent builds it, reviewed from size M up, with a checklist
+when you would see the change', a raise to Careful shows in the mode line from the reply that announces it, and
+two things come before a reply's answer: **Latest:** in a session's first reply (also after `/clear`) and the
+misread line after a pushback.
 
 **Mode marker and doctor hooks (SIMP-D2-207, 2026-11-16):** three terminal markers for the modes.
 The protocol gate reads the start of the message's first line: a mode word (not in capitals, so a
@@ -592,15 +636,15 @@ prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <checks>; run sim
 
 **Subconscious** (retired 2026-10-27, SIMP-D2-197, user decision; why: its two live review pieces
 repeated CLAUDE.md's always-on "Before you send" items, and its weekly audit cost model calls every
-Sunday): context-triggered reasoning-piece injection, made of a piece library in the repo root
-`subconscious/` (SIMP-L1-019), a keyword-only UserPromptSubmit hook (`subconscious_recall.py`), a
+Sunday): context-triggered reasoning-piece injection, made of a piece library (SIMP-L1-019; retired
+on 2026-10-27 and archived outside the repo on 2026-11-30), a keyword-only UserPromptSubmit hook (`subconscious_recall.py`), a
 derived index with a personal keyword overlay (SIMP-D1-045/046), and from 2026-09-27 a weekly paid
 miss audit that labelled real prompts with headless `claude -p` and queued trigger proposals
 (SIMP-D2-130, which also moved corrections and bug reports to always-on CLAUDE.md rules). The
 engine, the hook, `simplex subconscious index|audit`, the cron line and
 `SimplexMind-SubconsciousAudit` task (the setup scripts now remove them), the digest's
 `## Subconscious` section, the protocol gate's candidates check and doctor's two checks were
-removed; every piece's text stays in `subconscious/archive/`, and the machine-local leftovers
+removed, and the machine-local leftovers
 (`subconscious_index.json`, `subconscious_audit_state.json`, `subconscious_keywords.json`,
 `logs/subconscious_audit*.log`) are read by nothing.
 

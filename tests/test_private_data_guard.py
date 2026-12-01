@@ -394,7 +394,7 @@ def test_doctor_requires_the_registration(tmp_path):
     (root / ".claude").mkdir(parents=True)
     names = ("session_digest.py protocol_gate.py conversation_ingest.py pretooluse_gate.py push_guard.py "
              "pip_guard.py rm_guard.py memory_recall.py evidence_capture.py verification_stop.py agent_guard.py "
-             "doctor_stop.py")
+             "doctor_stop.py rule_guard.py")
     settings = root / ".claude" / "settings.json"
     settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": names}]}]}}), encoding="utf-8")
     res = doctor.check_hooks(root)

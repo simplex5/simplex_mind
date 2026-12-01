@@ -16,7 +16,7 @@ Where the details live:
 
 | You want | Read |
 |---|---|
-| How the agent must work (the binding rules) | [CLAUDE.md](CLAUDE.md) (Claude Code), [AGENTS.md](AGENTS.md) (other agents) |
+| How the agent must work (the binding rules) | [CLAUDE.md](CLAUDE.md) (Claude Code), [AGENTS.md](AGENTS.md) (other agents), and the rule files they index in [docs/rules/](docs/rules/) |
 | Every tool, its file and its flags | [src/utils/agent_skills/manifest.md](src/utils/agent_skills/manifest.md) (look a tool up with `grep -F 'simplex backup' src/utils/agent_skills/manifest.md`) |
 | Install, onboarding, troubleshooting | [SETUP.md](SETUP.md), [SETUP-WINDOWS.md](SETUP-WINDOWS.md) |
 | The project layer (manifests, generated agents, switching) | [docs/project-layer-spec.md](docs/project-layer-spec.md) |
@@ -55,6 +55,7 @@ and the next one puts on the same backpack.
 ~/projects/
 ├── simplex_mind/                 ← brain repo (your agent launches here, never inside a project)
 │   ├── CLAUDE.md / AGENTS.md     ← instructions for Claude Code / for every other agent
+│   ├── docs/rules/               ← rule files with the detail, read before the work each one covers
 │   ├── projects.yaml             ← maps project names to paths (local, gitignored)
 │   ├── .claude/settings.json     ← hook registrations
 │   ├── .claude/agents/           ← subagent definitions: the only place a model or an effort is set
@@ -63,6 +64,8 @@ and the next one puts on the same backpack.
 │   ├── src/utils/agent_skills/   ← the tools: one file per command or hook
 │   ├── src/simplex_cli/          ← the `simplex` command
 │   └── testing/                  ← manual-test checklists by day (develop only, never on master)
+│
+├── simplex_archive/              ← files the file sweep moved out of the brain (a plain folder: never a repo, never uploaded)
 │
 ├── my-project/                   ← a project: its own repo, branches freely
 │   ├── CLAUDE.md.ref             ← its one instruction file, read by every agent
@@ -152,6 +155,10 @@ files that are not its own scratch. CLAUDE.md, section Modes, has the full rules
 - **Bench and distiller** (manual, they spend money): `simplex bench` benchmarks a subagent
   definition at chosen model and effort settings in throwaway sandboxes; `simplex distill`
   summarises quiet sessions and queues memory candidates that only you approve.
+- **File sweep**: `simplex files scan` finds files no hook, command, scheduled script, import or
+  doc link uses; the weekly job queues them, the session proposes them to you as a table, and a
+  file you let go moves to `simplex_archive` beside the checkout (hash-checked), never deleted.
+  `git_commit.py commit` refuses a newly added file nothing uses.
 - **Backup and retention**: `simplex backup` snapshots the databases;
   `simplex history purge` deletes transcripts by project or age (PRIVACY.md).
 
@@ -168,6 +175,8 @@ All registered in `.claude/settings.json`; nothing to run by hand.
 | PreToolUse | `push_guard.py` | refuses pushes of brain branches other than `master`/`develop`, and risky pushes in project repos |
 | PreToolUse | `pip_guard.py` | refuses package installs into the brain's venv or outside any venv |
 | PreToolUse, PermissionRequest | `rm_guard.py` | refuses a delete Claude Code would stop to ask about; in bypass mode, any shell permission prompt |
+| PreToolUse | `private_data_guard.py` | refuses a read, search, edit or shell command that names a project's private folder (`private_paths` in projects.yaml) |
+| PreToolUse | `rule_guard.py` | refuses a command, agent launch or checklist write a rule file in `docs/rules/` covers until that file is read whole (`[rule-guard: read <file> first]`) |
 | PreToolUse | `agent_guard.py` | refuses a subagent launch that sets its own model or effort, has no definition file, has the wrong size for its ticket, or belongs to another project; logs every launch |
 | PostToolUse | `evidence_capture.py` | records edits, test, lint and build runs, and commits |
 | Stop | `verification_stop.py` | `[verify-gate: ...]` when code was edited and no test passed since |
@@ -205,8 +214,8 @@ marks onboarding complete and runs the doctor. It ends with
 `simplex_mind is initialized on machine L1`.
 
 **Scheduled jobs**: `scripts/setup_cron.sh` installs one managed block in your crontab and
-leaves every other line alone: transcript ingest every 5 minutes and the weekly memory sweep
-(which only queues proposals). `--print` shows the block, `--remove` removes it.
+leaves every other line alone: transcript ingest every 5 minutes and the weekly memory sweep, which also runs the file sweep
+(both only queue proposals). `--print` shows the block, `--remove` removes it.
 
 ## Adding a Project
 
@@ -267,11 +276,13 @@ src/utils/agent_skills/
 ├── manifest.md                  # the inventory of every tool: look it up here
 ├── doctor.py, doctor_stop.py    # health checks; the Stop-hook doctor line
 ├── local_ci.py                  # simplex ci
-├── git_commit.py                # brain commits; merge-master (develop to master, strips testing/)
+├── git_commit.py                # brain commits (refuses a new file nothing uses); merge-master (develop to master, strips testing/)
+├── file_sweep.py                # simplex files: unused-file scan, weekly queue, archive mover
 ├── project_resolver.py          # which project a session is on; ticket database routing
 ├── project_db_git.py            # simplex project db (commit_db projects)
 ├── project_relay/               # the project layer: manifests, generated agents and skills, the hook relay
 ├── push_guard.py, pip_guard.py, rm_guard.py, agent_guard.py   # PreToolUse guards
+├── private_data_guard.py, rule_guard.py                        # PreToolUse guards: private folders; unread rule files
 ├── evidence_capture.py, verification_stop.py                  # evidence and the verify-gate
 ├── checklist_new.py, checklist_marks.py, checklist_complete.py, checklist_audit.py
 ├── review_package.py, agent_usage.py, agent_bench.py          # review diffs; agents and cost; bench
@@ -327,6 +338,9 @@ simplex history search --query "..."
 simplex history stats
 simplex cost --ticket <ID>
 simplex backup
+
+# files
+simplex files scan                 # files nothing uses; files review lists the weekly queue, files resolve settles it
 ```
 
 Git on the brain itself goes through

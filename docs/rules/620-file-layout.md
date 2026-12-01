@@ -1,0 +1,70 @@
+# 620 File layout: where things live
+
+Rule file 620 of the index in CLAUDE.md. Read it whole before the work it covers.
+
+- Each tool's file, purpose and flags are in `src/utils/agent_skills/manifest.md`: one long row per tool,
+  about 100,000 characters in all. Look a tool up; never read it whole.
+  ```bash
+  grep -F 'simplex backup' src/utils/agent_skills/manifest.md             # one tool's row, by command, file name or word
+  awk -F'|' 'NF>4 {print $2 "|" $3}' src/utils/agent_skills/manifest.md   # every tool with its file (about 80 lines)
+  ```
+- Check the manifest before writing a new script; a new tool needs a test.
+
+```
+simplex_mind/                          ← the brain repo; agents are launched here
+├── CLAUDE.md                          ← Claude Code's instructions
+├── AGENTS.md                          ← Codex, Cursor and Windsurf instructions
+├── PRIVACY.md                         ← what is stored, where, how to remove it
+├── projects.yaml                      ← project names → paths (local, git-ignored; rule 120)
+├── pyproject.toml                     ← the `simplex` entry point, pytest and ruff config
+├── docs/                              ← rules/ (these rule files), project-layer-spec.md
+├── logs/                              ← job journals: conversation_ingest.log, memory_sweep.log (git-ignored; not the memory logs)
+├── .github/workflows/ci.yml           ← cloud CI, manual button only (it costs); the CI that runs is `simplex ci`
+├── .claude/
+│   ├── settings.json                  ← hook registrations (every "hook" below; the project relay on six events, idle until a project with a manifest is on); reads and edits under ~/projects/**/.work allowed
+│   ├── agents/                        ← one file per subagent, the only place a model or effort is set (never xhigh or max; Haiku never below high, except price-checker at low; rule 420); plus verifier and researcher; Explore and Plan pin the built-in agents; a project's own agents are generated as <project>--<name>
+│   ├── skills/delegated-work/         ← the delegated-work procedure and its three brief templates
+│   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
+│   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol, 16 rules
+├── tests/                             ← pytest, hermetic: temp databases; a run fails if a test creates a *.db under database/
+├── scripts/                           ← bootstrap.sh (initialize, every OS), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (reference copy; CLAUDE.md, Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
+├── office/                            ← the agent office page: src/ (React), public/ (images), dist/ (committed build; Node only to rebuild)
+├── testing/                           ← manual-test checklists by day (develop only; merge-master strips it)
+├── database/
+│   ├── memory.db                      ← simplex_mind's memory store (a project's is <project>/database/memory.db)
+│   ├── memory/
+│   │   ├── memory.db                  ← the combined memory file until `simplex memory split --apply` (then archive/)
+│   │   ├── you.db                     ← the user's working rules (scope you)
+│   │   ├── MEMORY.md                  ← curated notes (rule 320)
+│   │   ├── systems.md                 ← the system inventory
+│   │   └── logs/                      ← daily logs (YYYY-MM-DD.md)
+│   ├── config.json                    ← local onboarding and config state (never committed)
+│   ├── tickets.db                     ← the brain's SIMP tickets (a project's are in <project>/database/tickets.db)
+│   ├── conversation_history.db        ← conversation transcripts and token usage
+│   ├── hooks.db                       ← hook state, event log, verification evidence, agent launch log (runtime, git-ignored)
+│   ├── file_keep.json                 ← the file sweep's folder rules, runtime paths and keep entries (committed; rule 640)
+│   ├── file_sweep_state.json          ← the file sweep's queue, last run and machine-local keeps (git-ignored)
+│   ├── backups/                       ← `simplex backup` snapshots (git-ignored)
+│   └── ARCHITECTURE.md                ← database schema docs
+├── src/simplex_cli/                   ← the installable `simplex` command
+└── src/utils/agent_skills/            ← the tools: one file per `simplex` command or hook
+    ├── manifest.md                    ← the inventory of every file here
+    ├── memory/                        ← memory tools; session_digest.py (SessionStart hook), protocol_gate.py and memory_recall.py (UserPromptSubmit hooks); hook_state.py → hooks.db
+    ├── tickets/                       ← ticket tools; pretooluse_gate.py is the ticket-gate hook; closure guard, findings and merge in ticket_db.py
+    ├── conversation/                  ← history tools; conversation_ingest.py is the Stop hook and the cron job
+    ├── project_relay/                 ← the project hook relay: claude_code.py is the hook entry, generated.py reads database/generated.json
+    ├── file_sweep.py                  ← `simplex files`: which files nothing uses, the weekly queue, the archive mover (rule 640)
+    ├── evidence_capture.py            ← PostToolUse hook: edits, test, lint and build runs, commits, rule-file reads → hooks.db
+    ├── verification_stop.py           ← Stop hook: [verify-gate] when code edits outlive the last passing test run
+    ├── doctor_stop.py                 ← Stop hook: [doctor: healthy, N warnings] or [doctor: DEGRADED - ...] after every reply with no project active, and after a brain edit in a project session
+    ├── push_guard.py                  ← PreToolUse hook: brain pushes of master and develop only; in project repos no force-push, delete, other remote or `--all`, and only what the ref file's `- Pushing:` line allows
+    ├── pip_guard.py                   ← PreToolUse hook: no installs into the brain's venv, no --user or system-Python installs
+    ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode any Bash or Monitor permission prompt
+    ├── private_data_guard.py          ← PreToolUse hook: no read, search, edit or shell call that names a project's private folder
+    ├── agent_guard.py                 ← PreToolUse hook: agent launches (own model or effort, no definition file, wrong size, another project's agents, a report path Claude Code refuses); logs launches; keeps report-only agents' writes in .work/
+    └── rule_guard.py                  ← PreToolUse hook: a covered call waits until its rule file was read whole since the latest SessionStart (triggers in its RULES table)
+```
+
+- Files that leave the repo go to `simplex_archive`, a plain folder beside the checkout and outside it
+  (`archive_dir` in `database/config.json` moves it). It is never a git repository and never uploaded;
+  its INDEX.md lists what came from where (rule 640).

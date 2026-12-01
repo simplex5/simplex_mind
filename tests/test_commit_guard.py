@@ -38,6 +38,9 @@ def repo(tmp_path, monkeypatch):
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "base")
     monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    # this repo has no roots, so the file gate would refuse every new file; its own
+    # tests (test_git_commit.py, "file gate") build a repo where it runs
+    monkeypatch.setattr(git_commit, "_file_gate", lambda added: [])
     return root
 
 

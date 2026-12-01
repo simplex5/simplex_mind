@@ -32,7 +32,7 @@ esac
 # The caches are read back and fed to arithmetic, so they live where only this user
 # can write: /tmp is shared on Linux/macOS, and a cache file planted there by another
 # user would be evaluated by (( )). %LOCALAPPDATA%\Temp is already per-user.
-# claude_session_state.json stays in STATE_DIR — track_tokens.py reads it there.
+# claude_session_state.json (the status JSON, written below) stays in STATE_DIR.
 if [[ "$STATE_DIR" == /tmp ]]; then
     CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline"
     mkdir -p "$CACHE_DIR" 2>/dev/null || true

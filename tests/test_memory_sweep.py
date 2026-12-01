@@ -29,7 +29,15 @@ def world(mem_db, tmp_path, monkeypatch):
                         or tmp_path / "backups" / "stamp")
     monkeypatch.setattr(embed_memory, "generate_embedding",
                         lambda text, client=None: {"success": False, "error": "stubbed"})
-    return type("W", (), {"db": mem_db, "tickets": tickets, "tmp": tmp_path, "backups": backups})
+    # Every real run() also chains the file sweep (SIMP-D2-233): pointed at the
+    # temp folder and stubbed, so no test scans this checkout or writes its state.
+    import file_sweep
+    monkeypatch.setattr(sweep, "FILE_SWEEP_ROOT", tmp_path)
+    file_runs, real_file_run = [], file_sweep.run
+    monkeypatch.setattr(file_sweep, "run", lambda repo_root=None: file_runs.append(repo_root) or {
+        "ok": True, "summary": "scanned: 0 candidate(s), 0 queued, 0 dropped, 0 pending", "error": None})
+    return type("W", (), {"db": mem_db, "tickets": tickets, "tmp": tmp_path, "backups": backups,
+                          "file_runs": file_runs, "real_file_run": real_file_run})
 
 
 def _add(db, content, entry_type="event", **kw):
@@ -412,6 +420,7 @@ def test_dry_run_passes_through_and_records_nothing(world, monkeypatch, capsys):
     calls = _fake_maintain(monkeypatch, {"success": True, "errors": [], "summary": "would file 1 (dry run, nothing written)"})
     assert sweep.run(dry_run=True) == 0
     assert calls == [True]
+    assert world.file_runs == []                       # the file sweep always writes: never on a dry run
     lines = capsys.readouterr().out.splitlines()
     assert lines[-2:] == ["TREE would file 1 (dry run, nothing written)", "DRY RUN — nothing written."]
     assert not sweep.STATE_PATH.exists() and not sweep.JOURNAL_PATH.exists()
@@ -457,3 +466,58 @@ def test_a_build_through_the_sweep_stays_in_the_temp_folder(world, monkeypatch, 
     build = _tree_state()["build"]
     assert build["status"] == "complete" and Path(build["draft"]).parent == world.tmp
     assert sorted((REPO_ROOT / "database" / "memory").glob("memory_tree_draft-*.yaml")) == live
+
+
+# ── the file sweep rides the weekly run (SIMP-D2-233) ───────────────────────
+
+def test_run_chains_the_file_sweep_after_the_tree_upkeep_and_journals_it(world, monkeypatch, capsys):
+    _fake_maintain(monkeypatch)
+    assert sweep.main([]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert world.file_runs == [world.tmp]
+    assert lines[-2:] == ["TREE filed 2; grew 0 node(s), moved 0 from unsorted",
+                          "FILES scanned: 0 candidate(s), 0 queued, 0 dropped, 0 pending"]
+    assert "FILES scanned: 0 candidate(s)" in sweep.JOURNAL_PATH.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["fails", "raises", "import"])
+def test_a_failed_file_sweep_never_stops_the_memory_sweep(world, monkeypatch, capsys, how):
+    import sys
+    import file_sweep
+    _fake_maintain(monkeypatch)
+    if how == "fails":
+        monkeypatch.setattr(file_sweep, "run", lambda repo_root=None: {
+            "ok": False, "summary": None, "error": {"at": "x", "error": "RuntimeError: git ls-files failed"}})
+        expected = "FILES file sweep failed: RuntimeError: git ls-files failed"
+    elif how == "raises":
+        def boom(repo_root=None):
+            raise OSError("disk gone")
+        monkeypatch.setattr(file_sweep, "run", boom)
+        expected = "FILES file sweep failed: OSError: disk gone"
+    else:                                           # a broken module: nothing in it can record the error
+        monkeypatch.setitem(sys.modules, "file_sweep", None)
+        expected = "FILES file sweep failed: ModuleNotFoundError: "
+    stale = _add(world.db, "old event", authored_at="2020-01-01")
+    assert sweep.main([]) == 0
+    assert [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("FILES")][0].startswith(expected)
+    assert expected in sweep.JOURNAL_PATH.read_text(encoding="utf-8")          # the trace an import error leaves
+    state = json.loads(sweep.STATE_PATH.read_text(encoding="utf-8"))
+    assert [c["id"] for c in state["pending"]] == [stale] and state["last_run_error"] is None
+
+
+def test_the_real_file_sweep_records_its_own_failure_in_its_state(world, monkeypatch, capsys):
+    """The chained call is the real file_sweep.run: with a broken keep file it
+    fails before any git call, records last_run_error in that folder's state
+    file, and the memory sweep still exits 0."""
+    import file_sweep
+    monkeypatch.setattr(file_sweep, "run", world.real_file_run)
+    _fake_maintain(monkeypatch)
+    root = world.tmp / "brain"
+    (root / "database").mkdir(parents=True)
+    (root / "database" / "file_keep.json").write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(sweep, "FILE_SWEEP_ROOT", root)
+    assert sweep.main([]) == 0
+    line = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("FILES ")]
+    assert len(line) == 1 and line[0].startswith("FILES file sweep failed: JSONDecodeError: ")
+    state = json.loads((root / "database" / "file_sweep_state.json").read_text(encoding="utf-8"))
+    assert state["last_run_error"]["error"].startswith("JSONDecodeError: ")
