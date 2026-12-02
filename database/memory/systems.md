@@ -29,7 +29,7 @@ log instead of dropped silently — SIMP-L3-016), hooks auto-select the venv's i
 vs `python3`, via uname (the Windows venv arm since SIMP-L3-050), settings.json forces PYTHONUTF8=1 (cp1252 mojibake fix).
 `scripts/setup_windows_tasks.ps1` registers Task Scheduler mirrors of the cron jobs
 (SimplexMind-Ingest 5-min safety net, SimplexMind-MemorySweep Sun 4:30am; venv pythonw, per-user); it
-unregisters the tasks of retired jobs, SimplexMind-Autotune and SimplexMind-SubconsciousAudit (SIMP-D2-197). Onboarding: `scripts/bootstrap.sh` in Git Bash (SETUP.md "Initialize", SETUP-WINDOWS.md).
+unregisters the task of a retired job, SimplexMind-Autotune. Onboarding: `scripts/bootstrap.sh` in Git Bash (SETUP.md "Initialize", SETUP-WINDOWS.md).
 
 **Recall eval** (`memory/recall_eval.py`, `simplex memory eval`, SIMP-D1-155, 2026-10-23;
 extended SIMP-D1-161/165/168/171): measures whether a recall system shows memories relevant to the
@@ -140,8 +140,7 @@ the agent declares Bash and none is found.
 **Protocol enforcement layer** (SIMP-D2-017, 2026-07-26): hooks enforce what instructions
 couldn't. SessionStart hook auto-injects `session_digest.py` (start protocol can no longer be
 skipped); `memory/protocol_gate.py` on UserPromptSubmit machine-counts the 5-ticket memory
-cadence (`tickets.resolved_at` vs `MAX(memory_entries.created_at)`), re-surfaced pending
-subconscious trigger candidates mid-session (until SIMP-D2-197 retired the subconscious), and detects harness-auto-memory-instead-of-memory.db
+cadence (`tickets.resolved_at` vs `MAX(memory_entries.created_at)`) and detects harness-auto-memory-instead-of-memory.db
 substitution. Since SIMP-D1-217 the digest carries a `## Latest tickets` section (the 5 most recently updated active
 tickets with a one-line brief each, and the count waiting on the user), and the hook's visible systemMessage is that
 greeting with the RESUME line, above the ref-file marker. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
@@ -223,9 +222,7 @@ guard can't be laundered around) and `split_from` (queryable split lineage; prot
 gained a fourth check that demands reframes of user-reported bugs be surfaced before
 implementation — split-variant coverage only, honestly labelled). Fail-open with
 `[closure-guard degraded]` marker; outcomes logged to hooks.db event `closure_guard`;
-doctor gained a closure-guard schema check. Extended 2026-09-05 (SIMP-D2-074): subconscious recall re-arms a piece 30 eligible prompts
-after it fired (was once per session — 366/651 prompts skipped as exhausted); legacy list
-state migrates. (Its prompt embedding was removed outright by SIMP-D2-130.)
+doctor gained a closure-guard schema check.
 Extended 2026-09-05 (SIMP-D2-073): **tool rows in conversation history** — ingest stores
 compact `tool_use` (name + key inputs) and `tool_result` (first 500 chars) rows under a new
 `messages.kind` column (migration v3, ADD COLUMN); `conversation_read --kind` filters them.
@@ -234,7 +231,7 @@ Extended 2026-09-05 (SIMP-D2-072): **memory recall hook** (`memory/memory_recall
 UserPromptSubmit) — the read half of memory.db made automatic after telemetry showed 299
 entries written and 5 ever read: per prompt, BM25 + stored-embedding cosine against the
 entries of every scope (importance ≥ 6, weighted by scope since SIMP-D1-180), ≤ 2 injected once per session each with a
-`[memory-recall: #id]` marker (`[memory-recall: SIMP-M-D1-530 topic]`: each id with the last segment of its tree path, SIMP-D1-175; text ids since SIMP-D1-180), access bookkeeping written back so pruning finally has data. Since 2026-09-08 (SIMP-D2-020) both this hook and the subconscious recall hook skip background-task completion notices - a finished subagent's report arrives as a user-turn message in the `<task-notification>` envelope (`hook_state.is_task_notification`), and one measured session had 6 real prompts against 25 fires of each hook, the tail hours after the last prompt; the skip is logged as outcome `skipped`, reason `task-notification`. Precision floor added the same day (SIMP-D2-077) after a
+`[memory-recall: #id]` marker (`[memory-recall: SIMP-M-D1-530 topic]`: each id with the last segment of its tree path, SIMP-D1-175; text ids since SIMP-D1-180), access bookkeeping written back so pruning finally has data. Since 2026-09-08 (SIMP-D2-020) this hook skips background-task completion notices - a finished subagent's report arrives as a user-turn message in the `<task-notification>` envelope (`hook_state.is_task_notification`), and one measured session had 6 real prompts against 25 fires of the hook, the tail hours after the last prompt; the skip is logged as outcome `skipped`, reason `task-notification`. Precision floor added the same day (SIMP-D2-077) after a
 replay of real prompts showed stopword-only overlap injecting unrelated entries: stopwords
 dropped, ≥ 2 shared content tokens and ≥ 25% coverage required before any keyword score.
 Extended 2026-09-06 (SIMP-D2-092): the floor counts only signal tokens (a static `BRAIN_NOISE`
@@ -283,8 +280,7 @@ suffix and classified test/lint/build runs with pass/fail into hooks.db `evidenc
 Bash payload has no exit code — output heuristics, keys logged); `verification_stop.py`
 (Stop) prints `[verify-gate: N code edit(s) since last passing test run]` once per gap.
 push_guard skips shell redirect tokens (SIMP-D2-076); git_commit stages `.claude/agents|skills`
-and lists untracked files (SIMP-D2-050); the subconscious audit (which replaced autotune,
-SIMP-D2-130) validates --approve and --reject together; memory_sync marker hardening + atomic writes (SIMP-D2-044).
+and lists untracked files (SIMP-D2-050); memory_sync marker hardening + atomic writes (SIMP-D2-044).
 Extended 2026-11-29 (SIMP-D2-223, SIMP-D2-224): CLAUDE.md is a short file (under 30,000
 characters) whose Rule index names 12 rule files under `docs/rules/` (110 to 630), each read
 whole before the work its row covers. `rule_guard.py`, a denying PreToolUse hook on the shell
@@ -414,8 +410,7 @@ checkout, Python ≥ 3.10 discovery (Apple's 3.9 skipped), venv + requirements +
 editable install, `projects.yaml`, repo-local simplex5 identity when none is set, init.py,
 an embedding-model warm-up (`memory/embed_memory.py --content warm-up`, so the model downloads
 during setup, not in the first recall hook), `scripts/setup_cron.sh` (one path-labelled managed
-crontab block), mark onboarded, doctor (the subconscious index step and the `--with-audit` opt-in
-went with SIMP-D2-197, the warm-up replaced the download the index step used to do). Idempotent: re-running repairs a
+crontab block), mark onboarded, doctor. Idempotent: re-running repairs a
 half-finished setup. Since 2026-10-21 (SIMP-L3-050) the same script is the Windows installer, run in Git Bash:
 Python through the py launcher, `venv/Scripts/python.exe`, and `scripts/setup_windows_tasks.ps1` in place of
 cron; the Windows hook arm runs `venv/Scripts/python.exe`, else `py`. Hooks run `venv/bin/python` with a `python3` fallback; agent shells are told
@@ -548,6 +543,14 @@ on, and a fresh `claude` starts on the last project switched to. `[setting-drift
 <name> at /clear` there, and doctor's `tab project` check warns when the newest `/clear` had no
 usable `CLAUDE_PID` (`pid=missing`). A waiting switch survives a compaction; a `/resume` in that tab,
 or closing it, forgets it.
+Since SIMP-D1-260 a Hermes session keeps its own project in hooks.db (`hermes_project`, keyed on its
+Hermes session id; a delegated child follows its parent's live), starts with no project, and never reads the
+setting: the resolver, the relay, the agent guard and the digest's stamp all answer from that record, and a
+session open before records existed answers from its SessionStart stamp until a record is written.
+`simplex project use <name>` / `--clear` run inside a Hermes session rewrites only that record, at once
+(refused in a delegated child; the shared setting is never written there), the protocol gate then demands
+the new project's ref file and prints no setting drift for it, and `simplex project clean` counts a Hermes
+session for its record's project.
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands

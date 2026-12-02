@@ -26,6 +26,18 @@ Functions:
                                     (pure; the digest and the relay share it)
 
 The active project is answered in this order (project layer spec 1.7, SIMP-D1-121):
+    0. A Hermes session's own record (SIMP-D1-260), when there is a Hermes
+       session: the pinned session when this process is a Hermes one
+       (hook_state.hermes_session_id) or hooks.db holds a hermes_project row
+       for it, else the session HERMES_SESSION_ID names (never in a Claude Code
+       process: CLAUDE_PID or CLAUDE_CODE_SESSION_ID set). The record answers,
+       and with no record the session's SessionStart stamp (a session open
+       before records existed; memory SIMP-M-D1-298): a registered name, else
+       no project (an empty record, a stamp naming none, no record and no
+       stamp, an unreadable record, an unregistered name). SIMPLEX_PROJECT,
+       the setting and the branch are not consulted.
+       Read read-only on every resolve, never cached, so a switch written in
+       the same process is seen at once.
     1. The pinned session's stamp: the `project` the SessionStart hook recorded
        in hooks.db. Only hooks pin a session (use_session), from their input.
     2. The SIMPLEX_PROJECT environment variable, which the SessionStart hook
@@ -39,7 +51,7 @@ The active project is answered in this order (project layer spec 1.7, SIMP-D1-12
        answer; no stamp, no hooks.db or an unreadable one leaves the step as it was.
     4. The current simplex_mind git branch, matched against each project's
        `branch:` field in projects.yaml (branch mode). On master, none.
-A name at steps 1-3 that is not a registered project is ignored with one
+A name at steps 0-3 that is not a registered project is ignored with one
 WARN line on stderr. Steps 1 and 2 exist only when the session started with a
 project, so with no setting every answer is the branch, as before.
 
@@ -281,6 +293,7 @@ _session_id: Optional[str] = None
 _stamp_cache: Any = ...      # Ellipsis = "not yet read" (None = no project stamped)
 _warned: set = set()         # (source, name) pairs already warned about
 _no_stamp_logged = False
+_no_hermes_logged = False    # a Hermes session with no record or an unreadable one
 
 
 def use_session(session_id) -> None:
@@ -415,10 +428,64 @@ def _checked(source: str, name) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _hermes_session() -> Optional[str]:
+    """The Hermes session step 0 answers for, or None (step 0 is skipped): the
+    pinned session when hook_state.hermes_session_id() says this process is a
+    Hermes one or the pinned id has a hermes_project row, else
+    hermes_session_id(). With no pin and no HERMES_SESSION_ID nothing is
+    loaded or read. Never raises: a failure counts as no Hermes session."""
+    if not _session_id and not os.environ.get("HERMES_SESSION_ID"):
+        return None
+    try:
+        hook_state = _hook_state()
+        env = hook_state.hermes_session_id()
+        if _session_id and (env is not None or hook_state.hermes_row_exists(_session_id)):
+            return _session_id
+        return env
+    except Exception:
+        return None
+
+
+def _resolve_hermes(sid: str):
+    """Step 0 for Hermes session `sid` (hook_state.read_hermes_answer): (config,
+    'session') for a record, or with no record the SessionStart stamp (ruling
+    1 of memory SIMP-M-D1-298), naming a registered project; else (None,
+    None). No record and an unreadable one are logged to hooks.db once per
+    process."""
+    global _no_hermes_logged
+    try:
+        hook_state = _hook_state()
+        status, name = hook_state.read_hermes_answer(sid)
+    except Exception:
+        hook_state, status, name = None, "unreadable", ""
+    if status != "ok" and not _no_hermes_logged:
+        _no_hermes_logged = True
+        if status == "unreadable":
+            outcome, what = "hermes-record-unreadable", "unreadable project record: no project"
+        elif status == "stamp":
+            outcome, what = "no-hermes-record", (f"no project record: the SessionStart stamp answered: "
+                                                 f"{name or 'no project'}")
+        else:
+            outcome, what = "no-hermes-record", "no project record and no stamp: no project"
+        try:
+            (hook_state or _hook_state()).log_event("project_resolver", sid, "resolve", outcome,
+                                                    reason=f"Hermes session {sid}: {what}")
+        except Exception:
+            pass
+    if status in ("ok", "stamp") and name:
+        cfg = _checked("this Hermes session's record" if status == "ok" else "this session's stamp", name)
+        if cfg:
+            return cfg, "session"
+    return None, None
+
+
 def _resolve():
     """(project config or None, source) by the order in the module docstring;
     source is 'session', 'env', 'setting', 'branch' or None."""
     global _no_stamp_logged
+    hermes = _hermes_session()
+    if hermes:
+        return _resolve_hermes(hermes)
     stamped = _stamped_project()
     if stamped:
         cfg = _checked("this session's stamp", stamped)
@@ -456,8 +523,9 @@ def _resolve():
 
 def get_active_project() -> Optional[Dict[str, Any]]:
     """Return the active project's config, or None (module docstring has the
-    order). With no setting and no session stamp this is the project whose
-    branch matches the current simplex_mind git branch; on master, None.
+    order). In a Hermes session, its own record, else its stamp (step 0). Otherwise, with
+    no setting and no session stamp this is the project whose branch matches
+    the current simplex_mind git branch; on master, None.
     The new steps never raise (an unreadable stamp or setting counts as none);
     the branch step reads projects.yaml exactly as before."""
     return _resolve()[0]

@@ -393,3 +393,120 @@ def test_process_key(monkeypatch, pid, own, session, expected):
         else:
             monkeypatch.setenv(name, value)
     assert hook_state.process_key(session) == expected
+
+
+# ── a Hermes session's own project record (SIMP-D1-260) ──────────────────────
+
+def _env(monkeypatch, **values):
+    for name in ("HERMES_SESSION_ID", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"):
+        value = values.get(name)
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("hermes,pid,own,expected", [
+    ("local-abc", None, None, "local-abc"),
+    (" local/abc ", None, None, "local_abc"),     # stripped, spelt the hooks' way
+    ("x" * 70, None, None, "x" * 64),
+    (None, None, None, None),
+    ("", None, None, None),
+    ("  ", None, None, None),
+    ("local-abc", "4321", None, None),             # a Claude Code process is never Hermes
+    ("local-abc", None, "cc-session", None),
+    ("local-abc", "garbage", None, None),          # set at all is enough
+])
+def test_hermes_session_id(monkeypatch, hermes, pid, own, expected):
+    _env(monkeypatch, HERMES_SESSION_ID=hermes, CLAUDE_PID=pid, CLAUDE_CODE_SESSION_ID=own)
+    assert hook_state.hermes_session_id() == expected
+
+
+def test_hermes_record_round_trip_and_overwrite(hooks_db):
+    assert hooks_db.read_hermes_project("h1") == ("unreadable", "")      # no hooks.db
+    assert not hooks_db.DB_PATH.exists()                                  # read-only: never created
+    assert hooks_db.set_hermes_project("h1", "", "start")
+    assert hooks_db.read_hermes_project("h1") == ("ok", "")
+    assert hooks_db.read_hermes_project("h2") == ("none", "")
+    assert hooks_db.set_hermes_project("h1", "alpha", "use")             # a switch overwrites
+    assert hooks_db.read_hermes_project("h1") == ("ok", "alpha")
+    state = hooks_db.get_state(hooks_db.HERMES_PROJECT_HOOK, "h1")
+    assert (state["project"], state["by"]) == ("alpha", "use")
+    assert len(state["at"]) == 19 and state["at"][4] == "-" and state["at"][10] == " "
+    assert hooks_db.set_hermes_project("a/b", "beta", "use")             # spelt the hooks' way
+    assert hooks_db.read_hermes_project("a_b") == hooks_db.read_hermes_project("a/b") == ("ok", "beta")
+
+
+def test_hermes_follow_reads_the_parent_live(hooks_db):
+    hooks_db.set_hermes_project("parent", "alpha", "use")
+    assert hooks_db.set_hermes_follow("child", "parent")
+    assert hooks_db.read_hermes_project("child") == ("ok", "alpha")
+    hooks_db.set_hermes_project("parent", "beta", "use")
+    assert hooks_db.read_hermes_project("child") == ("ok", "beta")
+    hooks_db.set_hermes_project("parent", "", "clear")
+    assert hooks_db.read_hermes_project("child") == ("ok", "")
+    assert hooks_db.read_hermes_record("child") == ("ok", {"follow": "parent", "by": "child",
+                                                           "at": hooks_db.get_state("hermes_project", "child")["at"]})
+    assert hooks_db.read_hermes_record("parent")[1]["project"] == ""
+    assert hooks_db.read_hermes_project("orphan") == ("none", "")
+    hooks_db.set_hermes_follow("orphan", "nobody")                        # a parent with no record
+    assert hooks_db.read_hermes_project("orphan") == ("none", "")
+    assert not hooks_db.set_hermes_follow("self", "self")                 # never its own parent
+    assert not hooks_db.set_hermes_follow("", "parent")
+
+
+def test_hermes_follow_stops_after_five_links_and_on_a_loop(hooks_db):
+    hooks_db.set_hermes_project("s0", "alpha", "use")
+    for i in range(1, 7):
+        hooks_db.set_hermes_follow(f"s{i}", f"s{i - 1}")
+    assert hooks_db.read_hermes_project("s5") == ("ok", "alpha")         # five links
+    assert hooks_db.read_hermes_project("s6") == ("unreadable", "")      # a sixth
+    hooks_db.set_hermes_follow("a", "b")
+    hooks_db.set_hermes_follow("b", "a")
+    assert hooks_db.read_hermes_project("a") == ("unreadable", "")
+
+
+@pytest.mark.parametrize("text", ["{not json", "[1]", "{}", '{"project": 3}', '{"follow": ""}', '{"follow": 7}',
+                                  '{"project": "a", "follow": "b"}'])
+def test_a_hermes_row_of_neither_shape_is_unreadable_but_marks_a_hermes_session(hooks_db, text):
+    hooks_db.set_state("other", "h1", {})                                 # creates hooks.db
+    conn = hooks_db.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('h1', 'hermes_project', ?)",
+                 (text,))
+    conn.commit()
+    conn.close()
+    assert hooks_db.read_hermes_project("h1") == ("unreadable", "")
+    assert hooks_db.read_hermes_record("h1") == ("unreadable", {})
+    assert hooks_db.hermes_row_exists("h1") is True
+    assert hooks_db.hermes_row_exists("h2") is False
+
+
+def test_hermes_reads_fail_open_on_a_broken_hooks_db(hooks_db, tmp_path, monkeypatch):
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(hooks_db, "DB_PATH", bad)
+    assert hooks_db.read_hermes_project("h1") == ("unreadable", "")
+    assert hooks_db.read_hermes_record("h1") == ("unreadable", {})
+    assert hooks_db.hermes_row_exists("h1") is False                     # never turns a session Hermes
+    assert hooks_db.set_hermes_project("h1", "alpha", "use") is False
+    assert hooks_db.set_hermes_follow("h1", "h0") is False
+    assert bad.read_bytes() == b"this is not sqlite" * 100
+
+
+def test_read_hermes_answer_takes_the_stamp_only_with_no_record(hooks_db):
+    """Ruling 1 of memory SIMP-M-D1-298: no record -> the stamp of the session
+    that lacks one; no record and no stamp -> none; a record wins."""
+    assert hooks_db.read_hermes_answer("h1") == ("unreadable", "")       # no hooks.db
+    assert not hooks_db.DB_PATH.exists()
+    hooks_db.stamp_session_start("h1", "2026-11-17 08:00:00", project="alpha")
+    hooks_db.stamp_session_start("h2", "2026-11-17 08:00:00")
+    assert hooks_db.read_hermes_answer("h1") == ("stamp", "alpha")
+    assert hooks_db.read_hermes_answer("h2") == ("stamp", "")
+    assert hooks_db.read_hermes_answer("h3") == ("none", "")
+    assert hooks_db.read_hermes_project("h1") == ("none", "")             # the record alone, unchanged
+    hooks_db.set_hermes_project("h1", "", "clear")
+    assert hooks_db.read_hermes_answer("h1") == ("ok", "")
+    hooks_db.set_hermes_follow("c1", "h2")                                # a parent with a stamp only
+    assert hooks_db.read_hermes_answer("c1") == ("stamp", "")
+    hooks_db.set_state(hooks_db.SESSION_HOOK, "h4", "not an object")
+    assert hooks_db.read_hermes_answer("h4") == ("none", "")

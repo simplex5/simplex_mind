@@ -53,6 +53,12 @@ Words used here:
    that runs in the session: the relay, the brain's own hooks (ticket gate, memory recall, protocol gate,
    evidence capture, the digest) and the brain tools the agent runs through the shell. The resolver
    (`project_resolver.py`) answers in this order:
+   0. **a Hermes session's own record** (SIMP-D1-260), when the process is a Hermes session
+      (`HERMES_SESSION_ID` set and neither `CLAUDE_PID` nor `CLAUDE_CODE_SESSION_ID`) or the pinned session
+      has a `hermes_project` row in hooks.db: the record's project (a delegated child's `follow` row: its
+      parent's), else, with no record, the session's stamp; the steps below are not consulted. A Hermes
+      session starts with no project, and `simplex project use <name>` / `--clear` run inside it rewrites
+      only its record, at once (refused in a delegated child); the shared setting is never written there;
    1. **the session's stamp**, when the caller knows its session id: the project recorded in hooks.db by the
       SessionStart stamp. Hooks know their session id (it is in every hook's input), so they pass it;
    2. `SIMPLEX_PROJECT`, exported into the agent's shell at session start, for shell-run brain tools, which do

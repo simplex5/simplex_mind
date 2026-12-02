@@ -1245,7 +1245,10 @@ _session_source = "unknown"   # this SessionStart payload's source, sanitised (S
 # Why the stamp holds what it holds: "kept" when the session had one, else the
 # chooser's word (project_resolver.choose_session_project: setting,
 # no-process-key, record-unreadable, no-record, pending, inherited) or
-# "unregistered" when the record named a project that is not registered.
+# "unregistered" when the record named a project that is not registered; for a
+# Hermes session (SIMP-D1-260) hermes-record, hermes-start, hermes-inherit (a
+# kept stamp whose project the new record inherited), hermes-record-unreadable
+# or hermes-record-write-failed (_hermes_choice).
 _stamp_why = None
 
 
@@ -1279,6 +1282,46 @@ def _choose_project(hook_state, sid: str):
     return choice or None, why
 
 
+def _is_hermes_session(hook_state, sid: str, data) -> bool:
+    """True when this SessionStart is a Hermes session's (SIMP-D1-260): the
+    process is a Hermes one (hook_state.hermes_session_id), hooks.db holds a
+    hermes_project row for `sid`, or the payload has the Hermes shell-hook
+    shape (a dict `extra` and a `profile` key at the top level)."""
+    if hook_state.hermes_session_id() is not None or hook_state.hermes_row_exists(sid):
+        return True
+    return isinstance(data, dict) and isinstance(data.get("extra"), dict) and "profile" in data
+
+
+def _hermes_choice(hook_state, sid: str, before):
+    """(project or None, why) for a Hermes session's stamp (SIMP-D1-260), from
+    its own record and never the setting. Decided on the session's own row:
+    none with a stamp already there (`before`: a session open before records
+    existed, resumed) -> a record inheriting the stamp's project ("" when it
+    names none) is written (by inherit), and the caller keeps the stamp
+    (`hermes-inherit`); none with no stamp -> the record {"project": ""} is
+    written (by start) and no project (`hermes-start`); a row that cannot be
+    read is left as it is, no project (`hermes-record-unreadable`); else the
+    record's project followed through any `follow` link, when it is a
+    registered project (`hermes-record`; a parent with no record answers with
+    its stamp, hook_state.read_hermes_answer). A child whose parent has no
+    record keeps its `follow` row (ruling: memory SIMP-M-D1-298). A record
+    write that fails is traced `hermes-record-write-failed`."""
+    status, _ = hook_state.read_hermes_record(sid)
+    if status == "none":
+        if isinstance(before, dict) and before.get("session_start"):
+            stamped = before.get("project")
+            written = hook_state.set_hermes_project(sid, stamped if isinstance(stamped, str) else "", "inherit")
+            return None, "hermes-inherit" if written else "hermes-record-write-failed"
+        written = hook_state.set_hermes_project(sid, "", "start")
+        return None, "hermes-start" if written else "hermes-record-write-failed"
+    if status != "ok":
+        return None, "hermes-record-unreadable"
+    status, name = hook_state.read_hermes_answer(sid)
+    if status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
+        return name, "hermes-record"
+    return None, "hermes-record"
+
+
 def _stamp_session_start_from_stdin() -> str:
     """SIMP-D2-108: the SessionStart hook is the only event guaranteed to run
     before any work, so it writes the session's authoritative session_start
@@ -1300,7 +1343,11 @@ def _stamp_session_start_from_stdin() -> str:
     The payload's `source` (startup, resume, clear, compact), sanitised, is
     kept in _session_source for the rest of the run, and _stamp_why says why
     the stamp holds its project (`kept` when the session already had one);
-    _trace_session_start records both."""
+    _trace_session_start records both.
+    SIMP-D1-260: a Hermes session (_is_hermes_session) takes its stamp's
+    project from its own record (_hermes_choice), which is written when there
+    is none: inheriting the kept stamp's project, else with no project; the
+    setting is never read for it."""
     global _session_source, _stamp_why
     try:
         hook_state = _hook_state()
@@ -1316,8 +1363,14 @@ def _stamp_session_start_from_stdin() -> str:
             return ""
         before = hook_state.get_state(hook_state.SESSION_HOOK, sid)
         project = None
+        hermes = _is_hermes_session(hook_state, sid, data)
+        if hermes:
+            hermes_project, hermes_why = _hermes_choice(hook_state, sid, before)
         if isinstance(before, dict) and before.get("session_start"):
-            _stamp_why = "kept"
+            _stamp_why = (hermes_why if hermes and hermes_why in ("hermes-inherit", "hermes-record-write-failed")
+                          else "kept")
+        elif hermes:
+            project, _stamp_why = hermes_project, hermes_why
         else:
             project, _stamp_why = _choose_project(hook_state, sid)
         hook_state.stamp_session_start(sid, project=project)

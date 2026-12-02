@@ -417,9 +417,9 @@ def test_statusline_caches_the_session_stamp(tmp_path):
     assert out == "alpha|/work/alpha|session"
 
 
-def test_statusline_rechecks_a_missing_stamp_after_30_seconds(tmp_path):
+def test_statusline_rechecks_a_missing_stamp_after_5_seconds(tmp_path):
     """No stamp is cached empty: a stamp written meanwhile is read only once the empty
-    cache is 30 s old. A planted non-slug cache counts as no stamp."""
+    cache is 5 s old. A planted non-slug cache counts as no stamp."""
     config = '{"active_project": "beta"}'
     out, _ = _resolve_active(tmp_path, "develop", config, stamp=None)
     assert out == "beta|/work/beta|setting"
@@ -438,6 +438,65 @@ def test_statusline_rechecks_a_missing_stamp_after_30_seconds(tmp_path):
     assert out == "alpha|/work/alpha|session"
     assert cache.read_text(encoding="utf-8") == "alpha"
 
+
+
+def _tab_db(tmp_path, stamp_rows, process):
+    brain = tmp_path / "brain"
+    (brain / "database").mkdir(parents=True, exist_ok=True)
+    _hooks_db(brain, stamp_rows, process=process)
+
+
+def test_statusline_before_the_stamp_shows_this_tabs_project_not_the_setting(tmp_path):
+    """SIMP-D1-268: right after a /clear the status line draws before the new session is
+    stamped. The tab's process row says what the hook will stamp, so the setting another
+    tab wrote never flashes: "current", or the waiting "pending" over it."""
+    config = '{"active_project": "beta"}'
+    _tab_db(tmp_path / "a", [], [("111", '{"current": "alpha"}')])
+    out, _ = _resolve_active(tmp_path / "a", "develop", config, claude_pid="111")
+    assert out == "alpha|/work/alpha|session"
+    out, _ = _resolve_active(tmp_path / "a", "develop", config, claude_pid="111", line2=True)
+    assert out == "PROJECT alpha (session)"
+    # nothing cached from the row: the stamp, once written, is still read
+    assert (tmp_path / "a" / "cache" / "claude-statusline-session-project-sess-1").read_text(
+        encoding="utf-8") == ""
+    # a waiting switch is what the /clear takes
+    _tab_db(tmp_path / "b", [], [("111", '{"current": "beta", "pending": "alpha"}')])
+    out, _ = _resolve_active(tmp_path / "b", "develop", config, claude_pid="111")
+    assert out == "alpha|/work/alpha|session"
+    # no CLAUDE_PID, or another tab's row: the setting as before
+    out, _ = _resolve_active(tmp_path / "a", "develop", config)
+    assert out == "beta|/work/beta|setting"
+    _tab_db(tmp_path / "c", [], [("222", '{"current": "alpha"}')])
+    out, _ = _resolve_active(tmp_path / "c", "develop", config, claude_pid="111")
+    assert out == "beta|/work/beta|setting"
+
+
+def test_statusline_before_the_stamp_a_tab_with_no_project_skips_the_setting(tmp_path):
+    """A tab on no project ("current": "", or a waiting switch to none) shows none, not the
+    setting; the branch step still applies. A non-slug name falls to the setting."""
+    config = '{"active_project": "beta"}'
+    _tab_db(tmp_path / "a", [], [("111", '{"current": ""}')])
+    out, brain = _resolve_active(tmp_path / "a", "develop", config, claude_pid="111")
+    assert out == f"brain|{brain}|"
+    _tab_db(tmp_path / "b", [], [("111", '{"current": "beta", "pending": ""}')])
+    out, _ = _resolve_active(tmp_path / "b", "alpha-branch", config, claude_pid="111")
+    assert out == "alpha|/work/alpha|branch"
+    _tab_db(tmp_path / "c", [], [("111", '{"current": "$(touch PWNED)"}')])
+    out, _ = _resolve_active(tmp_path / "c", "develop", config, claude_pid="111")
+    assert out == "beta|/work/beta|setting"
+    assert not (tmp_path / "c" / "PWNED").exists()
+
+
+def test_statusline_the_stamp_still_wins_over_the_tabs_row(tmp_path):
+    """Once stamped, the session's own project shows, whatever the tab's row says, and a
+    waiting switch equal to the tab's project before the stamp adds no note."""
+    config = '{"active_project": "beta"}'
+    _tab_db(tmp_path / "a", [("sess-1", _stamp_state("alpha"))], [("111", '{"current": "beta"}')])
+    out, _ = _resolve_active(tmp_path / "a", "develop", config, claude_pid="111")
+    assert out == "alpha|/work/alpha|session"
+    _tab_db(tmp_path / "b", [], [("111", '{"current": "beta", "pending": "alpha"}')])
+    out, _ = _resolve_active(tmp_path / "b", "develop", config, claude_pid="111", line2=True)
+    assert out == "PROJECT alpha (session)"
 
 @pytest.mark.skipif(os.name == "nt", reason="builds a PATH of symlinks")
 def test_statusline_reads_the_stamp_without_sqlite3_or_jq(tmp_path):

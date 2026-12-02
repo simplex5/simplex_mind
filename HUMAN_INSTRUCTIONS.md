@@ -17,7 +17,8 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 >   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
 >   at all**, which silently disables every registered hook in Claude Code — conversation-history
 >   ingest, memory recall, the session-start digest, the protocol
->   gate, the ticket-gate, the push guard, the pip guard, the rm guard, the agent guard, evidence capture and the verify-gate. Nothing
+>   gate, the ticket-gate, the push guard, the pip guard, the rm guard, the agent guard, evidence capture, the verify-gate,
+>   the doctor line after brain work and the project relay (a project's own hooks). Nothing
 >   errors — the features just never fire.
 > - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
 >   PowerShell equivalent, so **any** agent (Codex, Cursor, Windsurf included) needs Git Bash
@@ -66,7 +67,7 @@ per computer) and whether to install the scheduled jobs (recommended; cron, or T
 Windows) — then runs `scripts/bootstrap.sh`. That one script switches
 the fresh clone from `master` to `develop`, builds the `venv/` (requirements + the `simplex`
 CLI), writes `projects.yaml`, creates the databases, downloads the embedding model, installs the
-scheduled jobs and runs the health check. Success ends with `RESULT: HEALTHY with 1 warning(s)` (2 when your Claude Code is newer than the version the brain was last checked against)
+scheduled jobs and runs the health check. Success ends with `RESULT: HEALTHY with N warning(s)` (Step 5 lists the warnings a new machine shows)
 and `simplex_mind is initialized on machine L1`.
 
 **Then quit Claude Code and start `claude` again in the repo.** The hooks and the session
@@ -136,7 +137,7 @@ simplex doctor
 This runs a battery of health checks — databases, config, hooks, venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
 (exit 0). A fresh setup may warn `memory sweep: never run`
-(clears after the first weekly run) and `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against).
+(clears after the first weekly run), `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`) and `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against).
 
 Then see the digest your agent gets at session start:
 
@@ -182,9 +183,13 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   (hooks.db is excluded — regenerable runtime state that self-prunes at 90 days).
   (The JSON queues under `database/memory/` — the distiller and sweep queues — are not
   included; copy them by hand if you want them.)
-- **When the agent changes something you use** (a command, the digest, a report), it hands
+- **Every task runs in one of four modes.** Quick is the default: the agent builds it, you try
+  it, and your word in chat closes the ticket. Start a message with `careful:`, `debug:` or
+  `talk:` (the word, then a colon) to change it; the footer of every reply names the mode in
+  use. CLAUDE.md, section Modes, has the rules.
+- **In careful mode, when the agent changes something you use** (a command, the digest, a report), it hands
   you a checklist under `testing/<date>/` with `[ ]` boxes, exact commands and expected
-  output. Run it, mark the boxes, paste what you saw, and send it back as
+  output. The agent runs the steps it can first; you do the rest, mark the boxes, paste what you saw, and send it back as
   `<name>_reviewed.md`. The ticket cannot close until you do; the session digest lists what
   is waiting under AWAITING YOUR CONFIRMATION with the file path.
 - **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (the built-in `Explore`, `Plan` and `claude-code-guide` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done. The Superpowers plugin, if you have it, is switched off for sessions in this repo by `.claude/settings.json`.

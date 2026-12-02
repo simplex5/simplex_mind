@@ -1,22 +1,21 @@
 # Database Architecture
 
-Four SQLite databases power simplex_mind's persistence layer: `memory.db`,
+Four kinds of SQLite database power simplex_mind's persistence layer: the memory stores (one `memory.db` per scope, §1),
 `tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
 `hooks.db` (§4 — hook-layer session state + event log, verification evidence and the agent launch log).
 Non-DB state also lives under `database/`: `backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
 onboarding state), the memory retire-sweep queue (§9) and the file sweep's queue (§10) — all local, none committed.
 The one committed file under `database/` besides this document and the memory notes is the file sweep's
 `file_keep.json` (§10); the file archive lives outside the repo (§10).
+Other local files there: `generated.json` (what `simplex project use` generated, docs/project-layer-spec.md), `ci/` (the records `simplex ci` saves), `office_state.json` (while the agent office runs), and under `memory/` the tree upkeep's `memory_tree_state.json`, `eval/` (`simplex memory eval`), `battery/` (the copies `simplex memory battery snapshot` makes), and `archive/` and `split-work/` (left by `simplex memory split`).
 Also local and uncommitted: daily logs `database/memory/logs/YYYY-MM-DD.md` (memory_write) and
 journals under `logs/` (`conversation_ingest.log` via `--log`, `distiller.log`,
-`memory_sweep.log`). Two retired systems left files behind: the autotune (SIMP-D2-130),
-`subconscious_autotune_state.json` and `logs/subconscious_autotune.log`, and the subconscious
-(SIMP-D2-197), the files listed in §5. Nothing reads them, and they can be deleted.
+`memory_sweep.log`).
 `simplex bench` writes nothing under `database/`: its sandboxes and report live in
 `<system temp>/simplex-bench/`. `simplex review-package` writes nothing under `database/` either: its diff files go to the per-ticket scratch folder `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, which git ignores (config key `work_dir`, §8).
 
 **Schema versioning (SIMP-L1-031):** the three persistent DB modules — `memory_db.py`
-(migrations 1–6), `ticket_db.py` (1–7), `conversation_db.py` (1–5) — declare an ordered
+(migrations 1–8), `ticket_db.py` (1–7), `conversation_db.py` (1–5) — declare an ordered
 `MIGRATIONS` list applied by `_common.run_migrations()`, gated by SQLite's
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
@@ -42,6 +41,7 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 | `memory_nodes` | Context nodes of the memory tree (migration v6, SIMP-L3-028) |
 | `node_keywords` | Abstraction terms per node, one row per (node, term, source) (v6) |
 | `memory_node_links` | Which memory hangs under which node; a memory can sit under several (v6) |
+| `memory_counter` | The next number per id prefix for text memory ids (`prefix`, `next_num`; v7, SIMP-D1-180) |
 
 `memory_access_log` columns: `id`, `memory_id` (FK), `access_type` (`read`/`search`/`update`/`reference`), `query`, `accessed_at`, `session_id`. Migration v5 (SIMP-D1-064) rebuilds this table on databases where migration 2's rename had left its foreign key pointing at `memory_entries_old`; rows are kept, and it is a no-op on a healthy DB.
 
@@ -49,7 +49,8 @@ Managed by `src/utils/agent_skills/memory/memory_db.py`.
 
 | Column | Type | Notes |
 |--------|------|-------|
-| `id` | INTEGER PK | Auto-increment |
+| `id` | TEXT PK | `<PREFIX>-M-<MACHINE>-NNN` (`SIMP-M-D1-217`; `USER-M-..` for `you`), minted from `memory_counter` (migration v7, SIMP-D1-180; an integer before) |
+| `old_id` | INTEGER UNIQUE | The number the row had before v7, NULL on rows written since; `memory_db.resolve_id` still resolves it on the computer that wrote it |
 | `type` | TEXT | `fact`, `preference`, `event`, `insight`, `task`, `relationship`, `decision` — enforced by a CHECK constraint. (`note` is accepted by `memory_write.py` but is daily-log-only; `memory_db.py` rejects it from the DB) |
 | `content` | TEXT | Free-text entry |
 | `content_hash` | TEXT UNIQUE | Dedup key (SHA of content) |
@@ -75,13 +76,13 @@ Retired rows (`retire_entry()`, `simplex memory retire`) are closed the same way
 
 ### Memory tree (migration v6, SIMP-L3-028)
 
-Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, parent_path)`, `node_keywords(term)`, `memory_node_links(node_id)`); `memory_entries` keeps every row, column and value. Managed by `memory_tree.py`; nothing reads the tree for recall yet.
+Migration v6 only adds the three tables and their indexes (`memory_nodes(scope, parent_path)`, `node_keywords(term)`, `memory_node_links(node_id)`); `memory_entries` keeps every row, column and value. Managed by `memory_tree.py`; the memory-recall hook walks the tree with the prompt's terms (SIMP-L3-033).
 
-`memory_nodes` columns: `id`, `path` (UNIQUE, `<scope>/<context>/<sub-context>`: segments below the scope `[a-z0-9]+(-[a-z0-9]+)*`, at most 3 levels below the root), `scope` (the first segment: `'global'` or a project name as registered in `projects.yaml`), `parent_path` (NULL for a scope root, whose path is the scope itself and which is created on first use), `name` (display name; default the last segment with `-` as spaces), `description`, `embedding` / `embedding_model` (the vector of `"<name>. <description>"`; NULL when no backend is available), `is_active` (0 once merged into another node — nodes are never deleted), `created_at`, `updated_at`.
+`memory_nodes` columns: `id`, `path` (UNIQUE, `<scope>/<context>/<sub-context>`: segments below the scope `[a-z0-9]+(-[a-z0-9]+)*`, at most 3 levels below the root), `scope` (the first segment: a project name as registered in `projects.yaml`, `simplex_mind` or `you`; `'global'` before migration v8), `parent_path` (NULL for a scope root, whose path is the scope itself and which is created on first use), `name` (display name; default the last segment with `-` as spaces), `description`, `embedding` / `embedding_model` (the vector of `"<name>. <description>"`; NULL when no backend is available), `is_active` (0 once merged into another node — nodes are never deleted), `created_at`, `updated_at`.
 
 `node_keywords` columns: `node_id`, `term` (`memory_tree.normalize_term` form), `weight`, `source` (`name` 1.0, `description` 0.7, `member` up to 0.6 — the 12 most distinctive tf × idf terms of the node's active linked memories against the active memories of its scope plus global; `miss` and `manual`), `created_at`. Primary key (`node_id`, `term`, `source`): a rebuild replaces the `name`/`description`/`member` rows and keeps `miss`/`manual`; readers take `MAX(weight)` per (node, term). A link, unlink or merge rebuilds the node; `retire_entry`, `restore_entry`, `supersede_entry` (the old entry), `delete_entry` and an `update_entry` of content, `is_active` or scope rebuild every node the entry hangs under, fail-open; a hard `delete_entry` removes the entry's links in its own transaction, and `update_entry` refuses a scope change that would leave the entry under a node of another scope.
 
-`memory_node_links` columns: `entry_id`, `node_id`, `source` (`write`, `backfill`, `miss`, `manual`), `created_at`. Primary key (`entry_id`, `node_id`). A memory links under a node of its own scope, or anywhere when global; moves and merges stay within one scope.
+`memory_node_links` columns: `entry_id`, `node_id`, `source` (`write`, `backfill`, `miss`, `manual`), `created_at`. Primary key (`entry_id`, `node_id`). A memory links only under a node of its own scope (each scope's nodes live in that scope's store, SIMP-D1-180); moves and merges stay within one scope.
 
 ### Writers
 
@@ -138,7 +139,7 @@ does not apply the subject rule.
 `<project_path>/database/tickets.db`, with its own prefix (e.g. `PROJ`) and counter.
 simplex_mind's own `database/tickets.db` is the fallback used on `master` / no active project
 (prefix `SIMP`). Resolution order: explicit `--target` → prefix inference from ticket ID →
-active project (git branch) → brain DB. The original shared DB was split into per-project databases
+active project (the session's project or the `active_project` setting, else the git branch; `project_resolver.py`) → brain DB. The original shared DB was split into per-project databases
 once; the one-time script that did it left the repo on 2026-11-30 (archived outside it).
 
 **Machine-scoped IDs:** ticket DBs and counters are per-machine, so IDs embed the machine's
@@ -293,16 +294,16 @@ Deliberately excluded from `simplex backup` — regenerable runtime state.
 
 | Table | Purpose |
 |-------|---------|
-| `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`). The row `hook = 'session'` carries the authoritative `session_start`, stamped by the SessionStart digest (`stamp_session_start`, SIMP-D2-108) and preferred by the ticket-gate and protocol_gate over their lazy stamps |
+| `hook_session_state` | Per-(session, hook) JSON state — warn-once flags, throttles; replaces the old per-session temp-JSON files. Columns: `session_id`, `hook`, `state`, `updated_at`, PK(`session_id`,`hook`). The row `hook = 'session'` carries the authoritative `session_start`, stamped by the SessionStart digest (`stamp_session_start`, SIMP-D2-108) and preferred by the ticket-gate and protocol_gate over their lazy stamps. Other shared rows: `ref_file` (how SessionStart delivered the ref file, SIMP-D2-176), `mode` (the session's typed mode, SIMP-D2-207), `brain_edit` (a brain file edited since the last doctor run), `process` (session_id `pid-<CLAUDE_PID>`: one Claude Code tab's project and its waiting switch, SIMP-D2-211) and `hermes_project` (one Hermes session's own project, SIMP-D1-260). Rows here are not pruned |
 | `hook_events` | Append-only observability log of every hook check outcome. Columns: `id`, `session_id`, `hook`, `check_name`, `outcome`, `reason`, `duration_ms`, `created_at`; two indexes; auto-pruned past `RETENTION_DAYS = 90` |
 | `evidence` | Verification evidence (SIMP-D2-042): `id`, `session_id`, `kind` (`edit` / `test` / `lint` / `build` / `commit`; a `commit` row is written when the command runs `git commit` or `git_commit.py commit`, beside any test row of the same command, with `passed = 1` only when the output shows the commit; SIMP-D1-079), `tool`, `passed` (1/0/NULL), `scope` (file suffix — `docs:` prefix for docs-only — or the command), `created_at`; same retention |
-| `agent_launches` | One row per subagent launch the agent guard saw (SIMP-D1-079): `id`, `session_id`, `tool_use_id`, `agent_type`, `ticket` (every ticket id the launch's description and prompt name, comma-joined, at most 8), `model` and `effort` (what the agent's definition file sets; NULL for a type that has no file), `outcome` (`launched` / `refused`), `reason` (`definition-file`, `definition-file:no-model` / `:no-effort` / `:no-model,no-effort`, `allow-list`, `own-model` / `own-effort` / `own-model-effort`, `no-definition-file`), `description` (first 200 chars), `created_at`; one index (`session_id`, `created_at`); same retention, pruned on each launch write. A resumed agent is not a new launch and gets no row |
-| `recall_log` | One row per `memory_recall` decision (SIMP-L3-030) — fired, or skipped on no-match; none for short/command prompts, task notifications, harness prompts or degraded runs: `id`, `session_id`, `prompt_excerpt` (first 2,000 chars), `transcript_path` (from the hook payload), `situation_terms` (JSON `[[term, weight, source], ...]` since SIMP-L3-033: the prompt's terms at 1.0, the last three turns' at 0.6/0.4/0.25 and the tickets in play at 0.5, at most 8 per turn or ticket; older rows hold a plain list of the prompt's signal tokens and replay on the prompt alone), `lit_nodes` (JSON `[[path, strength], ...]`, the 10 brightest memory-tree nodes the walk lit; NULL on rows written before SIMP-L3-033), `injected` (JSON list of the entry ids injected, `[]` on no-match), `scope` (the pool the hook decided against: the active project or `global`; added by an idempotent ALTER on open, NULL on rows written before it), `created_at`; one index (`session_id`, `created_at`); same retention, pruned on each write, except rows a `recall_misses` row points at. `simplex memory miss --at` adds rows built from conversation history (`situation_terms` NULL, `scope` from the message's `git_branch` through projects.yaml). `--eval` replays each row in its scope (a NULL scope is derived from the session's conversation messages, else the current pool with a note) against the entries created by its `created_at` |
+| `agent_launches` | One row per subagent launch the agent guard saw (SIMP-D1-079): `id`, `session_id`, `tool_use_id`, `agent_type`, `ticket` (every ticket id the launch's description and prompt name, comma-joined, at most 8), `model` and `effort` (what the agent's definition file sets; NULL for a type that has no file), `outcome` (`launched` / `refused`), `reason` (`definition-file`, `definition-file:no-model` / `:no-effort` / `:no-model,no-effort`, `allow-list`, `own-model` / `own-effort` / `own-model-effort`, `no-definition-file`, `other-project` (a `<project>--` agent of another project), `report-name`, `size-unset`, `size-mismatch`, `size-no-ticket`, `size-ticket-not-found` (SIMP-D1-202), `fast-unset`, `fast-no-ticket`, `fast-ticket-not-found` (SIMP-D1-208)), `description` (first 200 chars), `created_at`; one index (`session_id`, `created_at`); same retention, pruned on each launch write. A resumed agent is not a new launch and gets no row |
+| `recall_log` | One row per `memory_recall` decision (SIMP-L3-030) — fired, or skipped on no-match; none for short/command prompts, task notifications, harness prompts or degraded runs: `id`, `session_id`, `prompt_excerpt` (first 2,000 chars), `transcript_path` (from the hook payload), `situation_terms` (JSON `[[term, weight, source], ...]` since SIMP-L3-033: the prompt's terms at 1.0, the last three turns' at 0.6/0.4/0.25 and the tickets in play at 0.5, at most 8 per turn or ticket; older rows hold a plain list of the prompt's signal tokens and replay on the prompt alone), `lit_nodes` (JSON `[[path, strength], ...]`, the 10 brightest memory-tree nodes the walk lit; NULL on rows written before SIMP-L3-033), `injected` (JSON list of the entry ids injected, `[]` on no-match), `scope` (the pool the hook decided against: the active project, else `simplex_mind`; `global` on rows from before SIMP-D1-180; added by an idempotent ALTER on open, NULL on rows written before it), `created_at`; one index (`session_id`, `created_at`); same retention, pruned on each write, except rows a `recall_misses` row points at. `simplex memory miss --at` adds rows built from conversation history (`situation_terms` NULL, `scope` from the message's `git_branch` through projects.yaml). `--eval` replays each row in its scope (a NULL scope is derived from the session's conversation messages, else the current pool with a note) against the entries created by its `created_at` |
 | `recall_misses` | One row per memory that should have been shown in a session and was not (SIMP-L3-030): `id`, `session_id`, `recall_log_id` (the prompt that should have shown it; NULL when the session has no row), `entry_id`, `detected_by` (`manual` / `overlap-write`), `refile_state` (`none`), `created_at`; UNIQUE index (`session_id`, `entry_id`); never pruned. Written by `recall_miss.record_miss()` only |
 
 ### Writers / Readers
 
-- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `pip_guard.py`, `rm_guard.py` (its `invocation` events, and `permission_request` events with `<mode>:<tool>`), `evidence_capture.py` (evidence rows), `agent_guard.py` (launch rows, its invocation events, its degraded flag), `verification_stop.py`, `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`; recall misses through `recall_miss.record_miss`), `memory/memory_recall.py` (`recall_log` rows), `memory/recall_miss.py` (`recall_misses`, and `recall_log` rows for `--at`)
+- Writers: `session_digest.py --hook` (session-start stamp), `protocol_gate.py`, `memory_recall.py`, `tickets/pretooluse_gate.py`, `push_guard.py`, `pip_guard.py`, `rm_guard.py` (its `invocation` events, and `permission_request` events with `<mode>:<tool>`), `evidence_capture.py` (evidence rows), `agent_guard.py` (launch rows, its invocation events, its degraded flag), `verification_stop.py`, `doctor_stop.py`, the project relay (`project_relay/`, hook `project_relay`), `project_resolver.py` (its events), `simplex project use` (`src/simplex_cli/cli.py`: the tab's waiting switch and a Hermes session's project record; the digest writes those records at session start), `tickets/ticket_db.py` (closure-guard outcomes), `memory/memory_write.py` (duplicate-guard verdicts, event `memory_write`/`dup`; recall misses through `recall_miss.record_miss`), `memory/memory_recall.py` (`recall_log` rows), `memory/recall_miss.py` (`recall_misses`, and `recall_log` rows for `--at`)
 - Readers: `doctor.py` (`hook events` degraded-outcome scan; `db integrity` check), `verification_stop.py` (evidence), `agent_usage.py` (`simplex agents`, read-only), `memory_recall.py --explain --eval` (`recall_log`, `recall_misses`, read-only), `memory/recall_eval.py` (`recall_log` and session stamps to set each sampled message's scope, read-only), `protocol_gate.py` (`agent_launches` for its delegation check, `commit` evidence for its clear-due check), same hooks for their own state
 
 The memory recall hook logs every invocation as `hook = memory_recall`, `check_name = invocation`, outcome `fired`/`skipped`/`degraded`; skip reasons include `short-or-command-prompt`, `task-notification` (SIMP-D2-020), `harness-prompt` (SIMP-D2-133, SIMP-D2-148), `no-match`. The agent guard logs `hook = agent_guard`, `check_name = invocation`: `fired` when it refuses, `skipped` otherwise, with reason `launch:<type>:<reason>` or `write:<type>:<reason>`, `ungated-tool` or `main-session`.
@@ -318,17 +319,9 @@ The memory recall hook logs every invocation as `hook = memory_recall`, `check_n
 
 ---
 
-## 5. Subconscious leftovers (retired)
-
-The subconscious was retired on 2026-10-27 (SIMP-D2-197): its index, recall hook, miss audit
-and miner were removed. A machine that ran it may still hold `database/memory/subconscious_index.json`,
-`subconscious_audit_state.json`, `subconscious_keywords.json` and `logs/subconscious_audit*.log`;
-nothing reads or writes them, and they can be deleted. hooks.db keeps the old
-`subconscious_recall` event rows until the 90-day pruning removes them.
-
 ## 6. `database/backups/` — local DB snapshots
 
-`simplex backup` (`src/utils/agent_skills/backup_db.py`) copies memory.db, every ticket DB
+`simplex backup` (`src/utils/agent_skills/backup_db.py`) copies every memory store that exists (the combined memory.db, `you.db`, simplex_mind's and each project's), every ticket DB
 (brain + per-project), and conversation_history.db into a timestamped
 `database/backups/<YYYYMMDD-HHMMSSZ>/` directory using SQLite's online backup API —
 consistent even while hooks/cron hold the DBs open. Gitignored via `database/*`; delete old
@@ -357,6 +350,7 @@ present+true = onboarded; missing with no local state = fresh clone (run onboard
 missing but databases exist = lost config (run `init.py --mark-onboarded`, never
 re-onboard). Also holds user-supplied project metadata (name, description, tech stack,
 ticket prefix) — see PRIVACY.md.
+`active_project` is the project new sessions start on; `simplex project use <name>` writes it and `--clear` removes it.
 Two optional keys are set by hand and read by tools; `init.py` merges into the file and leaves
 them alone: `work_dir` (root of the per-ticket scratch folders `simplex review-package` writes
 and the agent guard keeps report-only agents' writes in; default `<repo>/.work/` of the ticket's own checkout),

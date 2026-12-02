@@ -50,8 +50,7 @@ logs/
 .tmp/
 
 # Note: database/memory/* above keeps every queue, cache and state file there machine-local
-# (distiller and sweep queues, memory tree state; the files the retired subconscious left
-# behind, SIMP-D2-197) — never shared.
+# (distiller and sweep queues, memory tree state) — never shared.
 
 # Hermes CLI-driven simplex_mind variant: separate project scope, never on master/develop
 .hermes/

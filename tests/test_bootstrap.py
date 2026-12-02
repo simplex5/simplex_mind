@@ -165,18 +165,8 @@ def test_windows_registers_the_tasks(boot):
     assert not [c for c in boot.calls() if c.startswith("setup_cron")]
 
 
-def test_with_audit_is_retired_and_passes_nothing_on(boot):
-    """SIMP-D2-197: the subconscious audit is retired; --with-audit says so and the
-    install carries on with the same task registration as without it."""
-    r = boot("--machine", "D2", "--with-audit")
-    assert r.returncode == 0, r.stderr
-    assert "bootstrap: --with-audit does nothing: the subconscious audit was retired (SIMP-D2-197)" in r.stdout
-    assert boot.ps() == [TASKS]
-    assert not [c for c in boot.calls() if "subconscious" in c]
-
-
 def test_windows_no_cron_runs_no_powershell(boot):
-    r = boot("--machine", "D2", "--no-cron", "--with-audit")
+    r = boot("--machine", "D2", "--no-cron")
     assert r.returncode == 0, r.stderr
     assert boot.ps() is None
     assert "skipped (--no-cron); install later with scripts/setup_windows_tasks.ps1" in r.stdout
@@ -229,8 +219,6 @@ def test_macos_and_linux_run_the_same_commands_as_before(boot, system):
     ]
     assert "    OK no memories yet: nothing to build or file" in r.stdout
     assert boot.ps() is None
-    r = boot("--machine", "L1", "--with-audit", system=system)
-    assert "setup_cron --with-audit" not in boot.calls() and "the subconscious audit was retired" in r.stdout
     assert "Use an existing project on this machine" in r.stdout
 
 

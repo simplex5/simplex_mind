@@ -18,6 +18,10 @@ all does the relay fall back, and hooks.db says so: on SessionStart (whose
 stamp the digest writes beside this hook) to the project the digest is
 stamping (after a /clear or a compaction, the tab's process record, else the
 setting; SIMP-D2-211), on any other event to SIMPLEX_PROJECT or the live setting.
+A Hermes session (SIMP-D1-260: HERMES_SESSION_ID in a process that is not
+Claude Code's, or a hermes_project row for the session) acts only on the
+project its own record names, read live (with no record, its stamp's), never on
+the setting or SIMPLEX_PROJECT.
 The relay is registered with matcher "" on every tool call, so the inert path
 is kept to a bare Python start-up: setting_possible() reads this session's
 stamp (fastcheck.stamp_state, sqlite3, read-only), then SIMPLEX_PROJECT,
@@ -114,7 +118,17 @@ def setting_possible(session_id: str) -> bool:
     cleared elsewhere would lose its session_start hook after /clear). Then
     nothing more is imported. Each test leans to "possible": the full path then
     decides. A hooks.db or config.json that exists but cannot be read counts as
-    possible; only a missing file counts as "nothing there"."""
+    possible; only a missing file counts as "nothing there".
+    A Hermes session (fastcheck.is_hermes_session, SIMP-D1-260) is decided by
+    fastcheck.hermes_answer: its own record, which the stamp goes stale
+    behind after a switch, and only with no record its stamp (memory
+    SIMP-M-D1-298): possible when that names a project or the record cannot
+    be read; never SIMPLEX_PROJECT or the setting."""
+    if fastcheck.is_hermes_session(session_id):
+        if not os.path.isfile(fastcheck.HOOKS_DB):
+            return False            # no hooks.db, no record, no stamp: the session has no project
+        status, project = fastcheck.hermes_answer(session_id)
+        return status == "unreadable" or bool(project)
     try:
         stamp = fastcheck.stamp_state(session_id)
     except Exception:
@@ -143,6 +157,23 @@ def _registered(project_resolver, name):
     return project_resolver.load_projects()[name] if project_resolver.is_valid_project_name(name) else None
 
 
+def _hermes_project(session_id: str):
+    """A Hermes session's project (fastcheck.hermes_answer): the registered
+    project its record names, or with no record its SessionStart stamp
+    (memory SIMP-M-D1-298); None for no hooks.db, no record and no stamp, an
+    empty record, a stamp naming none or an unregistered name; raises for a
+    record that cannot be read."""
+    if not os.path.isfile(fastcheck.HOOKS_DB):
+        return None
+    status, name = fastcheck.hermes_answer(session_id)
+    if status == "unreadable":
+        raise RuntimeError("this Hermes session's project record cannot be read")
+    if not name:
+        return None
+    import project_resolver
+    return _registered(project_resolver, name)
+
+
 def setting_project(session_id: str, event: str = None, source: str = ""):
     """The active project when the setting (or, after a /clear, the tab's
     process record) chose it, else None: branch mode and no project are inert.
@@ -167,7 +198,14 @@ def setting_project(session_id: str, event: str = None, source: str = ""):
     A hooks.db that cannot be read raises: main() logs it and shows the
     degraded marker, never a silent run of the live setting's project and never
     a silent drop. The resolver is not pinned to the session: its own stamp
-    read (cached, and fail-open to "no stamp") would be a second read."""
+    read (cached, and fail-open to "no stamp") would be a second read.
+    A Hermes session (SIMP-D1-260) answers on every event from its own
+    record (a `follow` row: its parent's), and only with no record from its
+    stamp (memory SIMP-M-D1-298): the registered project named, else None;
+    never SIMPLEX_PROJECT or the setting. A record that cannot be read
+    raises, as an unreadable stamp does."""
+    if fastcheck.is_hermes_session(session_id):
+        return _hermes_project(session_id)
     stamp = fastcheck.stamp_state(session_id)
     if stamp == "":
         return None                 # a branch-mode session: its stamp names no project

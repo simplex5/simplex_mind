@@ -438,7 +438,7 @@ def test_old_non_event_entries_are_unaffected_by_the_event_age_limit(recall_env)
 
 def test_usage_limit_resume_notice_is_skipped_and_logged(recall_env):
     """The harness submits this after a usage-limit reset; it is not the user's
-    words (2026-09-23 it injected an unrelated subconscious-hook memory)."""
+    words (2026-09-23 it injected an unrelated memory)."""
     recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
     notice = ("Your claude.ai usage limit has reset. Continue the task you were working on when "
               "the limit was reached; do not repeat work that is already complete. unity navmesh agent snap validate")

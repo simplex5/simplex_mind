@@ -6,14 +6,12 @@
 #   SimplexMind-MemorySweep  Sun 04:30     memory_sweep.py
 #                            (weekly retire proposal for memory.db; journals to logs/memory_sweep.log)
 #
-# It also unregisters the tasks of retired jobs when it finds them: SimplexMind-Autotune
-# (SIMP-D2-130) and SimplexMind-SubconsciousAudit (the subconscious was retired on
-# 2026-10-27, SIMP-D2-197), so re-running the script cleans up a machine.
+# It also unregisters the task of a retired job when it finds it: SimplexMind-Autotune
+# (SIMP-D2-130), so re-running the script cleans up a machine.
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup_windows_tasks.ps1
-# scripts/bootstrap.sh runs this script on Windows. -WithAudit is still accepted from older
-# command lines: it prints that the audit was retired and the script carries on.
+# scripts/bootstrap.sh runs this script on Windows.
 #
 # All run the repo venv's pythonw.exe (no console window). The scripts do their own
 # file logging, so no shell redirection is involved. The venv must exist first
@@ -22,13 +20,7 @@
 # Remove the tasks with:
 #   Unregister-ScheduledTask -TaskName SimplexMind-Ingest,SimplexMind-MemorySweep -Confirm:$false
 
-param([switch]$WithAudit)
-
 $ErrorActionPreference = 'Stop'
-
-if ($WithAudit) {
-    Write-Output "setup_windows_tasks: -WithAudit does nothing: the subconscious audit was retired (SIMP-D2-197)"
-}
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Pythonw  = Join-Path $RepoRoot 'venv\Scripts\pythonw.exe'
@@ -53,15 +45,10 @@ Register-ScheduledTask -TaskName 'SimplexMind-Ingest' -Action $ingestAction `
     -Trigger $ingestTrigger -Settings $settings -Force | Out-Null
 Write-Output "registered SimplexMind-Ingest (every 5 min)"
 
-# Retired jobs: keyword autotune (SIMP-D2-130), then the subconscious miss audit that
-# replaced it (SIMP-D2-197). A machine that still has either task loses it here.
+# Retired job: keyword autotune (SIMP-D2-130). A machine that still has its task loses it here.
 if (Get-ScheduledTask -TaskName 'SimplexMind-Autotune' -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName 'SimplexMind-Autotune' -Confirm:$false
     Write-Output "removed retired SimplexMind-Autotune"
-}
-if (Get-ScheduledTask -TaskName 'SimplexMind-SubconsciousAudit' -ErrorAction SilentlyContinue) {
-    Unregister-ScheduledTask -TaskName 'SimplexMind-SubconsciousAudit' -Confirm:$false
-    Write-Output "removed retired SimplexMind-SubconsciousAudit (the subconscious was retired, SIMP-D2-197)"
 }
 
 $sweepTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 04:30

@@ -1055,3 +1055,212 @@ def test_a_switch_that_cannot_be_recorded_warns_and_keeps_exit_0(fake_projects, 
     assert "this session's tab" not in out
     assert hits == [("4321", "alpha" if args == ["alpha"] else "")]
     assert project_resolver.get_active_setting() == ("alpha" if args == ["alpha"] else None)
+
+
+# ── SIMP-D1-260 piece 2: project use inside a Hermes session switches that session only ─
+
+HERMES_USE = "OK this Hermes session: alpha now; the shared setting and other sessions are unchanged\n"
+HERMES_CLEAR = ("OK this Hermes session: no project now (the simplex_mind brain); the shared setting and other "
+                "sessions are unchanged\n")
+HERMES_CHILD = ("ERROR this is a delegated Hermes session; it uses its parent's project and cannot switch "
+                "(run simplex project use in the parent session)\n")
+
+
+def _hermes_env(monkeypatch, sid="local-abc"):
+    monkeypatch.setenv("HERMES_SESSION_ID", sid)
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+
+def _ref_file(fake_projects, lines=3):
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    ref.write_text("".join(f"rule {n}\n" for n in range(lines)), encoding="utf-8")
+    return ref
+
+
+def _note(ref):
+    return f"NOTE read {ref.resolve().as_posix()} before going on: it is this session's project instructions\n"
+
+
+def _hermes_row(sid="local-abc"):
+    from memory import hook_state
+    status, record = hook_state.read_hermes_record(sid)
+    return status, {k: v for k, v in record.items() if k != "at"}
+
+
+def _ref_row(sid="local-abc"):
+    """The session's ref-file row without its switch time, which must be a UTC time of now."""
+    from datetime import datetime, timedelta, timezone
+    from memory import hook_state
+    row = hook_state.get_state(hook_state.REF_FILE_HOOK, sid)
+    if isinstance(row, dict) and "switched_at" in row:
+        at = datetime.strptime(row.pop("switched_at"), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        assert abs(datetime.now(timezone.utc) - at) < timedelta(minutes=1)
+    return row
+
+
+def test_hermes_project_use_switches_this_session_only(fake_projects, on_branch, no_checkout, capsys, monkeypatch):
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    ref = _ref_file(fake_projects)
+    _config().parent.mkdir(parents=True)
+    _config().write_text(json.dumps({"onboarding_complete": True}), encoding="utf-8")
+    before = _config().read_bytes()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == HERMES_USE + _note(ref) + NO_MANIFEST
+    assert _hermes_row() == ("ok", {"project": "alpha", "by": "use"})
+    assert _config().read_bytes() == before                      # the shared setting is untouched
+    assert _ref_row() == {"mode": "read", "path": ref.as_posix(), "lines": 3, "reason": "switch",
+                          "project": "alpha"}
+    assert project_resolver.get_active_project()["name"] == "alpha"            # the next tool in this terminal
+    assert project_resolver.get_ticket_db_path() == fake_projects["proj_dir"] / "database" / "tickets.db"
+    assert cli.main(["project", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "active_project: none (branch mode)" in out and "\n* alpha  (branch alpha-branch" in out
+
+
+def test_hermes_project_use_runs_the_generator_and_never_creates_config(fake_projects, on_branch, no_checkout,
+                                                                        capsys, monkeypatch):
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    _manifest(fake_projects)
+    ref = _ref_file(fake_projects, lines=1)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert out == HERMES_USE + _note(ref) + ("OK generated for alpha: 1 agent(s), 0 skill(s), 0 MCP server(s), "
+                                             "0 plugin(s)\n")
+    assert _agent().is_file() and _record().is_file()
+    assert not _config().exists()
+    assert _ref_row()["lines"] == 1
+
+
+def test_hermes_project_use_of_a_project_without_a_readable_ref_file_warns(fake_projects, on_branch, no_checkout,
+                                                                         capsys, monkeypatch):
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    from memory import hook_state
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "local-abc", {"mode": "read", "path": "/old.ref", "lines": 9})
+    assert cli.main(["project", "use", "alpha"]) == 0
+    ref = (fake_projects["proj_dir"] / "CLAUDE.md.ref").as_posix()
+    assert capsys.readouterr().out == (HERMES_USE + f"WARN {ref} cannot be read (FileNotFoundError): this session "
+                                       "has no project instructions - run simplex doctor\n" + NO_MANIFEST)
+    assert _ref_row() == {"mode": "none", "reason": "switch"}    # no demand for the old file remains
+
+
+def test_hermes_project_use_clear_switches_this_session_to_no_project(fake_projects, on_branch, no_checkout,
+                                                                      capsys, monkeypatch):
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    _manifest(fake_projects)
+    _ref_file(fake_projects)
+    project_resolver.set_active_setting("alpha")
+    before = _config().read_bytes()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == HERMES_CLEAR + NOTE
+    assert _hermes_row() == ("ok", {"project": "", "by": "clear"})
+    assert _ref_row() == {"mode": "none", "reason": "switch"}
+    assert _config().read_bytes() == before and project_resolver.get_active_setting() == "alpha"
+    assert project_resolver.get_active_project() is None        # the setting names alpha; this session has none
+    assert _agent().is_file()                                    # generated files stay
+
+
+def test_hermes_project_use_of_the_sessions_project_says_already(fake_projects, on_branch, no_checkout, capsys,
+                                                                 monkeypatch):
+    from memory import hook_state
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    assert hook_state.set_hermes_project("local-abc", "alpha", "start")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == ("OK this Hermes session is already on alpha; the shared setting and other "
+                                       "sessions are unchanged\n" + NO_MANIFEST)
+    assert _hermes_row() == ("ok", {"project": "alpha", "by": "start"})     # not rewritten
+    assert _ref_row() is None
+
+
+@pytest.mark.parametrize("args", [["alpha"], ["--clear"]])
+def test_a_delegated_hermes_child_cannot_switch(fake_projects, on_branch, no_checkout, capsys, monkeypatch, args):
+    from memory import hook_state
+    on_branch("develop")
+    _hermes_env(monkeypatch, "child-1")
+    _manifest(fake_projects)
+    assert hook_state.set_hermes_project("parent-1", "", "start")
+    assert hook_state.set_hermes_follow("child-1", "parent-1")
+    assert cli.main(["project", "use", *args]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == HERMES_CHILD and captured.out == ""
+    assert _hermes_row("child-1") == ("ok", {"follow": "parent-1", "by": "child"})
+    assert _hermes_row("parent-1") == ("ok", {"project": "", "by": "start"})
+    assert _ref_row("child-1") is None
+    assert not _agent().exists() and not _record().exists() and not _config().exists()
+
+
+def test_a_failed_hermes_record_write_rolls_the_files_back(fake_projects, on_branch, no_checkout, capsys,
+                                                           monkeypatch):
+    from memory import hook_state
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    _manifest(fake_projects)
+    monkeypatch.setattr(hook_state, "set_hermes_project", lambda sid, project, by: False)
+    for args in (["alpha"], ["--clear"]):
+        assert cli.main(["project", "use", *args]) == 1
+        captured = capsys.readouterr()
+        assert captured.err == ("ERROR this Hermes session's project could not be written to database/hooks.db; "
+                                "nothing was changed - run simplex doctor\n")
+        assert captured.out == ""
+        assert not _agent().exists() and not _record().exists() and not _config().exists()
+        assert _ref_row() is None
+
+
+def test_hermes_project_use_does_not_need_a_readable_config(fake_projects, on_branch, no_checkout, capsys,
+                                                            monkeypatch):
+    """The setting is not touched on the Hermes path, so a damaged config.json does not stop a switch."""
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    _config().parent.mkdir(parents=True)
+    _config().write_bytes(b'{"onboarding_complete": true,, \n')
+    before = _config().read_bytes()
+    for args, first in ((["alpha"], HERMES_USE), (["--clear"], HERMES_CLEAR)):
+        assert cli.main(["project", "use", *args]) == 0
+        assert capsys.readouterr().out.startswith(first)
+    assert _config().read_bytes() == before
+
+
+@pytest.mark.parametrize("var", ["CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"])
+def test_project_use_in_claude_code_ignores_hermes_session_id(fake_projects, on_branch, no_checkout, capsys,
+                                                              monkeypatch, var):
+    on_branch("develop")
+    monkeypatch.setenv("HERMES_SESSION_ID", "local-abc")
+    monkeypatch.setenv(var, "4321")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert out == (INSIDE if var == "CLAUDE_PID" else OUTSIDE) + NO_MANIFEST
+    assert project_resolver.get_active_setting() == "alpha"
+    from memory import hook_state
+    assert not hook_state.hermes_row_exists("local-abc") and _ref_row() is None
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert project_resolver.get_active_setting() is None and not hook_state.hermes_row_exists("local-abc")
+
+
+def test_clean_refuses_while_this_hermes_session_is_on_the_project(fake_projects, on_branch, no_checkout, capsys,
+                                                                   monkeypatch):
+    """Through the real writers: a Hermes switch holds the project's files; its --clear lets clean go ahead."""
+    on_branch("develop")
+    _hermes_env(monkeypatch)
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "use", "alpha"]) == 0          # already on it: the files are refreshed
+    assert capsys.readouterr().out == (
+        "OK this Hermes session is already on alpha; generated files refreshed: 1 agent(s), 0 skill(s), "
+        "0 MCP server(s), 0 plugin(s); the shared setting and other sessions are unchanged\n")
+    assert cli.main(["project", "clean", "alpha"]) == 1
+    assert capsys.readouterr().out.startswith("REFUSED nothing was removed: a session of alpha was active in the "
+                                              "last 24 hours")
+    assert _agent().is_file()
+    assert cli.main(["project", "use", "--clear"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "alpha"]) == 0
+    assert capsys.readouterr().out == "OK removed the generated files of alpha\n"
+    assert not _agent().exists()

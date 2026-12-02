@@ -1053,6 +1053,179 @@ def test_fastcheck_record_read_raises_on_an_unreadable_hooks_db(monkeypatch, tmp
         fastcheck.process_record("111")
 
 
+# ── a Hermes session's own record (SIMP-D1-260) ──────────────────────────────
+
+def test_fastcheck_hermes_keys_match_hook_state():
+    assert fastcheck.HERMES_PROJECT_HOOK == hook_state.HERMES_PROJECT_HOOK
+    assert fastcheck.HERMES_FOLLOW_HOPS == hook_state.HERMES_FOLLOW_HOPS
+
+
+@pytest.mark.parametrize("hermes,pid,own", [
+    ("local-abc", None, None), (" local/abc ", None, None), ("x" * 70, None, None), (None, None, None),
+    ("", None, None), ("  ", None, None), ("local-abc", "4321", None), ("local-abc", None, "cc"),
+    ("local-abc", "garbage", None), ("local-abc", "", ""),
+])
+def test_fastcheck_hermes_env_session_mirrors_hook_state(monkeypatch, hermes, pid, own):
+    for name, value in (("HERMES_SESSION_ID", hermes), ("CLAUDE_PID", pid), ("CLAUDE_CODE_SESSION_ID", own)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert fastcheck.hermes_env_session() == hook_state.hermes_session_id()
+
+
+@pytest.mark.parametrize("text", ['{"project": ""}', '{"project": "alpha", "by": "use", "at": "x"}',
+                                  '{"follow": "p", "by": "child"}', '{"follow": "a/b"}', '{"follow": ""}',
+                                  '{"follow": 7}', '{"project": 3}', '{"project": "a", "follow": "b"}', "{}",
+                                  "{not json", "[1]", '"text"', "", None])
+def test_fastcheck_hermes_parse_mirrors_hook_state(text):
+    assert fastcheck.hermes_state_from_text(text) == hook_state.hermes_state_from_text(text)
+
+
+def test_fastcheck_hermes_project_mirrors_hook_state(relay):
+    def both(sid):
+        return fastcheck.hermes_project(sid), hook_state.read_hermes_project(sid)
+    assert both("h1") == (("unreadable", ""),) * 2                     # no hooks.db
+    hook_state.set_hermes_project("h0", "alpha", "use")
+    for i in range(1, 7):
+        hook_state.set_hermes_follow(f"h{i}", f"h{i - 1}")
+    hook_state.set_hermes_follow("loop-a", "loop-b")
+    hook_state.set_hermes_follow("loop-b", "loop-a")
+    hook_state.set_hermes_follow("orphan", "nobody")
+    for sid, want in (("h0", ("ok", "alpha")), ("h5", ("ok", "alpha")), ("h6", ("unreadable", "")),
+                      ("loop-a", ("unreadable", "")), ("orphan", ("none", "")), ("nobody", ("none", "")),
+                      ("", ("none", ""))):
+        assert both(sid) == (want, want), sid
+    hook_state.set_hermes_project("h0", "", "clear")
+    assert both("h3") == (("ok", ""),) * 2
+
+
+@pytest.mark.parametrize("text", ['{"project": "alpha", "session_start": "x"}', '{"session_start": "x"}',
+                                  '{"project": ""}', '{"project": 3}', "{not json", "[1]", "", None])
+def test_fastcheck_stamp_parse_mirrors_hook_state(text):
+    assert fastcheck.stamp_project_from_text(text) == hook_state.stamp_project_from_text(text)
+
+
+def test_fastcheck_hermes_answer_mirrors_hook_state(relay):
+    """No record: the stamp of the session in the chain that lacks one; no
+    record and no stamp: none; a record wins over the stamp."""
+    def both(sid):
+        return fastcheck.hermes_answer(sid), hook_state.read_hermes_answer(sid)
+    assert both("h1") == (("unreadable", ""),) * 2                     # no hooks.db
+    hook_state.stamp_session_start("stamped", "2026-11-17 08:00:00", project="alpha")
+    hook_state.stamp_session_start("bare", "2026-11-17 08:00:00")
+    hook_state.set_hermes_follow("child", "stamped")
+    hook_state.stamp_session_start("recorded", "2026-11-17 08:00:00", project="alpha")
+    hook_state.set_hermes_project("recorded", "", "clear")
+    hook_state.set_hermes_follow("loop-a", "loop-b")
+    hook_state.set_hermes_follow("loop-b", "loop-a")
+    for sid, want in (("stamped", ("stamp", "alpha")), ("bare", ("stamp", "")), ("nobody", ("none", "")),
+                      ("child", ("stamp", "alpha")), ("recorded", ("ok", "")), ("loop-a", ("unreadable", "")),
+                      ("", ("none", ""))):
+        assert both(sid) == (want, want), sid
+    assert fastcheck.hermes_project("stamped") == hook_state.read_hermes_project("stamped") == ("none", "")
+
+
+def test_fastcheck_hermes_reads_fail_open(monkeypatch, tmp_path):
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    assert fastcheck.hermes_project("h1") == ("unreadable", "")
+    assert fastcheck.is_hermes_session("h1") is False
+
+
+def test_is_hermes_session_by_env_or_row(relay, monkeypatch):
+    assert fastcheck.is_hermes_session("h1") is False
+    hook_state.set_hermes_project("h1", "", "start")
+    assert fastcheck.is_hermes_session("h1") is True
+    assert fastcheck.is_hermes_session("s1") is False
+    monkeypatch.setenv("HERMES_SESSION_ID", "h1")
+    assert fastcheck.is_hermes_session("s1") is True                   # the process is a Hermes one
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    assert fastcheck.is_hermes_session("s1") is False                  # never in Claude Code
+    assert fastcheck.is_hermes_session("h1") is True                   # its row still marks it
+
+
+def test_the_relay_answers_a_hermes_session_from_its_record(relay, monkeypatch):
+    """setting_possible and setting_project give the resolver's answer: the
+    record, read live, and with no record the stamp (memory SIMP-M-D1-298);
+    never SIMPLEX_PROJECT or the setting."""
+    monkeypatch.setenv("HERMES_SESSION_ID", "h1")
+    pr.set_active_setting("alpha")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    assert claude_code.setting_possible("h1") is False                 # no hooks.db: no record, no stamp
+    assert claude_code.setting_project("h1", "prompt") is None
+    hook_state.set_state("other", "x", {})
+    assert claude_code.setting_possible("h1") is False                 # no record and no stamp: none
+    assert claude_code.setting_project("h1", "session_start", "startup") is None
+    hook_state.stamp_session_start("h1", "2026-11-17 08:00:00", project="alpha")
+    assert claude_code.setting_possible("h1") is True                  # no record: the stamp's project
+    assert claude_code.setting_project("h1", "prompt")["name"] == "alpha"
+    hook_state.set_hermes_project("h1", "", "clear")                    # the record wins over the stamp
+    assert claude_code.setting_possible("h1") is False
+    assert claude_code.setting_project("h1", "prompt") is None
+    hook_state.set_hermes_project("h1", "alpha", "use")
+    assert claude_code.setting_possible("h1") is True
+    assert claude_code.setting_project("h1", "prompt")["name"] == "alpha"
+    assert claude_code.setting_project("h1", "session_start", "startup")["name"] == "alpha"
+    hook_state.set_hermes_project("h1", "nosuch", "use")                # unregistered
+    assert claude_code.setting_project("h1", "prompt") is None
+    pr.use_session("h1")
+    for record in ("alpha", "", "nosuch"):
+        hook_state.set_hermes_project("h1", record, "use")
+        resolved = pr.get_active_project()
+        assert claude_code.setting_project("h1", "prompt") == resolved
+
+
+def test_the_relay_takes_a_stamped_hermes_sessions_project_at_session_start(relay, monkeypatch):
+    """A Hermes session open before records existed, resumed: at its
+    SessionStart the relay runs the stamp's project before the digest writes
+    the inherit record (review I1)."""
+    monkeypatch.setenv("HERMES_SESSION_ID", "h1")
+    relay.manifest({"session_start": [cmd("start", answer(context="c"))]})
+    hook_state.stamp_session_start("h1", "2026-11-17 08:00:00", project="alpha")
+    out = relay.run("SessionStart", session="h1", source="resume")
+    assert out == {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "c"}}
+    assert [r["id"] for r in relay.runs()] == ["start"]
+
+
+def test_the_relay_follows_a_hermes_parent_without_the_env(relay):
+    """No HERMES_SESSION_ID (an adapter's subprocess): the row marks the session."""
+    hook_state.stamp_session_start("child", "2026-11-17 08:00:00")      # a branch-mode stamp
+    hook_state.set_hermes_project("parent", "alpha", "use")
+    hook_state.set_hermes_follow("child", "parent")
+    assert claude_code.setting_possible("child") is True
+    assert claude_code.setting_project("child", "prompt")["name"] == "alpha"
+    hook_state.set_hermes_project("parent", "", "clear")
+    assert claude_code.setting_possible("child") is False
+    assert claude_code.setting_project("child", "prompt") is None
+
+
+def test_an_unreadable_hermes_record_shows_the_degraded_marker(relay):
+    relay.manifest({"prompt": [cmd("hello", answer(context="c"))]})
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('h1', 'hermes_project', '{not')")
+    conn.commit()
+    conn.close()
+    pr.set_active_setting("alpha")
+    assert claude_code.setting_possible("h1") is True                  # the full path decides
+    out = relay.run("UserPromptSubmit", session="h1", prompt="hi")
+    assert out == {"systemMessage": "[project-hook degraded: RuntimeError - run simplex doctor]"}
+    assert relay.runs() == []
+
+
+def test_a_hermes_session_runs_its_records_project_end_to_end(relay):
+    relay.manifest({"prompt": [cmd("hello", answer(context="c"))]})
+    hook_state.set_hermes_project("h1", "alpha", "use")
+    out = relay.run("UserPromptSubmit", session="h1", prompt="hi")
+    assert out == {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "c"}}
+    hook_state.set_hermes_project("h1", "", "clear")
+    pr.set_active_setting("alpha")                                     # the setting never counts
+    assert relay.run("UserPromptSubmit", session="h1", prompt="hi") is None
+    assert [r["id"] for r in relay.runs()] == ["hello"]
+
+
 # ── generation record ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("content", [None, "{not json", json.dumps({"version": 2, "projects": {}}),

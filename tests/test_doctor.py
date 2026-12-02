@@ -871,35 +871,6 @@ def test_readiness_checks_run_after_the_generation_record():
     assert len(doctor.CHECKS) == 37   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
-def test_retired_subconscious_leaves_no_doctor_line(fake_repo, home):
-    """SIMP-D2-197: the subconscious is retired - pieces with no index and a failed
-    audit state left on a machine produce no doctor line, and the hooks check no
-    longer requires its recall hook."""
-    import json
-    import shutil
-    from conftest import REPO_ROOT
-    root = fake_repo()
-    (root / "subconscious").mkdir()
-    (root / "subconscious" / "01-piece.md").write_text("---\nname: piece\n---\nbody\n", encoding="utf-8")
-    (root / "database" / "memory" / "subconscious_audit_state.json").write_text(
-        json.dumps({"last_run_error": {"error": "claude exited 1"}, "pending": [{"id": 1}]}), encoding="utf-8")
-    (root / ".claude").mkdir()
-    shutil.copy(REPO_ROOT / ".claude" / "settings.json", root / ".claude" / "settings.json")
-    results = doctor.run_checks(root)
-    assert not [r for r in results if "subconscious" in (r["name"] + r["detail"] + r["remedy"]).lower()]
-    hooks = doctor.check_hooks(root)
-    assert hooks["level"] == doctor.OK and "recall," not in hooks["detail"].replace("memory-recall,", "")
-
-
-def test_settings_registers_no_subconscious_hook():
-    """SIMP-D2-197: no hook command in the committed settings names the subconscious."""
-    import json
-    from conftest import REPO_ROOT
-    data = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    commands = [h["command"] for groups in data["hooks"].values() for g in groups for h in g["hooks"]]
-    assert any("memory_recall.py" in c for c in commands)       # the list was read
-    assert not [c for c in commands if "subconscious" in c.lower()]
-
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):

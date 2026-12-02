@@ -26,7 +26,8 @@ projects:
 
 ## Which project is active
 
-- In this order: the session's project, fixed at session start; `SIMPLEX_PROJECT`, exported into the
+- In a Hermes session: that session's own record (with none yet, its SessionStart stamp); never
+  `SIMPLEX_PROJECT`, the setting or the branch. Otherwise, in this order: the session's project, fixed at session start; `SIMPLEX_PROJECT`, exported into the
   agent's shell at session start; `active_project` in the local `database/config.json`; the brain's git
   branch, when a project's `branch:` matches it (branch mode, used only when there is no setting).
 - A session that started with no project keeps none, whatever the setting says.
@@ -35,6 +36,9 @@ projects:
   SessionStart row in hooks.db says `pid=missing`.
 - A fresh `claude` starts on the last project switched to; a resumed session keeps its own.
 - On `master` or `develop` with no setting, no project is active.
+- A Hermes session keeps its own project: a record in hooks.db keyed on its `HERMES_SESSION_ID`, never
+  the shared setting. A new Hermes session starts with no project; a delegated child follows its parent's
+  project and cannot switch.
 
 ## Switching
 
@@ -45,6 +49,9 @@ projects:
   The tab shows `[setting-drift: this tab moves to <name> at /clear]` until then. The switch survives a
   compaction; a `/resume` in that tab, or closing the tab, forgets it: run the command again.
 - The same command in another terminal changes only what new sessions start on. Open tabs keep theirs.
+- Inside a Hermes session, `simplex project use <name>` and `--clear` switch that session at once (no
+  `/clear`) and leave the shared setting and every other session as they are; the next prompt demands the
+  new project's ref file.
 - A session uses only its own project's `<project>--` agents and skills; the others are listed but
   refused. A branch-mode session uses none.
 - Leaving a project: `simplex project use --clear` (clears the setting) or `simplex project use <other>`.

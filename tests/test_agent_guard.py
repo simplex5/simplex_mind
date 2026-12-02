@@ -449,6 +449,55 @@ def test_no_stamp_no_export_no_setting_is_no_project(env, projects):
     assert _is_deny(out) and "this session has no project (branch mode)" in out["systemMessage"]
 
 
+def test_a_hermes_session_takes_its_project_from_its_record(env, projects, monkeypatch):
+    """SIMP-D1-260: the record answers, live, and with no record the stamp
+    (memory SIMP-M-D1-298); never the export or the setting; the same answer
+    as the resolver."""
+    monkeypatch.setenv("HERMES_SESSION_ID", "s1")
+    projects.setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "beta")
+    hook_state.set_state("other", "x", {})
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"})
+    assert _is_deny(out) and "this session has no project (branch mode)" in out["systemMessage"]   # neither
+    projects.stamp("alpha")
+    _, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"})
+    assert out is None                                   # no record: the stamp's project
+    hook_state.set_hermes_project("s1", "beta", "use")   # the record wins over the stamp
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"})
+    assert out is None
+    _, out = env.run("Skill", {"skill": "alpha--release"})
+    assert _is_deny(out) and "this session works in beta" in out["systemMessage"]
+    for record in ("alpha", "", "nosuch"):
+        hook_state.set_hermes_project("s1", record, "use")
+        project_resolver.use_session("s1")
+        resolved = project_resolver.get_active_project()
+        assert agent_guard.session_project("s1") == (resolved["name"] if resolved else None)
+
+
+def test_a_hermes_child_follows_its_parent_in_the_guard(env, projects):
+    """No HERMES_SESSION_ID: the child's row marks it Hermes."""
+    projects.stamp(None, session_id="child")
+    hook_state.set_hermes_project("parent", "beta", "use")
+    hook_state.set_hermes_follow("child", "parent")
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"}, session_id="child")
+    assert out is None
+    hook_state.set_hermes_project("parent", "alpha", "use")
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"}, session_id="child")
+    assert _is_deny(out) and "this session works in alpha" in out["systemMessage"]
+
+
+def test_an_unreadable_hermes_record_degrades_the_guard(env, projects):
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('s1', 'hermes_project', '[1]')")
+    conn.commit()
+    conn.close()
+    with pytest.raises(RuntimeError):
+        agent_guard.session_project("s1")
+    rc, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"})
+    assert rc == 0 and out == {"systemMessage": "[agent-guard degraded: RuntimeError: run doctor.py]"}
+
+
 def test_the_stamp_wins_over_export_and_setting(env, projects, monkeypatch):
     projects.stamp("alpha")
     projects.setting("beta")

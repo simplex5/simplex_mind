@@ -189,7 +189,8 @@ The agent launches in simplex_mind; most work happens in the active project.
   workflow. Agent-specific workflow goes under a heading that names the agent; skip a
   section that names another agent. Detail: rule 120.
 - **To switch project:** `simplex project use <name>`, only between sessions: outside Claude Code
-  the tools follow a switch at once, also one made in another terminal. Detail: rule 120.
+  and Hermes the tools follow a switch at once, also one made in another terminal. A Hermes session
+  keeps its own project, and the command run inside it switches that session at once. Detail: rule 120.
 - **Never check out a brain branch that tracks `database/config.json`** (`simplex doctor` lists
   them): git erases the local file. Run `simplex project clean` only on the user's word.
 

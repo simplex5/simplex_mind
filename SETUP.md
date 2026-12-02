@@ -95,7 +95,7 @@ It prints nine numbered steps:
 | 8 | scheduled jobs | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched. On Windows `scripts/setup_windows_tasks.ps1` registers per-user Task Scheduler tasks |
 | 9 | verify | marks onboarding complete, then runs `doctor.py` |
 
-**Success:** the output ends with `RESULT: HEALTHY with 1 warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. The warning (`memory sweep: never run`) is expected on a new machine. A second, `claude code: verified against <version>, installed <newer>`, appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`; it is a warning, not a failure.
+**Success:** the output ends with `RESULT: HEALTHY with N warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. One warning (`memory sweep: never run`) is expected on a new machine. `local ci: gh not found / not logged in` appears until `gh auth login` has run (only `simplex ci` needs it). `claude code: verified against <version>, installed <newer>` appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`. Each is a warning, not a failure.
 **Failure:** a `bootstrap: FAILED — …` line naming the fix; see
 [Troubleshooting](#troubleshooting). Fix it and re-run the same command.
 
@@ -206,12 +206,12 @@ A project is a separate repo the brain tracks, with its own ticket prefix and on
 `master` and `develop` stay project-free (CLAUDE.md guardrails).
 
 **Step 0 — Ask for the project path** (e.g. `~/projects/my-project`) and read its existing
-`CLAUDE.md` / `AGENTS.md`, if any, before welcoming the user, so you know the project. Then ask
-how to integrate the simplex_mind protocol with that file:
-  1. Integration discussion (walk through together)
-  2. Append (add the agent-protocol sections below to the existing file)
-  3. Replace (use the simplex_mind template; original saved as a backup)
-  4. Custom
+`CLAUDE.md` / `AGENTS.md`, if any, before welcoming the user, so you know the project. A project's
+ref file is its only instruction file (SIMP-D1-242): the facts of an existing `CLAUDE.md` or
+`AGENTS.md` that are still true in the code go into the ref file in step 7, and that file is then
+removed in the same commit. The one exception is an upstream's file in a fork, which the ref file
+marks with the line ``- Upstream file kept: `AGENTS.md` ``. `simplex doctor`'s `instruction files`
+line names a project that still has a second one.
 
 **Step 1 — Project basics:** name, one-line description, tech stack.
 
