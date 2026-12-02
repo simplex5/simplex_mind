@@ -406,7 +406,7 @@ the agent that launched it carries none. The footer is a fenced code block:
 ---
 current mode: quick (default) - I build it now, you try it, your word closes it.
   instruction:
-    to change mode: start your message with one of these words and its colon, like  careful: fix the login
+    modes:
       careful: your task is reviewed with a checklist (old simplex_mind workflow)
       debug: claude finds the cause and shows you before changing anything
       talk: answer only, no changes
@@ -429,7 +429,7 @@ status:
     that announces it, also when that reply only asks a question; never only in `notes`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
-- **instruction** opens with the `to change mode` line word for word, then lists the three modes
+- **instruction** opens with the line `modes:` and nothing after it, then lists the three modes
   that are not the current one, with these words: `quick: claude builds it now, you try it, your
   word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
