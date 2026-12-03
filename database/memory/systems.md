@@ -630,6 +630,15 @@ every reply in a brain session, and after a reply that edited a brain file in a 
 flag is cleared only after doctor ran), and
 prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <checks>; run simplex doctor]`.
 
+**pixelbrowse skill (SIMP-L3-083, 2026-12-03):** a brain skill (`.claude/skills/pixelbrowse/`) that reads a
+web page or PDF as screenshots: `src/utils/agent_skills/pixelbrowse.py` runs `pixelshot` from PixelRAG
+(StarTrail-org, Apache-2.0), installed per machine with `uv tool` pinned to an upstream commit (PyPI's 0.4.0
+captures only the first screen of Wikipedia-like pages), with 1568-px strips and PDFs at 120 dpi, into the
+ticket's `.work/<ID>/pixelbrowse/`. It finds Playwright's browser itself (pixelshot's own search misses the
+current macOS layout). For layout-heavy pages and sessions with no web-fetch agent; about 2.5x the tokens of a
+page's text, far below its raw HTML. Doctor's `pixelbrowse` line is INFO when the tools are not installed.
+PixelRAG's visual search index is not used.
+
 ---
 
 ## Retired Systems

@@ -1607,6 +1607,17 @@ def check_local_ci(root: Path) -> dict:
                    "gh not found / not logged in — simplex ci cannot report; run: gh auth login", problem)
 
 
+def check_pixelbrowse(root: Path) -> dict:
+    """The pixelbrowse skill's tools (SIMP-L3-083): pixelshot and a browser. Optional,
+    so a machine without them gets INFO, never a warning."""
+    try:
+        from . import pixelbrowse
+    except ImportError:
+        import pixelbrowse
+    ready, detail = pixelbrowse.status()
+    return _result("pixelbrowse", OK if ready else INFO, detail)
+
+
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
@@ -1645,6 +1656,7 @@ CHECKS = [
     check_project_repos,
     check_project_db_git,
     check_master_develop_only,
+    check_pixelbrowse,
 ]
 
 
