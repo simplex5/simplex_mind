@@ -7,11 +7,13 @@ Purpose: runs `pixelshot` (StarTrail-org/PixelRAG, Apache-2.0, installed with `u
          so this finds one and hands it over as CHROME_PATH.
 
 Usage:
-    venv/bin/python src/utils/agent_skills/pixelbrowse.py <url-or-file>... --out <dir> [--wide] [--dpi N]
+    venv/bin/python src/utils/agent_skills/pixelbrowse.py <url-or-file>... --out <dir> [--wide] [--dpi N] [--no-text]
     venv/bin/python src/utils/agent_skills/pixelbrowse.py --check
 
 Output: one block per capture: its folder, the strip count, whether the whole page was
-captured, then every strip's path, top of the page first. Exit 1 when pixelshot is missing,
+captured, the page's text file (web pages; pixelshot --extract-text, on by default because a
+sticky header or cookie banner covers part of every strip), then every strip's path, top of the
+page first. Exit 1 when pixelshot is missing,
 a target starts with '-', or no capture was written.
 
 Standard library only: the brain's venv holds nothing of PixelRAG's (pip_guard).
@@ -131,12 +133,17 @@ def status() -> tuple:
     return False, f"pixelshot {shot} but no browser found; run: {BROWSER_INSTALL}"
 
 
-def build_command(pixelshot: str, targets: list, out: str, wide: bool = False, dpi: str = PDF_DPI) -> list:
-    """pixelshot's argument list. Each target is one argument; nothing passes through a shell."""
+def build_command(pixelshot: str, targets: list, out: str, wide: bool = False, dpi: str = PDF_DPI,
+                  text: bool = True) -> list:
+    """pixelshot's argument list. Each target is one argument; nothing passes through a shell.
+    `text` saves each web page's text beside its strips (text.md): fixed headers and banners
+    are drawn on every strip and hide what lies under them, the text does not."""
     cmd = [pixelshot, *targets, "--output", out, "--tile-height", TILE_HEIGHT, "--wait-network-idle",
            "--dpi", str(dpi)]
     if wide:
         cmd += ["--viewport-width", WIDE_VIEWPORT]
+    if text:
+        cmd.append("--extract-text")
     return cmd
 
 
@@ -165,8 +172,14 @@ def describe(manifest: Path) -> str:
     if data.get("complete") is False:
         lines.append("  INCOMPLETE: only part of the page was captured; say so in the answer"
                      + (f" ({data['reason']})" if data.get("reason") else ""))
+    elif str(data.get("url") or "").startswith(("http://", "https://")):
+        lines.append("  complete: the whole page height (a sticky header or cookie banner may still cover part of"
+                     " every strip; check the text file when a strip looks cut)")
     else:
         lines.append("  complete: the whole page")
+    text_file = manifest.parent / "text.md"
+    if text_file.is_file():
+        lines.append(f"  text: {text_file} ({text_file.stat().st_size} bytes)")
     lines += [f"  {manifest.parent / name}" for name in tiles]
     return "\n".join(lines)
 
@@ -178,6 +191,8 @@ def main(argv=None) -> int:
     ap.add_argument("--wide", action="store_true", help=f"desktop width ({WIDE_VIEWPORT} px) instead of 875")
     ap.add_argument("--dpi", type=int, default=int(PDF_DPI),
                     help=f"PDF resolution (default {PDF_DPI}; 200 for small print, at about 2.7x the tokens)")
+    ap.add_argument("--no-text", action="store_true",
+                    help="skip saving the page text (text.md); by default it is saved, since overlays hide part of the strips")
     ap.add_argument("--check", action="store_true", help="say whether pixelshot and a browser are ready")
     args = ap.parse_args(argv)
 
@@ -203,7 +218,8 @@ def main(argv=None) -> int:
     if browser:
         env["CHROME_PATH"] = browser
     started = time.time() - 1
-    proc = subprocess.run(build_command(pixelshot, args.targets, str(out), args.wide, args.dpi),
+    proc = subprocess.run(build_command(pixelshot, args.targets, str(out), args.wide, args.dpi,
+                                        text=not args.no_text),
                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     manifests = captures_since(out, started)
     for manifest in manifests:

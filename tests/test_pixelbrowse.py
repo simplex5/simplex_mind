@@ -69,6 +69,8 @@ def test_command_has_one_argument_per_target_and_reading_settings():
     assert cmd[cmd.index("--dpi") + 1] == "120"
     wide = pixelbrowse.build_command("/bin/pixelshot", ["u"], "/o", wide=True)
     assert wide[wide.index("--viewport-width") + 1] == "1280"
+    assert "--extract-text" in cmd
+    assert "--extract-text" not in pixelbrowse.build_command("/bin/pixelshot", ["u"], "/o", text=False)
 
 
 def _manifest(folder: Path, tiles, complete=True, **extra) -> Path:
@@ -85,6 +87,30 @@ def test_describe_lists_every_strip_in_order(tmp_path):
     assert text.startswith(f"CAPTURE {m.parent}")
     assert "strips: 2" in text and "complete: the whole page" in text
     assert text.index("tile_0000.jpg") < text.index("tile_0001.jpg")
+
+
+def test_describe_names_the_text_file_and_warns_about_overlays(tmp_path):
+    m = _manifest(tmp_path / "c.example.png.tiles", ["tile_0000.jpg"])
+    assert "text:" not in pixelbrowse.describe(m)
+    (m.parent / "text.md").write_text("# https://c.example\nbody")
+    out = pixelbrowse.describe(m)
+    assert f"text: {m.parent / 'text.md'}" in out and "cookie banner" in out
+    assert out.index("text:") < out.index("tile_0000.jpg")
+
+
+def test_no_text_flag_drops_extract_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(pixelbrowse, "find_pixelshot", lambda: "/bin/pixelshot")
+    monkeypatch.setattr(pixelbrowse, "find_browser", lambda **k: None)
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        _manifest(tmp_path / f"run{len(seen)}.png.tiles", ["tile_0000.jpg"])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert pixelbrowse.main(["https://a.example", "--out", str(tmp_path)]) == 0
+    assert pixelbrowse.main(["https://a.example", "--out", str(tmp_path), "--no-text"]) == 0
+    assert "--extract-text" in seen[0] and "--extract-text" not in seen[1]
 
 
 def test_describe_flags_incomplete(tmp_path):

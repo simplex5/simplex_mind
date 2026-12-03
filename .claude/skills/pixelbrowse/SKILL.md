@@ -42,6 +42,8 @@ venv/bin/python src/utils/agent_skills/pixelbrowse.py "<url-or-pdf>" ["<another>
 - Quote every target as its own argument. A target may not start with `-`.
 - `--wide`: desktop width (1280 px) instead of 875, for layouts that collapse when narrow.
 - `--dpi 200`: PDFs with small print (about 2.7x the tokens per page); the default is 120.
+- The page's text is saved beside the strips as `text.md` (web pages only; `--no-text` skips it).
+  It costs nothing until read.
 - Local files work too: PDFs, HTML and images.
 
 The output is one block per capture:
@@ -50,7 +52,9 @@ The output is one block per capture:
 CAPTURE <folder>
   source: <url or file>
   strips: <n>[, page height <px> px]
-  complete: the whole page          (or: INCOMPLETE: only part of the page was captured ...)
+  complete: the whole page height (a sticky header or cookie banner may still cover ...)
+                                    (or: INCOMPLETE: only part of the page was captured ...)
+  text: <folder>/text.md (<n> bytes)   (web pages)
   <folder>/tile_0000.jpg            (every strip, top of the page first)
 ```
 
@@ -58,11 +62,15 @@ CAPTURE <folder>
 
 1. Read every strip listed, in order, with the Read tool before answering. Strip 0 alone of a
    long page is a fraction of it.
-2. `INCOMPLETE`: say in the answer that only part of the page was captured. Run it again with
+2. A sticky header or cookie banner is drawn on every strip and hides the content under it, so
+   two strips do not join: a table's head or a diagram can fall in the gap. When a strip ends
+   or starts mid-table, mid-list or mid-drawing, read that part in `text.md`; a picture under the
+   gap (a diagram) is fetched from the image URL in the page, not guessed.
+3. `INCOMPLETE`: say in the answer that only part of the page was captured. Run it again with
    `--wide`, or try later.
-3. Exit 1 and `ERROR n of m target(s) captured`: report the failure lines it prints; a missing
+4. Exit 1 and `ERROR n of m target(s) captured`: report the failure lines it prints; a missing
    capture is an error, never an empty page.
-4. Text too small to read: re-render (`--dpi 200` for a PDF, `--wide` for a page), or crop a
+5. Text too small to read: re-render (`--dpi 200` for a PDF, `--wide` for a page), or crop a
    region. Pass the path and box as arguments, never pasted into the program:
    ```bash
    uv run --no-project --with pillow python -c "import sys; from PIL import Image; p,o,x1,y1,x2,y2=sys.argv[1:7]; Image.open(p).crop((int(x1),int(y1),int(x2),int(y2))).save(o)" "<strip>" "<folder>/crop.png" x1 y1 x2 y2

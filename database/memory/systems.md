@@ -637,6 +637,9 @@ captures only the first screen of Wikipedia-like pages), with 1568-px strips and
 ticket's `.work/<ID>/pixelbrowse/`. It finds Playwright's browser itself (pixelshot's own search misses the
 current macOS layout). For layout-heavy pages and sessions with no web-fetch agent; about 2.5x the tokens of a
 page's text, far below its raw HTML. Doctor's `pixelbrowse` line is INFO when the tools are not installed.
+Since 2026-12-03 it also saves each web page's text as `text.md` beside the strips (`--no-text` skips it):
+a sticky header or cookie banner is drawn on every strip and hides what lies under it (SIMP-L3-083 F1, seen on
+xometry.com).
 PixelRAG's visual search index is not used.
 
 ---
