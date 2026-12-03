@@ -24,8 +24,13 @@ Every reply is an outline, never prose paragraphs:
   paste, as a sub-bullet (a fenced block when long).
 - The reply ends with the Response Summary footer.
 
-Questions to the user: explain each choice in layman's terms right away. **Options are always
-listed with letters** (A, B, C), one per line, the recommended one named, so a letter is an answer.
+Questions to the user: explain each choice in layman's terms right away. **Options are always a
+list, never a sentence**, every time a question is asked, asked again or reminded:
+- the question on its own line (bold);
+- each option on its own bullet, opening with its letter (A, B, C); the recommended one is named;
+- what the option means and costs as indented sub-bullets under it.
+Never put options inline (`A x / B y`, `(A ... or B ...)`), not even in a one-line reminder of an
+open question: repeat the full list. A letter is then an answer.
 
 Multi-step tasks, above all hardware, networking, builds and unfamiliar tooling: one step at a
 time. Per step: what it does in plain language, the exact command, what success and failure look
@@ -401,7 +406,7 @@ the agent that launched it carries none. The footer is a fenced code block:
 ---
 current mode: quick (default) - I build it now, you try it, your word closes it.
   instruction:
-    to change mode: start your message with one of these words and its colon, like  careful: fix the login
+    modes:
       careful: your task is reviewed with a checklist (old simplex_mind workflow)
       debug: claude finds the cause and shows you before changing anything
       talk: answer only, no changes
@@ -424,7 +429,7 @@ status:
     that announces it, also when that reply only asks a question; never only in `notes`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
-- **instruction** opens with the `to change mode` line word for word, then lists the three modes
+- **instruction** opens with the line `modes:` and nothing after it, then lists the three modes
   that are not the current one, with these words: `quick: claude builds it now, you try it, your
   word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
