@@ -127,7 +127,8 @@ transcript or an earlier report into a prompt. Never make an agent read a whole 
 When the cut needs more reading than fits beside the build (a phase, a subsystem not read before),
 send a read-only survey to `researcher` first, from a brief in the scratch folder, with the report as
 a file. The survey proposes; steps 1 to 4 stay yours. What it needs from a command (ticket texts,
-`git log`, `git status`) you put in a file beside the brief first: `researcher` has no shell.
+`git log`, `git status`) you put in a file beside the brief first: `researcher`'s shell runs only the
+pixelbrowse runner (SIMP-L3-083).
 
 1. Cut the work into at most 3 pieces. One piece is what one implementer can build and one
    reviewer can read in one pass; cut only where a later piece builds on what an earlier one

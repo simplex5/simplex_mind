@@ -153,3 +153,14 @@ def test_checklist_pass_dispatches_the_general_verifier():
     # Write without Edit is what makes the agent guard keep its Write calls in .work/.
     assert "Write" in tools and "Edit" not in tools and "Agent" not in tools
     assert not any(t.startswith("mcp__") or t == "ToolSearch" for t in tools)
+
+
+def test_researcher_can_run_pixelbrowse_and_stays_report_only():
+    """SIMP-L3-083: the researcher reads pages as screenshots through the pixelbrowse runner, so it
+    has Bash; it keeps Write without Edit (the report-only rule) and names the skill file it follows."""
+    path = REPO / ".claude" / "agents" / "researcher.md"
+    tools = {t.strip() for t in _frontmatter(path)["tools"].split(",")}
+    assert {"Bash", "Write", "Read"} <= tools and "Edit" not in tools and "Agent" not in tools
+    body = _body(path)
+    assert ".claude/skills/pixelbrowse/SKILL.md" in body
+    assert (REPO / ".claude" / "skills" / "pixelbrowse" / "SKILL.md").is_file()
