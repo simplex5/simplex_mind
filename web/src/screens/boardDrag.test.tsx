@@ -624,3 +624,50 @@ describe("Board ticket size (DASH-D1-079)", () => {
     expect(shown()).toEqual(["T-TASK"]);
   });
 });
+
+describe("Board big ticket window (DASH-D2-005)", () => {
+  const LONG = "Screen: a race\nWhere: the finish line\nThe problem:\n- not counted";
+  const windowOf = () => screen.getByTestId("ticket-window");
+
+  it("a double-click opens the whole ticket in the big window over the board, beside the panel", async () => {
+    tickets = [...BOARD.filter((t) => t.id !== "T-TASK"), ticket("T-TASK", "open", { description: LONG, created_at: ago(20) })];
+    await openBoard();
+    fireEvent.click(card("T-TASK"));
+    fireEvent.click(card("T-TASK"));
+    fireEvent.doubleClick(card("T-TASK"));
+    const win = await screen.findByTestId("ticket-window");
+    expect(search()).toEqual({ ticket: "T-TASK", big: "1" });
+    await waitFor(() => expect(within(win).getByRole("heading").textContent).toBe("Title of T-TASK"));
+    const desc = within(win).getByTestId("ticket-description");
+    expect(desc.textContent).toBe(LONG);                                   // line breaks kept, the whole text
+    expect(desc.style.fontSize).toBe("16px");                              // bigger than the panel's 13.5
+    expect(within(screen.getByTestId("ticket-panel")).getByTestId("ticket-description").style.fontSize).toBe("13.5px");
+  });
+
+  it("Esc closes the window and leaves the panel open", async () => {
+    await openBoard("/board?ticket=T-TASK&big=1");
+    await screen.findByTestId("ticket-window");
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("ticket-window")).toBeNull());
+    expect(screen.getByTestId("ticket-panel")).toBeTruthy();
+    expect(search()).toEqual({ ticket: "T-TASK" });
+  });
+
+  it("the window's X closes it; a single click on another card opens only its panel", async () => {
+    await openBoard("/board?ticket=T-TASK&big=1");
+    fireEvent.click(within(windowOf().closest(".spx-dialog") as HTMLElement).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("ticket-window")).toBeNull());
+    fireEvent.click(card("T-BUG"));
+    await waitFor(() => expect(search().ticket).toBe("T-BUG"));
+    expect(screen.queryByTestId("ticket-window")).toBeNull();
+  });
+
+  it("closing the panel while the window is open drops both", async () => {
+    await openBoard("/board?ticket=T-TASK&big=1");
+    await screen.findByTestId("ticket-window");
+    fireEvent.click(within(screen.getByTestId("ticket-panel")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByTestId("ticket-panel")).toBeNull());
+    expect(screen.queryByTestId("ticket-window")).toBeNull();
+    expect(search()).toEqual({});
+  });
+});

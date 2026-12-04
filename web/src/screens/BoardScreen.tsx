@@ -4,6 +4,7 @@ import { ApiError, apiPatch, usePoll } from "../api";
 import type { Finding, FindingState, Project, RoundsAnswer, Ticket, TicketDetail, TicketList, TicketPriority, TicketStatus, TicketType } from "../api/types";
 import { checklistRoute } from "../checklist/route";
 import { Badge, type BadgeProps } from "../components/core/Badge";
+import { Dialog } from "../components/feedback/Dialog";
 import { Button } from "../components/core/Button";
 import { IconButton } from "../components/core/IconButton";
 import { Input } from "../components/forms/Input";
@@ -124,6 +125,8 @@ const FINDING_STATES: readonly { value: FindingState; label: string }[] = [
 export const FINDING_FILTERS: readonly FilterVariable<Finding>[] = [{ key: "f.state", label: "State", field: "state", values: FINDING_STATES }];
 /** `?notes=oldest` turns the panel's notes oldest first; newest first is the default. */
 export const NOTES_KEY = "notes";
+/** `?big=1` beside `ticket=` shows that ticket in the big floating window (DASH-D2-005); a card's double-click sets it. */
+export const BIG_KEY = "big";
 
 const STATUS_TONE: Record<TicketStatus, Tone> = {
   open: "accent", in_progress: "purple", blocked: "warn", pending_user_verification: "info", done: "ok", wont_fix: "ok", merged: "neutral",
@@ -241,15 +244,16 @@ function CardFace({ ticket }: { ticket: Ticket }) {
 }
 
 /**
- * A card in its column: a click or Enter opens its panel; it drags with the pointer, or with Space and
+ * A card in its column: a click or Enter opens its panel, a double-click its big window (DASH-D2-005); it drags with the pointer, or with Space and
  * the arrow keys (boardDrag.tsx). While dragged it stays dimmed in place with a phosphor border.
  */
-function TicketCard({ ticket, onOpen, chosen }: { ticket: Ticket; onOpen: (id: string) => void; chosen: boolean }) {
+function TicketCard({ ticket, onOpen, onBig, chosen }: { ticket: Ticket; onOpen: (id: string) => void; onBig: (id: string) => void; chosen: boolean }) {
   const { attributes, listeners, setNodeRef, isDragging } = useCardDrag(ticket);
   const open = () => onOpen(ticket.id);
   return (
     <div ref={setNodeRef} {...attributes} {...listeners} role="button" tabIndex={0} data-testid={"card-" + ticket.id}
       onClick={open}
+      onDoubleClick={() => onBig(ticket.id)}
       onKeyDown={(e) => {
         if (e.key === "Enter" && !isDragging) { e.preventDefault(); open(); return; }
         // Space picks the card up only from the card itself, not from its Open checklist button
@@ -286,7 +290,15 @@ function Section({ label, right, children }: { label: string; right?: React.Reac
   );
 }
 
-function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; query: URLSearchParams }) {
+/** Text sizes of the side panel and of the big window (DASH-D2-005). */
+const TEXT_SIZES = {
+  panel: { title: 16, body: 13.5, item: 13, note: 12.5, mono: 11, lineHeight: 1.5 },
+  big: { title: 24, body: 16, item: 15, note: 14, mono: 12.5, lineHeight: 1.65 },
+} as const;
+
+/** A ticket's whole content: title, badges, description, checklist, rounds, findings and notes. */
+function TicketContent({ id, query, large = false }: { id: string; query: URLSearchParams; large?: boolean }) {
+  const sz = large ? TEXT_SIZES.big : TEXT_SIZES.panel;
   const { data, error } = useGet<TicketDetail>("/api/tickets/" + encodeURIComponent(id));
   // its manual-test rounds (DASH-D1-031): the checklists whose header names it
   const rounds = useGet<RoundsAnswer>("/api/rounds?ticket=" + encodeURIComponent(id)).data?.rounds.length ?? 0;
@@ -297,23 +309,19 @@ function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; 
   const findings = applyFilters(allFindings, FINDING_FILTERS, query);
   const findingCounts = Object.fromEntries(FINDING_FILTERS.map((v) => [v.key, valueCounts(allFindings, v)]));
   return (
-    <aside data-testid="ticket-panel" aria-label={"Ticket " + id} style={{ width: 440, flex: "none", borderLeft: "2px solid var(--border-default)", overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--lavender)" }}>{id}</span>
-        <span style={{ marginLeft: "auto" }}><IconButton size="sm" variant="ghost" label="Close" onClick={onClose}><Icon icon={X} size={14} /></IconButton></span>
-      </div>
+    <>
       {error && <ErrorNote what={"ticket " + id} error={error} />}
       {!data && !error && <DashedNote testId="loading">{"Loading " + id + "…"}</DashedNote>}
       {data && (
         <>
-          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: "var(--text-bright)", textWrap: "pretty" }}>{data.title}</h2>
+          <h2 style={{ margin: 0, fontSize: sz.title, fontWeight: 600, color: "var(--text-bright)", textWrap: "pretty" }}>{data.title}</h2>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <Badge tone={STATUS_TONE[data.status]} dot>{data.status}</Badge>
             <PriorityBadge priority={data.priority} />
             <Badge>{data.ticket_type}</Badge>
             {data.size && <Badge data-testid="panel-size">{"Size " + data.size}</Badge>}
           </div>
-          {data.description && <div style={{ fontSize: 13.5, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{data.description}</div>}
+          {data.description && <div data-testid="ticket-description" style={{ fontSize: sz.body, lineHeight: sz.lineHeight, color: "var(--text-body)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{data.description}</div>}
           {data.checklist && (
             <Section label="Checklist">
               <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--text-muted)", wordBreak: "break-all" }}>{data.checklist}</span>
@@ -332,11 +340,11 @@ function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; 
             {findings.map((f) => (
               <div key={f.seq} data-testid="finding" style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 0", borderBottom: "1px solid var(--border-hair)" }}>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--lavender)" }}>{"F" + f.seq}</span>
+                  <span style={{ fontFamily: "var(--font-mono)", fontSize: sz.mono, color: "var(--lavender)" }}>{"F" + f.seq}</span>
                   <Badge tone={FINDING_TONE[f.state]}>{f.state}</Badge>
                 </div>
-                <div style={{ fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{f.text}</div>
-                {f.resolution_note && <div style={{ fontSize: 12.5, color: "var(--text-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{f.resolution_note}</div>}
+                <div style={{ fontSize: sz.item, lineHeight: sz.lineHeight, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{f.text}</div>
+                {f.resolution_note && <div style={{ fontSize: sz.note, lineHeight: sz.lineHeight, color: "var(--text-muted)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{f.resolution_note}</div>}
               </div>
             ))}
           </Section>
@@ -347,14 +355,46 @@ function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; 
             {notes.length === 0 && <span style={{ ...kitMono, ...FAINT }}>None</span>}
             {notes.map((n, i) => (
               <div key={i} data-testid="note" style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 0", borderBottom: "1px solid var(--border-hair)" }}>
-                {n.at && <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-faint)" }}>{n.at}</span>}
-                <div style={{ fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{n.text}</div>
+                {n.at && <span style={{ fontFamily: "var(--font-mono)", fontSize: sz.mono, color: "var(--text-faint)" }}>{n.at}</span>}
+                <div style={{ fontSize: sz.item, lineHeight: sz.lineHeight, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{n.text}</div>
               </div>
             ))}
           </Section>
         </>
       )}
+    </>
+  );
+}
+
+/** The side panel: the open ticket beside the board. */
+function TicketPanel({ id, onClose, query }: { id: string; onClose: () => void; query: URLSearchParams }) {
+  return (
+    <aside data-testid="ticket-panel" aria-label={"Ticket " + id} style={{ width: 440, flex: "none", borderLeft: "2px solid var(--border-default)", overflow: "auto", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--lavender)" }}>{id}</span>
+        <span style={{ marginLeft: "auto" }}><IconButton size="sm" variant="ghost" label="Close" onClick={onClose}><Icon icon={X} size={14} /></IconButton></span>
+      </div>
+      <TicketContent id={id} query={query} />
     </aside>
+  );
+}
+
+/**
+ * The big window (DASH-D2-005): the whole ticket floating over the board in larger text. Esc, its X or a
+ * click outside closes it; the side panel stays open behind it.
+ */
+function TicketWindow({ id, onClose, query }: { id: string; onClose: () => void; query: URLSearchParams }) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <Dialog open title={id} onClose={onClose} width="min(1100px, 94vw)">
+      <div data-testid="ticket-window" aria-label={"Ticket " + id} style={{ maxHeight: "80vh", overflow: "auto", padding: "8px 12px", display: "flex", flexDirection: "column", gap: 18 }}>
+        <TicketContent id={id} query={query} large />
+      </div>
+    </Dialog>
   );
 }
 
@@ -495,7 +535,7 @@ const BOARD_CLEAR_KEYS = ["q", "project", "considerations"] as const;
  * The keys a Board filter profile saves (DASH-D1-065, R-D49), from the Board's own definitions: the
  * toolbar's chips (BOARD_FILTERS), the text filter, the considerations toggle, and each column's chips
  * and sort (`open.priority`, `open.sort`, `open.dir`). Never `project` (saved beside them, when the user
- * chooses), `ticket` (the open item), `profile` (the chosen profile) or the panel's `f.state` and `notes`.
+ * chooses), `ticket` (the open item), `big` (its window), `profile` (the chosen profile) or the panel's `f.state` and `notes`.
  */
 export const PROFILE_KEYS: readonly string[] = [
   ...BOARD_FILTERS.map((v) => v.key), "q", "considerations",
@@ -507,7 +547,7 @@ export const PROFILE_KEYS: readonly string[] = [
  * board. The Project select's, and a chosen filter profile's that saved another project (DASH-D1-065).
  */
 export function projectSwitch(project: string): Record<string, string | null> {
-  return { project, ticket: null };
+  return { project, ticket: null, [BIG_KEY]: null };
 }
 
 /**
@@ -526,6 +566,7 @@ export function BoardScreen() {
   const project = query.get("project") ?? "";
   const q = query.get("q") ?? "";
   const chosen = query.get("ticket");
+  const big = query.get(BIG_KEY) === "1";
   const path = "/api/tickets?" + (project ? "project=" + encodeURIComponent(project) + "&" : "") + "meta=1";
   const { data, error, refresh, startedAt } = usePoll<TicketList>(path, BOARD_POLL_MS);
   const projects = usePoll<Project[]>("/api/projects").data ?? [];
@@ -596,7 +637,7 @@ export function BoardScreen() {
                       </div>
                       <ColumnControls col={col} query={query} />
                       <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 10 }}>
-                        {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={openTicket} chosen={chosen === t.id} />)}
+                        {list.map((t) => <TicketCard key={t.id} ticket={t} onOpen={openTicket} onBig={openBig} chosen={chosen === t.id} />)}
                         {!list.length && <div style={{ ...kitMono, ...FAINT, padding: "8px 2px" }}>Empty</div>}
                       </div>
                     </>
@@ -610,8 +651,9 @@ export function BoardScreen() {
             </BoardDnd>
           )}
         </main>
-        {chosen && <TicketPanel key={chosen} id={chosen} query={query} onClose={() => closeItem("ticket")} />}
+        {chosen && <TicketPanel key={chosen} id={chosen} query={query} onClose={() => { if (big) setQuery({ [BIG_KEY]: null }); closeItem("ticket"); }} />}
       </div>
+      {chosen && big && <TicketWindow key={chosen} id={chosen} query={query} onClose={closeBig} />}
       {moves.dialog}
     </>
   );
@@ -620,4 +662,14 @@ export function BoardScreen() {
 /** Opening a ticket's panel is a history step from the board (openItem); Back or Close returns to the board as it is now. */
 function openTicket(id: string): void {
   openItem("ticket", id);
+}
+
+/** A double-click: the click before it has opened the panel; the window joins it on the same entry. */
+function openBig(id: string): void {
+  setQuery({ ticket: id, [BIG_KEY]: "1" });
+}
+
+/** Closing the window leaves the side panel open. */
+function closeBig(): void {
+  setQuery({ [BIG_KEY]: null });
 }
