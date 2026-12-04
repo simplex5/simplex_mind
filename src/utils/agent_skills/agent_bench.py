@@ -44,6 +44,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+try:
+    from ._common import connect_db
+except ImportError:
+    from _common import connect_db
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # Outside every repo on purpose: a sandbox nested under the real checkout would
 # inherit its CLAUDE.md (ancestor directories load) and a stray git command run
@@ -218,7 +223,7 @@ def _changed(repo: Path, base: Optional[str] = None) -> list:
 def _q(db: Path, sql: str, args=()):
     if not db.exists():
         return []
-    con = sqlite3.connect(db)
+    con = connect_db(db)
     con.row_factory = sqlite3.Row
     try:
         return [dict(r) for r in con.execute(sql, args)]
@@ -1416,7 +1421,7 @@ def _fingerprint(db: Path):
     an active session reading memory does not trip the guard."""
     if not db.exists():
         return None
-    con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=10)
+    con = connect_db(f"{db.as_uri()}?mode=ro", uri=True, timeout=10)
     try:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         fp = []

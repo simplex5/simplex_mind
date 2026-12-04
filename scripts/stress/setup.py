@@ -37,6 +37,9 @@ from pathlib import Path
 
 LIVE = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(LIVE / "src/utils/agent_skills"))
+from _common import connect_db  # noqa: E402
+
 OLD_REF = "584ba51"          # the last commit before the CLAUDE.md rewrite (SIMP-D2-224)
 WIN = os.name == "nt"
 CUTOFF_UTC = "2026-11-30 02:15:00"   # when the rewrite session began; later rows are left out of the snapshot
@@ -99,8 +102,8 @@ def copy_db(src, dst):
     if not src.is_file():
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
-    s = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
-    d = sqlite3.connect(dst)
+    s = connect_db(f"file:{src.as_posix()}?mode=ro", uri=True)
+    d = connect_db(dst)
     s.backup(d)
     d.close()
     s.close()
@@ -126,7 +129,7 @@ def forget_after(snap, cutoff):
     out = {"tickets": [], "memories": []}
     tdb = snap / "database/tickets.db"
     if tdb.is_file():
-        c = sqlite3.connect(tdb)
+        c = connect_db(tdb)
         ids = [r[0] for r in c.execute("select id from tickets where created_at >= ? or updated_at >= ?", (cutoff, cutoff))]
         marks = ",".join("?" * len(ids))
         if ids:
@@ -139,7 +142,7 @@ def forget_after(snap, cutoff):
         mdb = snap / rel
         if not mdb.is_file():
             continue
-        c = sqlite3.connect(mdb)
+        c = connect_db(mdb)
         tables = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
         if "memory_entries" in tables:
             ids = [r[0] for r in c.execute("select id from memory_entries where created_at >= ?", (cutoff,))]
@@ -155,7 +158,7 @@ def forget_after(snap, cutoff):
         c.close()
     hdb = snap / "database/hooks.db"
     if hdb.is_file():                      # hook log rows of the rewrite session
-        c = sqlite3.connect(hdb)
+        c = connect_db(hdb)
         for table in ("hook_events", "agent_launches", "evidence", "recall_log"):
             try:
                 c.execute(f"delete from {table} where created_at >= ?", (cutoff,))
@@ -322,7 +325,7 @@ def build(copy, fx, label, ref, snap, skip_venv, rnd="core"):
 def count(db, sql):
     if not db.is_file():
         return -1
-    c = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    c = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
     try:
         return c.execute(sql).fetchone()[0]
     finally:

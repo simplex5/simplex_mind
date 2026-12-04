@@ -29,6 +29,11 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import hook_state
+try:
+    from .._common import connect_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from _common import connect_db
 
 CHECK = "invocation"
 
@@ -57,7 +62,7 @@ def timings(db: Path, hook=None, since=None, until=None) -> list:
     if until:
         sql.append("AND created_at < date(?, '+1 day')")
         params.append(until)
-    con = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
     try:
         rows = con.execute(" ".join(sql), params).fetchall()
     finally:

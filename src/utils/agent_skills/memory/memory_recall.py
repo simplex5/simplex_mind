@@ -62,6 +62,11 @@ try:
     from .. import project_resolver
 except ImportError:
     import project_resolver
+try:
+    from .._common import connect_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from _common import connect_db
 
 MAX_ENTRIES = 4            # injected per prompt
 MAX_CHARS = 4000           # ...and about this many characters of entries in all (SIMP-L3-033)
@@ -129,7 +134,7 @@ PREAMBLE = (
 
 def _read_only(path=None):
     """A read-only connection to one memory file (default memory_db.DB_PATH)."""
-    return sqlite3.connect(f"file:{Path(memory_db.DB_PATH if path is None else path).as_posix()}?mode=ro", uri=True)
+    return connect_db(f"file:{Path(memory_db.DB_PATH if path is None else path).as_posix()}?mode=ro", uri=True)
 
 
 def _files(scopes=None) -> list:
@@ -758,7 +763,7 @@ def _hooks_db_rows(sql: str, params=()) -> list:
     if not db.exists():
         return []
     try:
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
         try:
             con.row_factory = sqlite3.Row
             return [dict(r) for r in con.execute(sql, params).fetchall()]
@@ -1072,7 +1077,7 @@ def _marker(chosen: list) -> str:
 def _held_in(path, entry_id) -> bool:
     """True when the store at `path` holds `entry_id`; read-only, False on any error."""
     try:
-        con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
         try:
             return con.execute("SELECT 1 FROM memory_entries WHERE id = ?", (entry_id,)).fetchone() is not None
         finally:
@@ -1111,7 +1116,7 @@ def _touch(ids: list, session_id: str = None) -> None:
                 # leaves the file as it was (review minor 5, SIMP-D1-180).
                 left = [eid for eid in left if not _held_in(path, eid)]
                 continue
-            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=rw", uri=True)
+            con = connect_db(f"file:{Path(path).as_posix()}?mode=rw", uri=True)
             try:
                 con.execute("PRAGMA busy_timeout=2000")
                 done = []
