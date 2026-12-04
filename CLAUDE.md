@@ -277,18 +277,35 @@ a full list.
 
 ### How a ticket is written
 
-Every description and every finding opens with this block in plain words, before any file name.
-Explain a problem to the user in a reply the same way.
+Every description and every finding is a terse plain-text outline, never prose. The dashboard
+shows the text raw: no markdown (no `**`, no `#`), only line breaks and `- ` bullets.
 
-- **Screen:** how the user reaches it (which tab, which button opens it).
-- **Where:** the exact row, button or field and its place on the screen.
-- **When it happens:** the state that shows it; "always" when nothing is needed.
-- **The problem:** what the user does and what goes wrong, in their terms. For a feature or a
-  change, **The change:** what they will see differ.
-- **How sure:** seen, from the code, or inferred, and what is not checked.
+- These labels open it, one per line, in this order, before any file name:
+  - `Screen:` how the user reaches it (which tab, which button opens it).
+  - `Where:` the exact row, button or field and its place on the screen.
+  - `When it happens:` the state that shows it; `always` when nothing is needed.
+  - `The problem:` what the user does and what goes wrong, in their terms. For a feature or a
+    change, `The change:` what they will see differ.
+  - `How sure:` seen, from the code, or inferred, and what is not checked.
+- A label with more than one point puts each on its own `- ` line under it.
+- Fragments, not sentences: no connecting words, no paragraph. The user's quoted words stay verbatim.
+- File names, line numbers, measurements and plans come after the block, under `Details:`, one
+  `- ` line each. Links to other tickets go last (`Depends on:`, `Source:`).
+- Work with no screen names the command the user types and the line of output.
 
-File names, line numbers and measurements come after the block. Work with no screen names the
-command the user types and the line of output.
+```
+Screen: a race on the Tokyo circuit
+Where: the start/finish line; the LAP x / 3 readout
+When it happens: seen once, lap 2 of 3
+The problem:
+- lap 2 finish line crossed, not counted: no lap 3, no note pick
+- counted later, seemingly at random
+How sure: user report; cause not checked
+Details:
+- BP_Runner PassCheckpoint counts a lap only with checkpoints in order (NextCheckpoint)
+```
+
+Explain a problem to the user in a reply in the same order.
 
 **Player line.** A project's bug, feature and improvement tickets carry one sentence in the words
 of the person who uses the product: `ticket_update.py --id <ID> --note "PLAYER: <one sentence>"`.
