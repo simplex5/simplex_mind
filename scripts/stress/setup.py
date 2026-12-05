@@ -198,6 +198,10 @@ def claude_folder(copy, home=None):
 
 
 def live_dashboard():
+    """The runner whose step parser the stand-in copies: this checkout's dashboard/ (SIMP-D2-241), else a
+    registered simplex_dashboard project (a checkout from before the dashboard moved in)."""
+    if (LIVE / "dashboard" / "server").is_dir():
+        return LIVE / "dashboard"
     sys.path.insert(0, str(LIVE / "src/utils/agent_skills"))
     import project_resolver
     project = project_resolver.get_project("simplex_dashboard")

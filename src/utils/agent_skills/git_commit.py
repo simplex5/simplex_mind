@@ -62,6 +62,9 @@ FRAMEWORK_DIRS = [
     "scripts/",
     # The agent office page: source, images and the committed bundle (SIMP-D2-161).
     "office/",
+    # The browser dashboard (SIMP-D2-241): server, web app with its committed build, launcher,
+    # extension; its own .gitignore keeps data/ (token, marks, captures) and node_modules out.
+    "dashboard/",
     # Agent/skill definitions are framework content (SIMP-D2-050); the rest of
     # .claude/ (settings.local.json, scheduled_tasks.lock) stays unlisted.
     ".claude/agents/",

@@ -1,4 +1,4 @@
-"""Start the dashboard server: `~/projects/simplex_mind/venv/bin/python -m server` from the repo root.
+"""Start the dashboard server: `../venv/bin/python -m server` (Windows: `../venv/Scripts/python.exe`) from simplex_mind's dashboard/ folder.
 
     --port N       port on 127.0.0.1 (default 4317)
     --new-token    rotate the access token in data/token

@@ -2,6 +2,7 @@
   "version": 1,
   "folders": [
     {"path": "office/", "reason": "the agent office page, served whole by office_server.py (simplex office up)"},
+    {"path": "dashboard/", "reason": "the browser dashboard, run whole by dashboard/bin/simplex-dashboard (rule 650, SIMP-D2-241)"},
     {"path": "tests/", "reason": "run by pytest"},
     {"path": "testing/", "reason": "manual-test checklists, owned by checklist_new/complete/audit; develop only"},
     {"path": "scripts/stress/", "reason": "the stress-test kit, run by hand, SIMP-D2-227"}
@@ -11,7 +12,7 @@
     ".mcp.json", ".claude/settings.local.json", ".claude/scheduled_tasks.lock", "**/__pycache__/",
     ".claude/agents/*--*", ".claude/skills/*--*",
     ".venv/", "env/", "ENV/", "**/.env", "**/.env.local", "**/.env.*.local", ".coverage",
-    ".idea/", ".vscode/", "office/node_modules/", "testing/**/evidence/",
+    ".idea/", ".vscode/", "office/node_modules/", "dashboard/web/node_modules", "dashboard/data/", "dashboard/database/", "testing/**/evidence/",
     "**/*.egg-info/", "**/.DS_Store", "**/Thumbs.db", "**/*.swp", "**/*.swo", "**/*~", "**/*.py[cod]"
   ],
   "keep": [

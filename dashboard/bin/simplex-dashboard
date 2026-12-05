@@ -6,7 +6,8 @@
 # Starts the server on 127.0.0.1:4317 (SIMPLEX_DASHBOARD_PORT for another port), or reuses one that
 # is already running, and opens the browser already linked. The server stays in the foreground;
 # Ctrl-C stops it. Runs in bash on Linux and macOS and in Git Bash on Windows; bin/install makes it
-# callable as simplex-dashboard.
+# callable as simplex-dashboard. The dashboard is simplex_mind's dashboard/ folder (SIMP-D2-241): the brain is its
+# parent folder, and its venv runs the server.
 set -euo pipefail
 
 # The repo is this script's folder's parent, the symlink bin/install makes followed (no readlink -f:
@@ -18,7 +19,7 @@ while [ -L "$src" ]; do
   case "$src" in /*) ;; *) src="$dir/$src" ;; esac
 done
 REPO="$(cd -P "$(dirname "$src")/.." && pwd)"
-BRAIN="${SIMPLEX_MIND_ROOT:-$HOME/projects/simplex_mind}"
+BRAIN="$(cd -P "$REPO/.." && pwd)"
 PORT="${SIMPLEX_DASHBOARD_PORT:-4317}"
 BASE="http://127.0.0.1:$PORT"
 
@@ -31,9 +32,20 @@ if [ -x "$BRAIN/venv/bin/python" ]; then
 elif [ -x "$BRAIN/venv/Scripts/python.exe" ]; then
   PY="$BRAIN/venv/Scripts/python.exe"
 else
-  die "simplex_mind's venv not found: neither $BRAIN/venv/bin/python nor $BRAIN/venv/Scripts/python.exe exists (set SIMPLEX_MIND_ROOT when simplex_mind is elsewhere)"
+  die "simplex_mind's venv not found: neither $BRAIN/venv/bin/python nor $BRAIN/venv/Scripts/python.exe exists (make it with simplex_mind's scripts/bootstrap.sh)"
 fi
 cd "$REPO"
+
+# Once, on a machine that ran the dashboard as its own repo: copy that clone's data/ (marks, captures, notes,
+# settings, the token) so nothing marked there is lost. Merged without overwriting anything already here (a
+# `simplex checklist marks` run may have written first), then stamped; never moved, the old clone is left as it is.
+OLD="$BRAIN/../simplex_dashboard"
+if [ ! -e data/.copied-from-old-clone ] && [ -d "$OLD/data" ]; then
+  mkdir -p data
+  cp -R -n "$OLD/data/." data/
+  date -u +%Y-%m-%dT%H:%M:%SZ > data/.copied-from-old-clone
+  say "copied $(cd -P "$OLD" && pwd)/data here (marks, captures, settings; nothing here overwritten); the old clone is unchanged"
+fi
 
 # The server answers its health route with JSON: 401 without the token, 200 with it.
 health() { curl -s -m 2 -H "X-SM-Token: $(cat data/token 2>/dev/null || true)" "$BASE/api/health" 2>/dev/null || true; }

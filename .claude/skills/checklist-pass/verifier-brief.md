@@ -86,8 +86,8 @@ Plain text in your own words, no em dashes (quoted output may contain them). Nev
 did not run.
 
 ## Files you write (Write tool, under the brain's .work only; never the checklist)
-1. Step ids: `<BRAIN>/venv/bin/python <DASHBOARD>/tools/checklist-pass/steps.py <checklist>` (`<DASHBOARD>` is the
-   `simplex_dashboard` path in projects.yaml; the orchestrator fills it in)
+1. Step ids: `<BRAIN>/venv/bin/python <BRAIN>/dashboard/tools/checklist-pass/steps.py <checklist>` (the live brain's
+   own `dashboard/` folder; on Windows `<BRAIN>/venv/Scripts/python.exe`)
    (read-only). Use exactly these ids.
 2. One results file per checklist:
    `<BRAIN>/.work/<TICKET-ID>/results/<checklist-stem>.json`

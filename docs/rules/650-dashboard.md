@@ -1,30 +1,31 @@
-# CLAUDE.md.ref — simplex_dashboard Project Instructions
-<!-- Project-specific instructions. Loaded by simplex_mind via projects.yaml -->
-<!-- Agnostic protocols (memory, tickets, git, response summary) live in simplex_mind's CLAUDE.md -->
+# 650 Dashboard: the brain's browser dashboard in `dashboard/`
 
-## Project Overview
+Rule file 650 of the index in CLAUDE.md. Read it whole before the work it covers. Paths below are
+relative to `dashboard/` unless they start with the brain's own folders.
 
-**simplex_dashboard** is a local browser dashboard for working with Claude Code over the
-simplex_mind brain's own data. It is a window onto data that already exists: the brain's
-tickets (simplex_mind `database/tickets.db` and every registered project's
-`<path>/database/tickets.db`), memory (`simplex_mind/database/memory/memory.db`), manual-test
-checklists (`<repo>/testing/<date>/`) and conversation history. It keeps no second store of
-tickets, memories or checklists (user decision 2026-10-16, memory #367).
+## What it is
 
-- **Ticket prefix:** DASH. Repo `~/projects/simplex_dashboard`, simplex_mind branch `simplex_dashboard`
-  (cut from simplex_mind `develop`, not master: user decision 2026-10-16).
-- **Git:** work lands on `develop`; `main` is merged from develop once verified. Native git in this
-  repo. Nothing is pushed until the user asks. Identity simplex5.
+The dashboard (`simplex-dashboard`) is a local browser dashboard for working with Claude Code over
+the brain's own data. It is a window onto data that already exists: the brain's tickets
+(`database/tickets.db` and every registered project's `<path>/database/tickets.db`), memory,
+manual-test checklists (`<repo>/testing/<date>/`) and conversation history. It keeps no second store
+of tickets, memories or checklists (user decision 2026-10-16, memory #367).
+
+- **Part of the brain since 2026-12-05 (SIMP-D2-241).** It was the separate repo `simplex_dashboard`
+  (DASH tickets); its history came along under `dashboard/`. New dashboard work is brain work: SIMP
+  tickets with `--subject dashboard`, the brain's git rules (rule 630), commits through `git_commit.py`.
+- The old clone, its `simplex_dashboard` entry in projects.yaml and its DASH tickets stay where they
+  are on each machine until the user decides their retirement.
 
 ## Stack
 
 - `web/`: Vite + React + TypeScript. Exact versions pinned in `web/package.json` (no `^`/`~`).
   Node is v22 (nvm). Icons `lucide-react` with `strokeWidth={2}`, `strokeLinecap="square"`,
   `strokeLinejoin="miter"`. Plain CSS custom properties; no UI library.
-- `server/`: Python, standard library only (`http.server.ThreadingHTTPServer`). It runs on
-  simplex_mind's venv interpreter (`~/projects/simplex_mind/venv/bin/python`) and imports the
-  brain's modules from `~/projects/simplex_mind/src/utils/agent_skills` by path. No package is
-  added to simplex_mind's venv.
+- `server/`: Python, standard library only (`http.server.ThreadingHTTPServer`). It runs on the
+  brain's venv interpreter and imports the brain's modules by path from its own checkout's
+  `src/utils/agent_skills` (`server/brain.py`: `BRAIN_ROOT` is `dashboard/`'s parent; a worktree's
+  dashboard runs on that worktree's brain). No package is added to the venv.
 - At startup the server checks the brain against `server/brain_check.py`'s `REQUIRED` table (every
   brain module it imports and every attribute it reads on them) and refuses to start, naming each
   missing item and the brain's branch and commit, before it touches the token file or the port. A
@@ -61,7 +62,7 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    finding on the ticket a failed checklist step refers to (`add_finding`, from the runner's Add
    finding; DASH-D1-009 F29, R-D51). The runner's Log issue no longer creates a bug ticket: a
    failed step's issue is that finding (memory #447). Into
-   this repo's git-ignored `data/` only: `marks/`, `captures/`
+   the git-ignored `dashboard/data/` only: `marks/`, `captures/`
    (images, their json and `.context.json`; R-D16, R-D36), `issues/<ticket>-pins.png` with its `.for` stamp of what it was drawn for (R-D24),
    `notes/` (DASH-D1-029), `memory-reviewed.json` (memory ids only, R-D39),
    `board-profiles.json` (the Board's saved filter profiles, DASH-D1-065),
@@ -71,15 +72,19 @@ tickets, memories or checklists (user decision 2026-10-16, memory #367).
    Windows; DASH-D1-032, DASH-D1-070), and Delete (Linux only; DASH-D1-071) moves
    a screenshot (the watched folder's original, or the stored copy) to the system trash, after a
    confirm dialog naming the paths (memory #386); nothing is ever deleted for good.
-3. Checklist marks in progress are saved under this repo's `data/marks/` (git-ignored), never
-   beside the checklist: simplex_mind's `git_commit.py` stages `testing/`.
+3. Checklist marks in progress are saved under `dashboard/data/marks/` (git-ignored), never
+   beside the checklist: `git_commit.py` stages `testing/`. `simplex checklist marks` writes there
+   too (it finds the runner as this checkout's `dashboard/`). On a machine that ran the old separate
+   clone, the launcher copies that clone's `data/` once, without overwriting, and stamps
+   `data/.copied-from-old-clone`.
 4. A file path from the browser is resolved and must stay inside the place it belongs to: a
    checklist under a registered repo's `testing/` folder, an issue's Context doc inside its
    project's folder; anything else is refused. The one exception is the watched screenshot folder
    (a setting the user types on the Captures screen), which may be any existing folder except the
    capture store itself; the watcher only reads it and only Delete moves a file out of it.
-5. The server imports whatever brain code the simplex_mind checkout is on. Brain behaviour is
-   the brain's; a dashboard bug is never fixed by editing simplex_mind from this project.
+5. The server imports the brain code of its own checkout. A change to a brain function the
+   dashboard reads updates `server/brain_check.py`'s `REQUIRED` table in the same commit; a
+   dashboard bug is fixed in `dashboard/`, a brain bug in the brain, each under its own ticket.
 6. Ticket statuses and memory types are the brain's own (statuses open, in_progress, blocked,
    pending_user_verification, done, wont_fix, merged; types fact, preference, event, insight,
    task, relationship, decision), not the hand-off's.
@@ -123,19 +128,23 @@ that exists only in that sample data is placeholder-only (simplex_mind Ticket Pr
 
 ## Commands
 
+Run from `dashboard/` (`cd dashboard` in the brain checkout); `PY` is the brain's venv python
+(`../venv/bin/python`, on Windows `../venv/Scripts/python.exe`).
+
 ```bash
-simplex-dashboard                                        # the one command: rebuilds web/dist when its .source-hash differs and npm exists, starts the server, opens the browser linked (bin/simplex-dashboard; Linux, macOS, Git Bash)
-SIMPLEX_DASHBOARD_PORT=4320 simplex-dashboard            # another port than 4317 (passed to the server as --port)
-~/projects/simplex_dashboard/bin/install                 # makes simplex-dashboard callable: symlink in ~/.local/bin (Linux, macOS), wrapper in ~/bin (Git Bash); README.md has the per-OS install
-cd ~/projects/simplex_dashboard/web && npm install      # once
-cd ~/projects/simplex_dashboard/web && npm run dev      # Vite dev server (proxies /api to 4317)
-cd ~/projects/simplex_dashboard/web && npm run build    # -> web/dist, served by the server; postbuild writes web/dist/.source-hash (bin/source-hash)
-cd ~/projects/simplex_dashboard/web && npx vitest run   # web tests
-cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m server   # start, prints the URL with token
-cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/python -m pytest server/tests
-cd ~/projects/simplex_dashboard && ~/projects/simplex_mind/venv/bin/ruff check server
-cd ~/projects/simplex_dashboard/extension && node --test   # the capture extension's tests (no dependencies; load it unpacked in Chrome, extension/README.md)
+simplex-dashboard                     # the one command: rebuilds web/dist when its .source-hash differs and npm exists, starts the server, opens the browser linked (bin/simplex-dashboard; Linux, macOS, Git Bash)
+SIMPLEX_DASHBOARD_PORT=4320 simplex-dashboard   # another port than 4317 (passed to the server as --port)
+bin/install                           # makes simplex-dashboard callable: symlink in ~/.local/bin (Linux, macOS), wrapper in ~/bin (Git Bash); run again after the move from the old clone
+(cd web && npm install)               # once
+(cd web && npm run dev)               # Vite dev server (proxies /api to 4317)
+(cd web && npm run build)             # -> web/dist, served by the server; postbuild writes web/dist/.source-hash (bin/source-hash)
+(cd web && npx vitest run)            # web tests
+$PY -m server                         # start, prints the URL with token
+(cd extension && node --test)         # the capture extension's tests (no dependencies; load it unpacked in Chrome, extension/README.md)
 ```
+
+The server tests run with the brain's pytest (`pyproject.toml` collects `dashboard/server/tests`
+and puts `dashboard/` on the path), so `simplex ci` runs them; ruff checks `server/` with the brain.
 
 Every merge to develop that changes web/ commits the rebuilt web/dist with its .source-hash (the
 other computers have no Node), built only when `git status --short --ignored web/src` prints nothing: the
@@ -148,27 +157,26 @@ stamp hashes every file there, so a stray one makes Node-less machines report ol
   checklist.
 - `.work/` (delegated-work papers holding copies of source and tests) is excluded from vitest,
   tsc, eslint and pytest collection.
-- Manual-test checklists for user-facing work live in this repo's `testing/<date>/`.
+- Manual-test checklists for dashboard work made before the move are in `dashboard/testing/<date>/`;
+  new ones go in the brain's `testing/<date>/` (rule 410).
 
 ## Key files
 
 ```
-simplex_dashboard/
-├── CLAUDE.md.ref          <- this file
+dashboard/
 ├── README.md              <- what it is and how to install it on another computer
 ├── bin/                   <- simplex-dashboard (the launcher), install (makes it callable), source-hash (the build stamp)
 ├── design/                <- the user's design hand-off (reference, read-only)
 ├── web/                   <- Vite + React + TS front end; web/dist (the build, with .source-hash) is committed
 ├── extension/             <- Chrome MV3 console/network capture extension, loaded unpacked (DASH-D1-011)
 ├── server/                <- Python stdlib server over the brain
-├── testing/               <- manual-test checklists
-├── tools/checklist-pass/  <- the agent checklist pass: make_sandbox.sh, steps.py, apply_marks.py, verifier-brief-template.md
+├── testing/               <- manual-test checklists from before the move
+├── tools/checklist-pass/  <- the agent checklist pass over dashboard checklists: make_sandbox.sh, steps.py, apply_marks.py, verifier-brief-template.md
 ├── docs/handover/         <- hand-over notes for other sessions (2026-10-19-checklist-agent-pass.md: how checklists are run)
-├── data/                  <- local state (git-ignored): marks/, captures/, issues/, notes/, memory-reviewed.json, board-profiles.json, settings.json, token
-└── database/tickets.db    <- DASH tickets, created by simplex_mind's ticket tools (git-ignored)
+└── data/                  <- local state (git-ignored): marks/, captures/, issues/, notes/, memory-reviewed.json, board-profiles.json, settings.json, token
 ```
 
 ## Claude Code only: subagent delegation
 
-Pieces are built with simplex_mind's delegated-work skill. Code in this repo goes to the
-`project-implementer-<size>` agent (the brain's generic implementer for project code, size S, M or L from the ticket) and its review to `code-reviewer-<size>` (S has no review). Record-keeping goes to `scribe`.
+Dashboard code is brain code: sized pieces go to `implementer-<size>` and their review to
+`code-reviewer-<size>` (rule 420; S has no review). Record-keeping goes to `scribe`.

@@ -31,17 +31,17 @@ script refuses any other root inside the live brain.
 - Source `env.sh` at the start of every Bash call: it puts the wrapper first on PATH, unsets `ANTHROPIC_API_KEY`,
   `SIMPLEX_PROJECT`, `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` (a step runs as in a plain terminal; one that
   needs a tab sets the last two itself), and cds into the copy.
-- The copy is cut off from live data: no `active_project` in its config, and its `simplex_dashboard` entry points
-  at a folder that does not exist with the runner port closed, so `simplex checklist marks` fails inside a sandbox.
-  Marks are sent from the live brain, after the pass, in section 5.
+- The copy is cut off from live data: no `active_project` in its config, the runner port closed, and its
+  `dashboard/` (the runner) copied without `data/` (no live token or marks), so `simplex checklist marks` inside a
+  sandbox writes only into the copy. Marks are sent from the live brain, after the pass, in section 5.
 - The script repoints every project `path:` in the copy's `projects.yaml` into the sandbox and copies each
   project's memory store, tickets.db and ref file there (SIMP-D1-180), so no step reaches a live store. A step
   that needs more of a project (its `simplex.yaml`, `simplex-systems.md`, `testing/`, code) copies that in
   first; the script still warns when the brain sits on a project's branch.
 - Never `git push`, `pull` or `fetch` in a copy: its remote is the real GitHub repo.
 - Delete the sandboxes when done (`rm -rf <brain>/.work/<TICKET-ID>/sandbox`).
-- Dashboard checklists use the dashboard's own `tools/checklist-pass/make_sandbox.sh` (it adds a dashboard copy and
-  a server).
+- Dashboard checklists use `dashboard/tools/checklist-pass/make_sandbox.sh` (it adds a dashboard server on its own
+  port; macOS and Linux).
 
 ## 2. Run the steps
 
@@ -77,10 +77,9 @@ script refuses any other root inside the live brain.
 ## 3. Record results (a file, never the checklist)
 
 One results file per checklist, in the scratch folder of the ticket doing the pass. Step ids come from the
-dashboard's parser, found through projects.yaml (never a hard-coded path):
-`DS=$(venv/bin/python -c "import sys; sys.path.insert(0, 'src/utils/agent_skills'); import project_resolver as r; p = r.get_project('simplex_dashboard'); print(p['path'] if p else '')")`, then
-`venv/bin/python "$DS/tools/checklist-pass/steps.py" <checklist>`. An empty `$DS` means no runner is registered on this machine:
-see "When the runner is not available" in section 5 before going further.
+dashboard's parser, in the live brain's own `dashboard/` folder (SIMP-D2-241):
+`venv/bin/python dashboard/tools/checklist-pass/steps.py <checklist>` (Windows: `venv/Scripts/python.exe`). A missing
+`dashboard/` means a checkout from before the dashboard moved in: see "When the runner is not available" in section 5.
 
 ```json
 {"checklist": "<absolute path of the *-manual-tests.md>",
@@ -131,7 +130,7 @@ or the chat instead):
 - *Server not answering:* the command writes the marks file directly and says so. Do not start the dashboard
   yourself (`simplex-dashboard` stays in the foreground and opens the user's browser): tell the user the marks are
   saved and ask them to start it with `simplex-dashboard`; check the page once they have.
-- *No `simplex_dashboard` in projects.yaml, or its folder missing:* stop. Keep the results files in the ticket's
+- *No `dashboard/` folder in the checkout:* stop. Keep the results files in the ticket's
   `.work/` folder, tell the user the pass is ready but the runner is not set up on this machine, and leave the
   checklist parked. Do not hand the user a checklist with evidence pasted anywhere else.
 

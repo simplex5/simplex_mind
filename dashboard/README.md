@@ -1,26 +1,32 @@
-# simplex_dashboard
+# simplex_mind dashboard
 
 A local browser dashboard for working with Claude Code over the simplex_mind brain: its tickets,
 memory, manual-test checklists and conversation history. It keeps no store of its own; it is a
 window onto the data simplex_mind already has, served on `127.0.0.1` only.
 
+It is part of the simplex_mind repo, in its `dashboard/` folder (it was the separate repo
+simplex_dashboard until 2026-12-05). Its rules for agents are in `docs/rules/650-dashboard.md`.
+
 ## Install on another computer
 
 **Prerequisites**
 
-- simplex_mind cloned at `~/projects/simplex_mind`, on `develop`, with its venv made (simplex_mind's
-  SETUP.md, or SETUP-WINDOWS.md on Windows). The dashboard runs on that venv's Python; it installs
-  nothing into it.
+- simplex_mind cloned, on `develop`, with its venv made (simplex_mind's SETUP.md, or SETUP-WINDOWS.md
+  on Windows). The dashboard runs on that venv's Python; it installs nothing into it.
 - Windows: Git Bash (simplex_mind needs it already). Run every command below in Git Bash.
 - Node is not needed: the built web app is committed. Node 22 is only needed to change the web app.
 
-**Linux, macOS and Windows (Git Bash): the same three commands**
+**Linux, macOS and Windows (Git Bash): the same two commands, in the simplex_mind checkout**
 
 ```bash
-git clone https://github.com/simplex5/simplex_dashboard ~/projects/simplex_dashboard
-~/projects/simplex_dashboard/bin/install
+dashboard/bin/install
 simplex-dashboard
 ```
+
+**Moving from the old separate clone** (`~/projects/simplex_dashboard`): stop its server (Ctrl-C in its
+terminal), then run the two commands above. `bin/install` replaces the old `simplex-dashboard` command;
+the first start copies the old clone's `data/` (marks, captures, settings, the token) into `dashboard/data/`
+without overwriting anything, so nothing marked there is lost. The old clone itself is left as it is.
 
 `bin/install` puts the command in `~/.local/bin` (a symlink, Linux and macOS) or `~/bin` (a small
 wrapper script, Git Bash). It prints:
@@ -45,8 +51,8 @@ running just opens the browser again.
 
 **Settings**
 
-- `SIMPLEX_MIND_ROOT=/path/to/simplex_mind simplex-dashboard` when simplex_mind is not at
-  `~/projects/simplex_mind`.
+- The dashboard always runs on the simplex_mind checkout it sits in; `SIMPLEX_MIND_ROOT` is no
+  longer read.
 - `SIMPLEX_DASHBOARD_PORT=4320 simplex-dashboard` for another port than 4317.
 
 **Known limits off Linux**

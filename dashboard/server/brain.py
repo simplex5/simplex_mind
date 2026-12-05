@@ -4,18 +4,19 @@ The server runs on simplex_mind's venv interpreter and imports the brain's tools
 from <BRAIN_ROOT>/src/utils/agent_skills (e.g. `tickets.ticket_db`, `memory.memory_db`).
 A route that needs brain code calls ensure_importable() first, then imports inside the handler.
 
-    BRAIN_ROOT           env SIMPLEX_MIND_ROOT, default ~/projects/simplex_mind
+    BRAIN_ROOT           the simplex_mind checkout this dashboard/ folder sits in (SIMP-D2-241): the
+                         dashboard always runs on its own checkout's brain code, a worktree's on that
+                         worktree's; SIMPLEX_MIND_ROOT is no longer read
     AGENT_SKILLS         <BRAIN_ROOT>/src/utils/agent_skills
     brain_found()        whether AGENT_SKILLS is a folder
     ensure_importable()  put AGENT_SKILLS first on sys.path, once; returns it
 """
 
-import os
 import sys
 import threading
 from pathlib import Path
 
-BRAIN_ROOT = Path(os.environ.get("SIMPLEX_MIND_ROOT") or "~/projects/simplex_mind").expanduser()
+BRAIN_ROOT = Path(__file__).resolve().parents[2]
 AGENT_SKILLS = BRAIN_ROOT / "src" / "utils" / "agent_skills"
 
 _lock = threading.Lock()
@@ -37,7 +38,7 @@ def ensure_importable() -> Path:
         if _done:
             return AGENT_SKILLS
         if not brain_found():
-            raise FileNotFoundError(f"simplex_mind not found: {AGENT_SKILLS} (set SIMPLEX_MIND_ROOT)")
+            raise FileNotFoundError(f"simplex_mind not found: {AGENT_SKILLS} (the dashboard/ folder must sit inside simplex_mind)")
         path = str(AGENT_SKILLS)
         if path in sys.path:
             sys.path.remove(path)

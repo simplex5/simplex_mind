@@ -53,7 +53,7 @@ GIT_TIMEOUT_S = 5
 NOT_FOUND = "simplex_mind not found: {folder}"
 REMEDY = ("The dashboard needs simplex_mind's develop: in {root} run git checkout develop && git pull, "
           "or with a project switched on (simplex project use <name>) keep the brain on develop.")
-REMEDY_NOT_FOUND = "Set SIMPLEX_MIND_ROOT when simplex_mind is elsewhere."
+REMEDY_NOT_FOUND = "The dashboard/ folder must sit inside a simplex_mind checkout, beside its src/ folder."
 
 
 def _agent_skills(root: Path) -> Path:
@@ -113,7 +113,7 @@ def brain_identity(root: Path) -> str:
 
 def message(root: Path, problems: list[str]) -> str:
     """What `python -m server` prints when it refuses to start: a headline, one indented line per item,
-    then the remedy (SIMPLEX_MIND_ROOT when the brain folder itself is missing)."""
+    then the remedy (where the dashboard must sit when the brain folder itself is missing)."""
     identity = brain_identity(root)
     where = f"{root} ({identity})" if identity else f"{root}"
     count = len(problems)

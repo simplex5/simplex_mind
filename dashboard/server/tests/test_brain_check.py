@@ -415,13 +415,13 @@ def test_message_names_the_brain_each_item_and_the_remedy(tmp_path):
         "or with a project switched on (simplex project use <name>) keep the brain on develop."]
 
 
-def test_message_without_an_identity_drops_the_parenthesis_and_a_missing_folder_says_set_the_root(tmp_path):
+def test_message_without_an_identity_drops_the_parenthesis_and_a_missing_folder_says_where_the_dashboard_sits(tmp_path):
     root = tmp_path / "nowhere"
     text = brain_check.message(root, [f"simplex_mind not found: {root}/src/utils/agent_skills"])
     assert text.splitlines() == [
         f"simplex_dashboard: cannot run on the simplex_mind brain at {root}: 1 item it uses is missing",
         f"  simplex_mind not found: {root}/src/utils/agent_skills",
-        "Set SIMPLEX_MIND_ROOT when simplex_mind is elsewhere."]
+        "The dashboard/ folder must sit inside a simplex_mind checkout, beside its src/ folder."]
 
 
 # -- python -m server

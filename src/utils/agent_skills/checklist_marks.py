@@ -1,6 +1,6 @@
 """
 Tool: Checklist Marks (SIMP-D1-110)
-Purpose: Put an agent checklist pass's step results into the simplex_dashboard
+Purpose: Put an agent checklist pass's step results into the dashboard's
          checklist runner as marks, for any registered project's checklist
          (the brain's own included). Agent evidence lives ONLY in the runner's
          marks, never as text inside the checklist file (user rule,
@@ -14,15 +14,16 @@ Results file (the format the dashboard's checklist pass writes):
 - The checklist must sit at <testing root>/<YYYY-MM-DD>/<name>-manual-tests.md
   of a registered project (projects.yaml `testing_dir`, default `testing`);
   a completed/ checklist is read only in the runner and is refused.
-- The runner is the `simplex_dashboard` project. Its own step parser
-  (server/checklist_steps.py steps()) gives each step's id and fingerprint;
+- The runner is this checkout's dashboard/ folder (SIMP-D2-241; before, a
+  separate simplex_dashboard project). Its own step parser
+  (dashboard/server/checklist_steps.py steps()) gives each step's id and fingerprint;
   the fingerprint code is never copied here.
 - Never over the user: a stored mark with a state, or with evidence that does
   not start with `[agent]`, is the user's and is kept; a stored `[agent]` mark
   is replaced. A step with state null and empty seen is not sent.
 - Sent with PUT .../marks (merge true, header X-SM-Token) to the runner on
   127.0.0.1:$SIMPLEX_DASHBOARD_PORT (default 4317); when it does not answer,
-  the marks file under <dashboard>/data/marks/ is written directly, merged,
+  the marks file under dashboard/data/marks/ is written directly, merged,
   in the shape the server writes. The marks are read back and counted.
 
 Usage:
@@ -51,7 +52,7 @@ except ImportError:
     import checklist_audit
     import project_resolver
 
-DASHBOARD = 'simplex_dashboard'
+DASHBOARD = Path(__file__).resolve().parents[3] / 'dashboard'   # this checkout's dashboard/
 DEFAULT_PORT = '4317'
 TOKEN_HEADER = 'X-SM-Token'
 AGENT_PREFIX = '[agent]'
@@ -104,10 +105,10 @@ def locate(checklist: Path) -> tuple:
 
 
 def dashboard_dir() -> Path:
-    project = project_resolver.get_project(DASHBOARD)
-    if not project:
-        raise MarksError(f"no {DASHBOARD} project is registered; the runner holds the marks")
-    return Path(project['path']).expanduser()
+    if not (DASHBOARD / 'server' / 'checklist_steps.py').is_file():
+        raise MarksError(f"no dashboard in this checkout ({DASHBOARD} has no server/checklist_steps.py); "
+                         f"the runner holds the marks")
+    return DASHBOARD
 
 
 def load_steps(dashboard: Path):
