@@ -221,3 +221,43 @@ def memory_layout(request, tmp_brain) -> str:
         request.getfixturevalue("split_memory")
     return request.param
 
+
+
+# -- tests known to fail on Windows (SIMP-D2-242; user decision 2026-12-05, SIMP-D2-241): the brain's pytest runs
+# these tests on every OS, so `simplex ci` on Windows would be red. Each one listed in windows_known_failures.txt is
+# an expected failure on Windows only: [strict] ones must fail (one that passes fails the run until it is taken off
+# the list), [flaky] ones may pass or fail. Ids are matched from `server/tests/` on, whichever config ran pytest.
+
+KNOWN_FAILURES = Path(__file__).with_name("windows_known_failures.txt")
+
+
+def known_failures(path: Path = KNOWN_FAILURES) -> dict[str, bool]:
+    """{test id from server/tests/ on: strict} from the list file; comments and blank lines skipped."""
+    known, strict = {}, None
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line in ("[strict]", "[flaky]"):
+            strict = line == "[strict]"
+            continue
+        if strict is None:
+            raise ValueError(f"{path}: '{line}' sits before any [strict] or [flaky] heading")
+        known[line] = strict
+    return known
+
+
+def _short_id(nodeid: str) -> str:
+    nodeid = nodeid.replace("\\", "/")
+    return nodeid[nodeid.index("server/tests/"):] if "server/tests/" in nodeid else nodeid
+
+
+def pytest_collection_modifyitems(config, items):
+    if sys.platform != "win32":
+        return
+    known = known_failures()
+    for item in items:
+        strict = known.get(_short_id(item.nodeid))
+        if strict is not None:
+            item.add_marker(pytest.mark.xfail(
+                strict=strict, reason=f"known to fail on Windows ({'strict' if strict else 'flaky'}), SIMP-D2-242"))

@@ -1404,7 +1404,7 @@ def test_a_query_or_fragment_inside_console_text_goes_whatever_it_holds(text, st
 @pytest.mark.parametrize("line", [
     "http://a.test/?" + "(" * 40000, "http://" + "@" * 40000, "/" * 40000, "http://a.test/x?" + ":1" * 20000,
     "?" * 40000, "a" * 40000, " /?" * 13333, "http://a.test/x " * 2500, "(" * 20000 + "/" * 20000, "@/" * 20000,
-])
+], ids=lambda line: repr(line[:20]))   # short ids: pytest puts the id in PYTEST_CURRENT_TEST, capped at 32767 on Windows
 def test_a_40000_character_line_is_reduced_in_under_50_ms(line):
     captures.strip_text_urls(line[:1000])   # warm up
     began = time.perf_counter()
