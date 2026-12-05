@@ -1,5 +1,8 @@
 # Brief (template): agent pass over pending manual-test checklists
 
+Superseded: since the dashboard moved into simplex_mind (SIMP-D2-241) a pass uses the brain's checklist-pass
+skill and its `verifier-brief.md`. This template describes the old separate-repo layout and is kept as a record.
+
 Fill <TICKET-ID> and <K>; first used for DASH-D1-068 on 2026-10-18. Machine-specific paths (the
 Playwright module, Chrome for Testing) are D1's; on another machine find the local ones first.
 

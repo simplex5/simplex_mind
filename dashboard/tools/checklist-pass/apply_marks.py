@@ -1,5 +1,8 @@
 """apply_marks.py <results.json> [--dry-run] : put an agent's step results into the live runner's marks (first used for DASH-D1-068).
 
+Superseded by `simplex checklist marks` (the brain's checklist-pass skill) since the dashboard moved into simplex_mind
+(SIMP-D2-241); kept working: the checklists it marks are now the brain's testing/, under the project simplex_mind.
+
 results.json: {"checklist": "<abs path of the *-manual-tests.md>",
                "steps": {"A1": {"state": "pass" | "fail" | null, "seen": "[agent] ..."}, ...}}
 
@@ -18,6 +21,7 @@ import urllib.request
 from pathlib import Path
 
 DS = Path(__file__).resolve().parents[2]
+BR = DS.parent
 sys.path.insert(0, str(DS))
 from server.checklist_steps import steps  # noqa: E402
 
@@ -28,9 +32,9 @@ cl = Path(res["checklist"]).resolve()
 data = cl.read_bytes()
 sha = hashlib.sha256(data).hexdigest()
 fps = {s["id"]: s["fp"] for s in steps(data.decode("utf-8"))}
-rel = cl.relative_to(DS / "testing")
+rel = cl.relative_to(BR / "testing")
 date, name = rel.parts[0], rel.parts[1]
-marks_file = DS / "data" / "marks" / "simplex_dashboard" / date / f"{name}.json"
+marks_file = DS / "data" / "marks" / "simplex_mind" / date / f"{name}.json"
 existing = {}
 if marks_file.exists():
     stored = json.loads(marks_file.read_text(encoding="utf-8"))
@@ -65,7 +69,7 @@ if dry or not out:
 token = (DS / "data" / "token").read_text().strip()
 body = json.dumps({"marks": out, "sha256": sha, "saved_at": now, "merge": True}).encode()
 port = os.environ.get("SIMPLEX_DASHBOARD_PORT", "4317")
-url = f"http://127.0.0.1:{port}/api/checklists/simplex_dashboard/{date}/{name}/marks"
+url = f"http://127.0.0.1:{port}/api/checklists/simplex_mind/{date}/{name}/marks"
 try:
     req = urllib.request.Request(url, data=body, method="PUT", headers={"X-SM-Token": token, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=10) as r:

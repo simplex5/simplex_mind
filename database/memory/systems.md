@@ -602,7 +602,8 @@ with its own DASH tickets; `git subtree add` brought it with its history. Its st
 checkout's brain code (`BRAIN_ROOT` is `dashboard/`'s parent, no `SIMPLEX_MIND_ROOT`); `web/dist` is committed;
 `data/` (token, marks, captures, settings) is git-ignored, and the launcher copies an old clone's `data/` once.
 `simplex checklist marks` finds the runner in the checkout, not through projects.yaml. Its server tests run in the
-brain's pytest. Rules: docs/rules/650-dashboard.md. Not yet decided: the DASH tickets, the old clone and GitHub repo.
+brain's pytest. Rules: docs/rules/650-dashboard.md. Its pre-move checklists are in the brain's `testing/`; each machine copies
+its DASH tickets into SIMP tickets and unregisters the old project; the old repo is archived once every machine has moved.
 
 **Local CI** (SIMP-L3-059, 2026-10-20). GitHub Actions CI runs only by its manual button, since the private
 repo's minutes are billed (macOS 10x, Windows 2x; about 130 billed minutes per push). Each machine runs

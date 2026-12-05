@@ -1,5 +1,8 @@
 # Hand-over: how manual-test checklists are run (agent pass + the user's review)
 
+Superseded since the dashboard moved into simplex_mind (SIMP-D2-241): passes use the brain's checklist-pass skill;
+the checklists are in the brain's `testing/`. Kept as a record.
+
 Written 2026-10-19 on D1 for any other session or computer. It describes how the sessions of
 2026-10-18 and 2026-10-19 ran simplex_dashboard's checklists, so the next session works the same
 way.

@@ -14,8 +14,13 @@ of tickets, memories or checklists (user decision 2026-10-16, memory #367).
 - **Part of the brain since 2026-12-05 (SIMP-D2-241).** It was the separate repo `simplex_dashboard`
   (DASH tickets); its history came along under `dashboard/`. New dashboard work is brain work: SIMP
   tickets with `--subject dashboard`, the brain's git rules (rule 630), commits through `git_commit.py`.
-- The old clone, its `simplex_dashboard` entry in projects.yaml and its DASH tickets stay where they
-  are on each machine until the user decides their retirement.
+- Retiring the old project (user decisions 2026-12-05, memory SIMP-M-D2-332), on each machine by its own
+  session: copy the machine's unfinished DASH tickets into SIMP tickets (`--subject dashboard`, same type,
+  priority and status, the DASH notes as one note; a DASH ticket a SIMP ticket already covers gets a note
+  there instead), note the SIMP id on each DASH ticket, carry the project's memory.db entries into
+  simplex_mind memory, then delete the `simplex_dashboard` entry from projects.yaml. D2 did so on
+  2026-12-05. The old clone and the GitHub repo `simplex_dashboard` stay until every machine has moved;
+  then the user archives the GitHub repo.
 
 ## Stack
 
@@ -157,8 +162,8 @@ stamp hashes every file there, so a stray one makes Node-less machines report ol
   checklist.
 - `.work/` (delegated-work papers holding copies of source and tests) is excluded from vitest,
   tsc, eslint and pytest collection.
-- Manual-test checklists for dashboard work made before the move are in `dashboard/testing/<date>/`;
-  new ones go in the brain's `testing/<date>/` (rule 410).
+- Manual-test checklists for dashboard work are in the brain's `testing/<date>/` (rule 410), the
+  ones made before the move included (moved from `dashboard/testing/` on 2026-12-05).
 
 ## Key files
 
@@ -170,8 +175,7 @@ dashboard/
 ├── web/                   <- Vite + React + TS front end; web/dist (the build, with .source-hash) is committed
 ├── extension/             <- Chrome MV3 console/network capture extension, loaded unpacked (DASH-D1-011)
 ├── server/                <- Python stdlib server over the brain
-├── testing/               <- manual-test checklists from before the move
-├── tools/checklist-pass/  <- the agent checklist pass over dashboard checklists: make_sandbox.sh, steps.py, apply_marks.py, verifier-brief-template.md
+├── tools/checklist-pass/  <- make_sandbox.sh (a brain copy with a dashboard server on its own port), steps.py (step ids); apply_marks.py and verifier-brief-template.md are superseded by the checklist-pass skill
 ├── docs/handover/         <- hand-over notes for other sessions (2026-10-19-checklist-agent-pass.md: how checklists are run)
 └── data/                  <- local state (git-ignored): marks/, captures/, issues/, notes/, memory-reviewed.json, board-profiles.json, settings.json, token
 ```
