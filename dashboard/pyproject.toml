@@ -1,0 +1,15 @@
+# simplex_dashboard: tool configuration only. The server is stdlib Python and runs on
+# simplex_mind's venv (~/projects/simplex_mind/venv/bin/python -m server); nothing is installed.
+
+[tool.pytest.ini_options]
+testpaths = ["server/tests"]
+norecursedirs = [".work", "node_modules", "web", "design"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+extend-exclude = [".work", "web", "design", "database", "data"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

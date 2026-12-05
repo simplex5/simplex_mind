@@ -1,0 +1,13 @@
+.spx-select{position:relative;display:flex;align-items:center;min-width:0;height:36px;background:var(--surface-card);border:1px solid var(--border-soft);transition:border-color var(--dur-fast)}
+.spx-select:hover{border-color:var(--border-default)}
+.spx-select:focus-within{border-color:var(--phosphor)}
+.spx-select:has(select:focus-visible){outline:2px solid var(--focus-ring);outline-offset:2px}
+.spx-select select:focus-visible{outline:none!important}
+.spx-select select{all:unset;appearance:none;-webkit-appearance:none;flex:1;width:100%;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;height:100%;line-height:36px;padding:0 30px 0 12px;font-family:var(--font-mono);font-size:13px;color:var(--text-bright);cursor:pointer}
+.spx-select option{background:var(--screen);color:var(--text-bright)}
+.spx-select svg{position:absolute;right:10px;pointer-events:none}
+.spx-select--disabled{opacity:.5;pointer-events:none;background:var(--surface-sunken)}
+.spx-select--compact{height:28px}
+.spx-select--compact select{padding:0 22px 0 8px;font-size:11.5px;line-height:28px}
+.spx-select--compact svg{right:6px}
+.spx-select--error{border-color:var(--danger)}

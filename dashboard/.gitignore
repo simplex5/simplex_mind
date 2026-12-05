@@ -1,0 +1,20 @@
+# dependencies and builds
+node_modules/
+web/node_modules/
+# a worktree's node_modules is a symlink to the main checkout's; a trailing slash matches folders only
+web/node_modules
+*.tsbuildinfo
+# web/dist is committed with its .source-hash: a clone without Node serves it (DASH-D1-070)
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# local state: dashboard marks, scratch papers, the project's tickets.db
+/data/
+/.work/
+/database/
+*.db
+
+# OS
+.DS_Store

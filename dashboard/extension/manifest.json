@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "simplex_mind capture",
+  "version": "0.1.0",
+  "description": "Sends the last 30 s of an opted-in page's console and requests to a simplex_mind dashboard capture.",
+  "minimum_chrome_version": "121",
+  "permissions": ["storage", "scripting", "webRequest", "tabs", "activeTab", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "optional_host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "simplex_mind capture" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "commands": {
+    "send-to-newest": {
+      "suggested_key": { "default": "Ctrl+Shift+Y", "mac": "Command+Shift+Y" },
+      "description": "Send the last 30 s to the newest capture"
+    }
+  }
+}

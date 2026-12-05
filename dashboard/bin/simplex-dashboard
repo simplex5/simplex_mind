@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# simplex-dashboard: one command to open the dashboard (DASH-D1-006, DASH-D1-070).
+#
+# Serves web/dist when its .source-hash stamp matches the sources checked out (bin/source-hash), and
+# rebuilds it when it does not and npm is installed; a clone without Node serves the committed build.
+# Starts the server on 127.0.0.1:4317 (SIMPLEX_DASHBOARD_PORT for another port), or reuses one that
+# is already running, and opens the browser already linked. The server stays in the foreground;
+# Ctrl-C stops it. Runs in bash on Linux and macOS and in Git Bash on Windows; bin/install makes it
+# callable as simplex-dashboard.
+set -euo pipefail
+
+# The repo is this script's folder's parent, the symlink bin/install makes followed (no readlink -f:
+# older macOS lacks it).
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+REPO="$(cd -P "$(dirname "$src")/.." && pwd)"
+BRAIN="${SIMPLEX_MIND_ROOT:-$HOME/projects/simplex_mind}"
+PORT="${SIMPLEX_DASHBOARD_PORT:-4317}"
+BASE="http://127.0.0.1:$PORT"
+
+say() { printf 'simplex-dashboard: %s\n' "$*"; }
+die() { say "$*" >&2; exit 1; }
+
+case "$PORT" in ''|*[!0-9]*) die "SIMPLEX_DASHBOARD_PORT must be a port number, not '$PORT'" ;; esac
+if [ -x "$BRAIN/venv/bin/python" ]; then
+  PY="$BRAIN/venv/bin/python"
+elif [ -x "$BRAIN/venv/Scripts/python.exe" ]; then
+  PY="$BRAIN/venv/Scripts/python.exe"
+else
+  die "simplex_mind's venv not found: neither $BRAIN/venv/bin/python nor $BRAIN/venv/Scripts/python.exe exists (set SIMPLEX_MIND_ROOT when simplex_mind is elsewhere)"
+fi
+cd "$REPO"
+
+# The server answers its health route with JSON: 401 without the token, 200 with it.
+health() { curl -s -m 2 -H "X-SM-Token: $(cat data/token 2>/dev/null || true)" "$BASE/api/health" 2>/dev/null || true; }
+
+open_browser() {
+  local token url
+  token="$(cat data/token)"
+  url="$BASE/#token=$token"
+  case "$(uname -s)" in
+    Darwin)
+      if command -v open >/dev/null; then open "$url" >/dev/null 2>&1 & return; fi ;;
+    MINGW*|MSYS*|CYGWIN*)
+      # //c: Git Bash would rewrite a lone /c into a path.
+      if command -v cmd.exe >/dev/null; then cmd.exe //c start "" "$url" >/dev/null 2>&1 & return; fi ;;
+    *)
+      if command -v xdg-open >/dev/null; then xdg-open "$url" >/dev/null 2>&1 & return; fi ;;
+  esac
+  say "open this in your browser: $url"
+}
+
+# Already running: just open it.
+if health | grep -q '"ok": true'; then
+  say "already running on $BASE, opening the browser"
+  open_browser
+  exit 0
+fi
+if curl -s -m 2 "$BASE/api/health" 2>/dev/null | grep -q '"error": "not linked'; then
+  die "the dashboard is already running with a different token (data/token changed); press Ctrl-C in its terminal and run simplex-dashboard again"
+fi
+if curl -s -m 2 -o /dev/null "$BASE/" 2>/dev/null; then
+  die "something else is answering on port $PORT; stop it first"
+fi
+
+# Build when web/dist is missing or was built from other sources than these (its stamp differs).
+dist=web/dist/index.html
+want="$(bin/source-hash)"
+have=""
+if [ -f web/dist/.source-hash ]; then have="$(tr -d '\r\n' < web/dist/.source-hash)"; fi
+if [ -f "$dist" ] && [ "$want" = "$have" ]; then
+  :
+elif command -v npm >/dev/null; then
+  if [ ! -d web/node_modules ] || [ web/package-lock.json -nt web/node_modules/.package-lock.json ]; then
+    say "installing web packages (first run takes a minute)"
+    (cd web && npm ci --no-fund --no-audit) >/dev/null
+  fi
+  say "building the web app"
+  if ! build_log="$(cd web && npm run build 2>&1)"; then
+    printf '%s\n' "$build_log" | tail -n 30 >&2
+    die "the build failed (its last lines are above)"
+  fi
+elif [ -f "$dist" ]; then
+  say "the web app was built from older sources (install Node 22 to rebuild); serving it as it is"
+else
+  die "there is no built web app and no npm to build it (install Node 22 and run simplex-dashboard again)"
+fi
+
+"$PY" -m server --port "$PORT" &
+SERVER=$!
+trap 'kill "$SERVER" 2>/dev/null || true; wait "$SERVER" 2>/dev/null || true' INT TERM EXIT
+
+for _ in $(seq 1 50); do
+  if health | grep -q '"ok": true'; then break; fi
+  kill -0 "$SERVER" 2>/dev/null || die "the server stopped during start (see the message above)"
+  sleep 0.2
+done
+health | grep -q '"ok": true' || die "the server did not answer within 10 seconds"
+
+open_browser
+say "running on $BASE, press Ctrl-C to stop"
+wait "$SERVER"

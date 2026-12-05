@@ -1,0 +1,25 @@
+/* The popup and the options page: a few of the dashboard's colours (design/tokens/colors.css), system fonts. */
+:root {
+  --screen: #17191e; --void: #101114; --phosphor: #94e089; --purple: #6c5eb5; --lavender: #a9a3e3;
+  --grey-body: #b8bfc7; --grey-muted: #9aa3ad; --danger: #e7837a;
+  color-scheme: dark;
+}
+body { margin: 0; padding: 12px 14px; background: var(--screen); color: var(--grey-body);
+       font: 13px/1.45 system-ui, sans-serif; }
+body.popup { width: 320px; }
+body.options { max-width: 640px; margin: 24px auto; }
+h1 { margin: 0 0 10px; font: 600 14px ui-monospace, monospace; color: var(--phosphor); }
+.label { display: block; margin: 12px 0 4px; font: 600 11px ui-monospace, monospace; text-transform: uppercase;
+         letter-spacing: 0.06em; color: var(--lavender); }
+.mono { font-family: ui-monospace, monospace; word-break: break-all; }
+.muted { color: var(--grey-muted); }
+.ok { color: var(--phosphor); }
+.bad { color: var(--danger); }
+input[type="text"], input[type="password"] { box-sizing: border-box; width: 100%; padding: 6px 8px; background: var(--void);
+       color: var(--grey-body); border: 1px solid var(--purple); font: 12px ui-monospace, monospace; }
+button { margin-top: 10px; padding: 6px 10px; background: var(--void); color: var(--phosphor); border: 1px solid var(--purple);
+         font: 600 11px ui-monospace, monospace; text-transform: uppercase; letter-spacing: 0.06em; cursor: pointer; }
+button:disabled { color: var(--grey-muted); cursor: default; }
+button:focus-visible, input:focus-visible { outline: 1px solid var(--phosphor); }
+label.toggle { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+a { color: var(--phosphor); }
