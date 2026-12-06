@@ -10,6 +10,7 @@ Adapted from Superpowers 6.4.1 (MIT, Copyright (c) 2025 Jesse Vincent); see `SKI
 ## Why
 [One or two sentences: what this is for and the problem it solves.]
 Done looks like: [behaviour someone can check, one line each].
+Used how: [the ticket's Screen line and the use facts: which thing, the user's route, what of the user's it holds, what else writes or reads it; each unknown named].
 If the wording below and this intent disagree, reply NEEDS_CONTEXT instead of picking one.
 
 ## The failure

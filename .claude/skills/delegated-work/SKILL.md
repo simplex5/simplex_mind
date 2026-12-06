@@ -76,7 +76,7 @@ overrule it; a size changes only by the same command with a new reason.
 Write the brief from `implementer-brief.md` to a file. Every brief carries:
 
 1. **Why**: one or two sentences of intent, and what done looks like written as behaviour someone
-   can check. The implementer asks (NEEDS_CONTEXT) when the brief's wording and its intent disagree.
+   can check, and how the user reaches it, copied from the ticket's `Screen:` line. The implementer asks (NEEDS_CONTEXT) when the brief's wording and its intent disagree.
 2. **Who else uses this**: before writing it, search the code (and the docs, when docs describe the
    behaviour) for everything that reads, calls, checks or describes what the piece changes, and list
    it with file:line. Say for each whether the piece updates it or must leave it. A brief gap here

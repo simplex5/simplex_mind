@@ -52,8 +52,26 @@ Never resolve a conflict silently.
   what you misread, before any answer; then answer the request they made and add nothing they
   did not ask for.
 - **The user reports a bug.** Their symptom, in their scenario, is the acceptance test. Split it
-  into claims you can check one at a time, upstream first. If the cause is somewhere other than
-  what they named, tell them before implementing the reframe. The bug closes on their word.
+  into claims you can check one at a time, upstream first. Reproduce it by their route (their
+  machine, program and path), not yours. A check that cannot reproduce it has not found the cause:
+  say so, keep the report open, and look for what they actually opened or ran before suggesting
+  anything about where they looked. If the cause is somewhere other than what they named, tell
+  them before implementing the reframe. The bug closes on their word.
+- **You are about to build or change something the user will run, open, read or hand to another
+  tool.** Settle its use first, from the ref file, memory or one check on the machine, never from
+  what is easiest to build:
+  1. Which thing: the one already in use is the one that changes, made and delivered as it is now.
+  2. How the user reaches it: which machine and program, by what route.
+  3. What of the user's it holds (marks, settings, saves, edits), and where that lives so it
+     survives a rebuild, a restart and another machine.
+  4. What else writes or reads it: another agent, a running job, a later stage.
+  5. Whether your check runs on that route. A check on a stand-in (this machine, a sandbox, a
+     headless run) is named as one, with what it cannot show.
+  Ask before building, in one message with your best guesses, when a fact stays unsettled or the
+  build would change what the user does: a new thing beside the one in use, a new place to go, a
+  new home for their data, a visible layout with several fair answers, or two parts of the request
+  that cannot both be met. Told to go on without questions: build on the guess, open the reply with
+  it, and put the question on the ticket. A use fact you learn goes into the project's ref file.
 
 **Before you send** any substantive answer:
 1. Point to the sentence of the request it answers; your first sentence answers that, after
@@ -127,7 +145,8 @@ line. Never ask which mode to use; the footer names it.
   A change the user would see is not done until its checklist exists and the agent pass has put
   its marks in the runner.
 - **Quick:** no size, not `--user-facing`, no implementer, no reviewer. "Review this" on a Quick
-  ticket sizes it and runs the Careful review on its commits.
+  ticket sizes it and runs the Careful review on its commits. Before a build it asks first only in
+  the cases the third moment names.
 - **Debug:** edit nothing until the user has seen the cause. The fix then runs as Quick or Careful;
   say which.
 - **Talk:** no edit, no ticket, no commit. A decision the user makes still goes to memory.db.
@@ -215,6 +234,11 @@ python3 src/utils/agent_skills/memory/memory_read.py --id <ID>      # confirms a
 5. A recurring problem is identified.
 6. External tooling or infrastructure is set up.
 
+A correction about how you work, not about one project's facts, is also held against this file as
+you write it: when no line here would have prevented it, propose the line in that reply; when a
+line here says otherwise, tell the user the two conflict (Instruction precedence). The memory keeps
+the history; the standing line is what reaches the next task.
+
 **How to write it:**
 - A declarative fact, never an order to yourself: "User prefers concise responses", not "Always
   respond concisely".
@@ -281,12 +305,14 @@ Every description and every finding is a terse plain-text outline, never prose. 
 shows the text raw: no markdown (no `**`, no `#`), only line breaks and `- ` bullets.
 
 - These labels open it, one per line, in this order, before any file name:
-  - `Screen:` how the user reaches it (which tab, which button opens it).
+  - `Screen:` how the user reaches it: which machine and program, which tab, which button opens
+    it. `unknown` when you have neither been told nor checked; a folder or file path is not an answer.
   - `Where:` the exact row, button or field and its place on the screen.
   - `When it happens:` the state that shows it; `always` when nothing is needed.
   - `The problem:` what the user does and what goes wrong, in their terms. For a feature or a
     change, `The change:` what they will see differ.
-  - `How sure:` seen, from the code, or inferred, and what is not checked.
+  - `How sure:` seen, from the code, or inferred, and what is not checked, including whether it
+    was checked by the user's route.
 - A label with more than one point puts each on its own `- ` line under it.
 - Fragments, not sentences: no connecting words, no paragraph. The user's quoted words stay verbatim.
 - File names, line numbers, measurements and plans come after the block, under `Details:`, one
@@ -421,7 +447,7 @@ the agent that launched it carries none. The footer is a fenced code block:
 
 ```
 ---
-current mode: quick (default) - I build it now, you try it, your word closes it.
+current mode: quick (default) - I build it now, asking first only when it changes what you do; your word closes it.
   instruction:
     modes:
       careful: your task is reviewed with a checklist (old simplex_mind workflow)
@@ -438,7 +464,7 @@ status:
 ```
 
 - **current mode** is one of:
-  - `quick (default) - I build it now, you try it, your word closes it.` Typed by the user:
+  - `quick (default) - I build it now, asking first only when it changes what you do; your word closes it.` Typed by the user:
     `quick (you typed it) - ...`.
   - `careful (you typed it) - an agent builds it, reviewed from size M up, with a checklist when you would see the change.` Raised by
     you: `careful (raised by claude: <which of the four kinds>) - ...`. Asked for inside a
@@ -447,8 +473,8 @@ status:
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
 - **instruction** opens with the line `modes:` and nothing after it, then lists the three modes
-  that are not the current one, with these words: `quick: claude builds it now, you try it, your
-  word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
+  that are not the current one, with these words: `quick: claude builds it now, asking first
+  only when it changes what you do; your word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
 - **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
   followed only by an indented `rules` line when one is due, never by `notes`.
