@@ -1,0 +1,14 @@
+/* Scrollbars in the C64 palette (DASH-D1-055), on every scrolling area: a square purple thumb on the
+   page surface, phosphor under the pointer. Colours are tokens only, so a token change carries here.
+   Chrome, Edge and Safari draw the ::-webkit-scrollbar parts. Chrome 121+ ignores those parts on any
+   element whose scrollbar-color or scrollbar-width is set, so the standard properties are given only
+   where the parts do not exist (Firefox); an element that hides its strip inline with
+   scrollbar-width: none (a tab row) still hides it everywhere, as that inline value wins. */
+@supports not selector(::-webkit-scrollbar){
+*{scrollbar-width:thin;scrollbar-color:var(--border-default) var(--surface-page)}
+}
+::-webkit-scrollbar{width:10px;height:10px;background:var(--surface-page)}
+::-webkit-scrollbar-track{background:var(--surface-page)}
+::-webkit-scrollbar-thumb{background:var(--border-default)}
+::-webkit-scrollbar-thumb:hover{background:var(--phosphor)}
+::-webkit-scrollbar-corner{background:var(--surface-page)}

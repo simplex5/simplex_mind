@@ -32,7 +32,6 @@ import hashlib
 import json
 import glob
 import os
-import sqlite3
 import sys
 import time
 import argparse
@@ -48,11 +47,11 @@ from conversation_db import get_connection, upsert_session, insert_message, inse
 
 # Root of the simplex_mind repo (four levels up from this file)
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 
 
 _IS_WINDOWS = os.name == 'nt'
@@ -922,7 +921,7 @@ def ingest_health(db_path, source_dirs: list = None, now: float = None) -> dict:
     report['dirs'] = [Path(d) for d in source_dirs if Path(d).is_dir()]
     if not report['db']:
         return report
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         report['ingested'] = con.execute("SELECT EXISTS(SELECT 1 FROM ingest_state)").fetchone()[0] == 1
         for d in report['dirs']:

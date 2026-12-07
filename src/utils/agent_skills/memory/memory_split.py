@@ -71,10 +71,10 @@ except ImportError:
     import memory_db
 
 try:
-    from .._common import MEMORY_DIR as CODE_MEMORY_DIR
+    from .._common import MEMORY_DIR as CODE_MEMORY_DIR, connect_db, real_db_path
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import MEMORY_DIR as CODE_MEMORY_DIR
+    from _common import MEMORY_DIR as CODE_MEMORY_DIR, connect_db, real_db_path
 
 try:
     from .. import backup_db
@@ -111,7 +111,7 @@ def _live_file() -> Path:
 
 
 def _ro(path) -> sqlite3.Connection:
-    con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    con = connect_db(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     return con
 
@@ -186,6 +186,13 @@ def old_scopes(path) -> dict:
 
 def refusals(live: Path) -> list:
     """Step 1: every reason the conversion is refused, [] when it may run."""
+    # A linked memory.db (a worktree's link to another checkout's file): the
+    # stores and the archive land in this checkout, the file it points at
+    # would move away from its own (SIMP-D2-236). Nothing is read through it.
+    real = real_db_path(live)
+    if Path(live).is_symlink() or os.path.normcase(real) != os.path.normcase(
+            os.path.join(real_db_path(Path(live).parent), Path(live).name)):
+        return [f"{live} is a link to {real}; run the split in the checkout that owns that file"]
     if not memory_db._holds_memories(live):
         return [f"memory is already split: {live} holds no memories, there is nothing to convert"]
     try:
@@ -755,7 +762,7 @@ def roll_back(placed: list, work: Path, restore=None) -> list:
     back.mkdir(parents=True, exist_ok=True)
     for scope, target in placed:
         dest = _free(back / f"{scope}.db")
-        for src, dst in zip(_companions(target), _companions(dest)):
+        for src, dst in zip(_companions(Path(real_db_path(target))), _companions(dest)):
             if not src.exists():
                 continue
             try:
@@ -784,8 +791,10 @@ def archive(live: Path, state=None):
     is os.replace: archive/ is inside the memory folder, so a rename on one
     file system, and a rename that fails (Windows, while another process
     holds the file open) leaves nothing behind, where shutil.move would copy
-    the file into archive/ before failing to delete it (F41)."""
-    con = sqlite3.connect(str(live))
+    the file into archive/ before failing to delete it (F41). A symlinked
+    live file: the real file and its -wal/-shm move, the link stays (SIMP-D2-236)."""
+    live = Path(real_db_path(live))
+    con = connect_db(str(live))
     try:
         con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
@@ -1022,7 +1031,7 @@ def run(apply: bool, say=print) -> dict:
         # (that would leave no memories where a read looks); the run is finished (F45).
         result["archive"] = str(moved)
         result["warnings"] = list(archived_state.get("warnings") or [])
-        for src, dst in list(zip(_companions(live), _companions(moved)))[1:]:
+        for src, dst in list(zip(_companions(Path(real_db_path(live))), _companions(moved)))[1:]:
             if src.exists() and not any(str(src) in w for w in result["warnings"]):
                 result["warnings"].append(f"{src} was not moved beside the archive; move it to {dst} by hand")
         result["warnings"].append(f"interrupted after the old file moved ({type(e).__name__}); the split is "

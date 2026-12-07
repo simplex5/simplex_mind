@@ -74,7 +74,6 @@ Guarantees:
 
 import json
 import re
-import sqlite3
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -119,10 +118,10 @@ if __name__ == "__main__":
 try:
     from .. import project_resolver
     from ..memory import hook_state
-    from .._common import REPO_ROOT as _REPO_ROOT
+    from .._common import REPO_ROOT as _REPO_ROOT, connect_db
 except ImportError:
     import project_resolver
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, connect_db
     from memory import hook_state
 
 GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
@@ -253,7 +252,7 @@ def _has_session_ticket(session_start: str) -> list:
     tickets — a gate that cannot trip enforces nothing. "Touched this session"
     is the smallest signal that work is actually happening under a ticket."""
     db_path = Path(project_resolver.get_ticket_db_path(None))
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         rows = con.execute(
             "SELECT id FROM tickets "
@@ -322,7 +321,7 @@ def _sized_brain_ticket(session_start: str):
     the session started carries a size; None for an old database with no size
     column. Raises when the database is missing or cannot be read."""
     db_path = _brain_root() / "database" / "tickets.db"
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         if "size" not in {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}:
             return None

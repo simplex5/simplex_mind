@@ -1,0 +1,58 @@
+{
+  "about": "The step parser's golden: what web/src/checklist/parse.ts parseChecklist() and marks.ts stepFingerprints() give for each text, as [id, title, line, end, fingerprint] (node, 2026-10-17). checklist.test.ts asserts the web parser and server/tests/test_verify.py the server's port (server/checklist_steps.py) against this one file, so a change to either side fails a test. 'edge' holds the rare characters where Python's and JavaScript's regex classes differ: a BOM (JS whitespace), U+0085 and U+001C-001F (Python whitespace only), U+2028 and a mid-line CR (not matched by JS's dot). 'comments' holds the HTML comment rule (DASH-D1-046): a `<!--` in a code span, one shown in backticks, comment lines in a ~~~ fence, an unclosed marker shown as text, and a line-start comment block whose box line keeps its id.",
+  "cases": [
+    {
+      "name": "synthetic",
+      "text": "# T\n\n**Covers:** x\n\n## A\n\n- [ ] **A1. First:** rest here\n      body \ud83d\ude00 line\n\n      ```\n      - [ ] in fence\n      ```\n- [x] **A1.** again\n      A paragraph title\n      that wraps\n      Pass: ok\n- [ ] C2. plain id\n- [ ] <!-- hidden --> **B1. Shown title**\n- [ ] no id at all <!-- c\n      still comment -->\n      second para\n- [X] **D1** bold no dot\n\n\n      far body\nx\n- [ ] \n      > quote first\n      then\n- [ ] **E1. \u00dcn\u00efcode \u2713**\n",
+      "steps": [
+        ["A1", "First", 6, 11, "061966b9832a71"],
+        ["A1~2", "again A paragraph title that wraps", 12, 15, "0998e16bbf794e"],
+        ["C2", "plain id", 16, 16, "0a31d80932fd8f"],
+        ["PRE1", "Shown title", 17, 17, "0167d0adf7df20"],
+        ["PRE2", "no id at all second para", 18, 20, "19bd8bf4597077"],
+        ["D1", "**D1** bold no dot", 21, 24, "039b7294ddf4e0"],
+        ["PRE3", "", 26, 28, "1e8ac0a2977fe5"],
+        ["E1", "\u00dcn\u00efcode \u2713", 29, 29, "0866728389a01d"]
+      ]
+    },
+    {
+      "name": "crlf",
+      "text": "line\r\n- [ ] **R1. crlf**\r\n      body\r\n",
+      "steps": [
+        ["R1", "crlf", 1, 2, "187ebe2e4ab39b"]
+      ]
+    },
+    {
+      "name": "edge",
+      "text": "- [ ] \ufeff**A1. bom before bold**\n- [ ]\ufeff**A2. bom as the only space**\n- [ ] \u0085**A3. nel before bold**\n- [ ] **A4. title\u2028with line separator**\n- [ ] **A5. title\rwith mid cr**\n- [ ] C6.\u001fplain with unit separator\n- [ ] C7.\ufeffplain with bom\n- [ ] **A8.\u3000ideographic space title**\n- [ ] \n      Pass:\u2028not a pass line\n- [ ] \n      Fail:\u001c still a fail line\n      more\n- [ ] \n      \ufeffpara with bom indent\n\u0085- [ ] not a step line\n- [ ] **A9. ok**\n",
+      "steps": [
+        ["A1", "bom before bold", 0, 0, "097c43378e63f9"],
+        ["A2", "bom as the only space", 1, 1, "100250e0e69743"],
+        ["PRE1", "\u0085**A3. nel before bold**", 2, 2, "03efaf69ad087f"],
+        ["A4", "**A4. title\u2028with line separator**", 3, 3, "1c7d5d77388cef"],
+        ["A5", "**A5. title\rwith mid cr**", 4, 4, "1648edf340ea23"],
+        ["PRE2", "C6.\u001fplain with unit separator", 5, 5, "064d8524b14f7d"],
+        ["C7", "plain with bom", 6, 6, "0c7a87e306aa44"],
+        ["A8", "ideographic space title", 7, 7, "00eea2e59c3567"],
+        ["PRE3", "", 8, 9, "0d4779d4680af2"],
+        ["PRE4", "", 10, 12, "06f1f055e42048"],
+        ["PRE5", "para with bom indent", 13, 14, "0784b48020f97f"],
+        ["A9", "ok", 16, 16, "122693fd9f9f30"]
+      ]
+    },
+    {
+      "name": "comments",
+      "text": "# T `<!--` in the title\n\nIntro with `<!-- src: a.py -->` in backticks.\n\n## A\n\n- [ ] **A1. Inline `<!--` marker** with no close\n      Pass: this line shows.\n- [ ] **A2. Shown `<!-- src: a.py -->` in backticks**\n- [ ] Run ``echo '<!--'`` and look\n      Pass: shown.\n- [ ] **A3. Tilde fence**\n      ~~~\n      <!-- kept in a tilde fence -->\n      - [ ] still in the fence\n      ~~~\n- [ ] **A4. A real comment <!-- hidden --> is hidden**\n- [ ] <!-- hidden -->**A5. Its title after a comment**\n\n<!-- a commented-out block\n\n- [ ] **Z1. Inside the block, still a step**\n\n-->\n- [ ] **A6. Bare <!-- with no close at all**\n      Pass: shown too.\n",
+      "steps": [
+        ["A1", "Inline `<!--` marker", 6, 7, "0fff5d54156c9f"],
+        ["A2", "Shown `<!-- src: a.py -->` in backticks", 8, 8, "0f5ced0e0e02c0"],
+        ["PRE1", "Run ``echo '<!--'`` and look", 9, 10, "13c8a1d92ae8c5"],
+        ["A3", "Tilde fence", 11, 15, "06144363bf17a9"],
+        ["A4", "A real comment  is hidden", 16, 16, "0bab784f1c0e12"],
+        ["PRE2", "Its title after a comment", 17, 17, "12ec7dbc2fbb97"],
+        ["Z1", "", 21, 21, "0bbe8583ae311c"],
+        ["A6", "Bare <!-- with no close at all", 24, 25, "0a5e9fbbbe1ad4"]
+      ]
+    }
+  ]
+}

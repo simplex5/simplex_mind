@@ -1,0 +1,1 @@
+import{B as e,L as t}from"./router-C2BoQcdj.js";var n=e(t(),1);function r(){let[e,t]=n.useState(window.innerWidth);return n.useEffect(()=>{let e=()=>t(window.innerWidth);return window.addEventListener(`resize`,e),()=>window.removeEventListener(`resize`,e)},[]),e}export{r as t};

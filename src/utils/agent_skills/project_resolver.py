@@ -75,6 +75,11 @@ try:
 except ImportError:
     yaml = None
 
+try:
+    from ._common import connect_db
+except ImportError:
+    from _common import connect_db
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PROJECTS_YAML = _REPO_ROOT / "projects.yaml"
 # Local, untracked settings; its `active_project` key is the active-project setting.
@@ -356,11 +361,10 @@ def _rule_stamp() -> Optional[str]:
     if not sid:
         return None
     try:
-        import sqlite3
         path = Path(_hook_state().DB_PATH)
         if not path.is_file():
             return None
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        conn = connect_db(path.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
                                (sid, "session")).fetchone()      # hook_state.SESSION_HOOK

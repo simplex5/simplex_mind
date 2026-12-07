@@ -1,0 +1,42 @@
+:root{
+/* Ink — warm near-black, the drawing ink */
+--ink-1:#16130f;
+--ink-2:#4a453d;
+--ink-3:#8a847a;
+/* Paper — warm off-whites, the drafting sheet */
+--paper-0:#ffffff;
+--paper-1:#f5f3ee;
+--paper-2:#ece9e1;
+/* Lines */
+--line-strong:#16130f;
+--line-soft:#c9c4ba;
+--line-hair:#e0dcd3;
+/* Accent — plot-marker orange, used sparingly for interaction + markup */
+--accent:#d9481f;
+--accent-strong:#b23917;
+--accent-soft:#f6e2d9;
+/* Semantic */
+--ok:#2f7d4f;
+--ok-soft:#e0ede4;
+--warn:#a5760a;
+--warn-soft:#f3ead3;
+--danger:#c0321f;
+--danger-soft:#f5dfda;
+/* Inverse (title blocks, footers) */
+--inverse-surface:#16130f;
+--inverse-text:#f5f3ee;
+--inverse-muted:#a49e92;
+/* Semantic aliases */
+--text-body:var(--ink-1);
+--text-muted:var(--ink-2);
+--text-faint:var(--ink-3);
+--surface-page:var(--paper-1);
+--surface-card:var(--paper-0);
+--surface-sunken:var(--paper-2);
+--border-default:var(--line-strong);
+--border-soft:var(--line-soft);
+--border-hair:var(--line-hair);
+--focus-ring:var(--accent);
+--link:var(--ink-1);
+--link-hover:var(--accent);
+}

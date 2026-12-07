@@ -1,0 +1,1 @@
+var e=e=>String(e).padStart(2,`0`);function t(t){if(t===null)return`-`;let n=new Date(t);return Number.isNaN(n.getTime())?t:n.getFullYear()+`-`+e(n.getMonth()+1)+`-`+e(n.getDate())+` `+e(n.getHours())+`:`+e(n.getMinutes())}export{t};

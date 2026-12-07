@@ -78,7 +78,7 @@ def _process_row(pid):
     if not pid or not os.path.isfile(HOOKS_DB):
         return None
     import sqlite3
-    conn = sqlite3.connect(sqlite_uri(HOOKS_DB), uri=True)
+    conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
     try:
         row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
                            ("pid-" + str(pid), PROCESS_HOOK)).fetchone()
@@ -158,7 +158,7 @@ def is_hermes_session(session_id) -> bool:
         if not sid or not os.path.isfile(HOOKS_DB):
             return False
         import sqlite3
-        conn = sqlite3.connect(sqlite_uri(HOOKS_DB), uri=True)
+        conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
         try:
             return _hermes_text(conn, sid) is not None
         finally:
@@ -210,7 +210,7 @@ def _hermes_read(session_id, stamp_fallback: bool):
         if not os.path.isfile(HOOKS_DB):
             return "unreadable", ""
         import sqlite3
-        conn = sqlite3.connect(sqlite_uri(HOOKS_DB), uri=True)
+        conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
         try:
             status, value = _hermes_chain(conn, sid)
             if status != "none":
@@ -261,7 +261,7 @@ def stamp_state(session_id: str):
     if not os.path.isfile(HOOKS_DB):
         return None
     import sqlite3
-    conn = sqlite3.connect(sqlite_uri(HOOKS_DB), uri=True)
+    conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
     try:
         row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
                            (session_id, STAMP_HOOK)).fetchone()

@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=VT323&amp;display=swap" rel="stylesheet">
+  <style>
+    body { margin: 0; background: #101114; }
+    a { color: #94E089; } a:hover { color: #A9A3E3; }
+  </style>
+</helmet>
+
+<x-import component-from-global-scope="deck-stage" from="./deck-stage.js" width="1920" height="1080" hint-size="100%,100%">
+
+  <section data-label="Title" data-screen-label="01 Title" style="background: #2b2e34; padding: 44px 48px; box-sizing: border-box; overflow: hidden;">
+    <div style="width: 100%; height: 100%; background: #17191e; box-sizing: border-box; padding: 40px 80px; display: flex; flex-direction: column; color: #9aa3ad; font-family: 'IBM Plex Mono', monospace;">
+      <div style="font-family: 'VT323', monospace; font-size: 34px; text-align: center; color: #94E089; line-height: 1.4;">
+        <div>**** [DECK NAME] ****</div>
+        <div style="font-size: 26px; color: #A9A3E3;">[STATUS LINE]</div>
+      </div>
+      <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 28px; text-align: center;">
+        <div style="font-family: 'VT323', monospace; font-size: 96px; line-height: 1.0; color: #94E089; max-width: 1500px;">[HERO HEADLINE.]</div>
+        <div style="font-size: 24px; line-height: 1.5; color: #b8bfc7; max-width: 1150px;">[One-sentence subhead in sentence case.]</div>
+        <div style="display: flex; align-items: flex-end; gap: 22px; margin-top: 24px;">
+          <div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 50px; height: 30px; border: 3px solid #A9A3E3; border-radius: 4px; box-sizing: border-box;"></div><div style="width: 64px; height: 5px; background: #A9A3E3; margin-top: 2px;"></div></div>
+          <div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 50px; height: 30px; border: 3px solid #A9A3E3; border-radius: 4px; box-sizing: border-box;"></div><div style="width: 64px; height: 5px; background: #A9A3E3; margin-top: 2px;"></div></div>
+          <div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 50px; height: 30px; border: 3px solid #A9A3E3; border-radius: 4px; box-sizing: border-box;"></div><div style="width: 64px; height: 5px; background: #A9A3E3; margin-top: 2px;"></div></div>
+          <div style="margin-left: 14px;"><div style="font-family: 'VT323', monospace; font-size: 44px; color: #94E089; line-height: 0.9;">= [N]</div><div style="font-size: 16px; color: #A9A3E3; text-align: center; margin-top: 4px;">[LABEL]</div></div>
+        </div>
+      </div>
+      <div style="font-family: 'VT323', monospace; font-size: 28px; color: #94E089;">READY. LOAD "[NAME]",8,1 <span style="display: inline-block; width: 15px; height: 24px; background: #94E089; vertical-align: text-bottom;"></span></div>
+    </div>
+  </section>
+
+  <section data-label="Component sheet" data-screen-label="02 Component sheet" style="background: #2b2e34; padding: 44px 48px; box-sizing: border-box; overflow: hidden;">
+    <div style="width: 100%; height: 100%; background: #17191e; box-sizing: border-box; padding: 30px 60px 28px; display: flex; flex-direction: column; gap: 22px; color: #9aa3ad; font-family: 'IBM Plex Mono', monospace;">
+      <div style="font-family: 'VT323', monospace; font-size: 28px; line-height: 1.3; color: #94E089;">
+        <div style="text-align: center;">**** [DECK NAME] — COMPONENT SHEET **** &nbsp;·&nbsp; [STATUS LINE]</div>
+        <div>READY. LOAD "KIT",8,1 <span style="display: inline-block; width: 15px; height: 24px; background: #94E089; vertical-align: text-bottom;"></span></div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 40px; flex: 1; min-height: 0;">
+        <div style="display: flex; flex-direction: column; gap: 22px;">
+          <div style="font-family: 'VT323', monospace; font-size: 27px; color: #A9A3E3;">PALETTE</div>
+          <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;">
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #2b2e34; border: 1px solid #494073;"></div><div style="font-size: 15px;">#2b2e34<br>bezel</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #17191e; border: 1px solid #494073;"></div><div style="font-size: 15px;">#17191e<br>screen</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #94E089;"></div><div style="font-size: 15px;">#94E089<br>phosphor</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #6C5EB5;"></div><div style="font-size: 15px;">#6C5EB5<br>outline</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #A9A3E3;"></div><div style="font-size: 15px;">#A9A3E3<br>lavender</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #7EB8E8;"></div><div style="font-size: 15px;">#7EB8E8<br>2nd accent</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #edf0f2;"></div><div style="font-size: 15px;">#edf0f2<br>bright</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #b8bfc7;"></div><div style="font-size: 15px;">#b8bfc7<br>body</div></div>
+            <div style="display: flex; flex-direction: column; gap: 6px;"><div style="height: 64px; background: #9aa3ad;"></div><div style="font-size: 15px;">#9aa3ad<br>muted</div></div>
+            <div style="display: flex; flex-direction: column; gap: 0;"><div style="height: 16px; background: #2a2444;"></div><div style="height: 16px; background: #494073;"></div><div style="height: 16px; background: #5a4f96;"></div><div style="height: 16px; background: #6C5EB5;"></div><div style="font-size: 15px; margin-top: 6px;">fill tiers</div></div>
+          </div>
+
+          <div style="font-family: 'VT323', monospace; font-size: 27px; color: #A9A3E3; margin-top: 8px;">TYPE</div>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div style="font-family: 'VT323', monospace; font-size: 60px; line-height: 1.0; color: #94E089;">HEADLINE 60 VT323.</div>
+            <div style="font-family: 'VT323', monospace; font-size: 32px; color: #edf0f2;">CARD TITLE 26–36 VT323</div>
+            <div style="font-size: 20px; line-height: 1.4; color: #b8bfc7;">Body 19–21 IBM Plex Mono, sentence case, line-height 1.4.</div>
+            <div style="font-size: 17px; color: #9aa3ad;">META 15–18 · UPPERCASE · MIDDLE-DOT SEPARATORS</div>
+            <div style="display: flex; gap: 14px; align-items: center;">
+              <div style="background: #94E089; color: #17191e; font-family: 'VT323', monospace; font-size: 22px; padding: 1px 14px;">INVERSE TAG</div>
+              <div style="font-family: 'VT323', monospace; font-size: 24px; color: #edf0f2; background: #6C5EB5; padding: 1px 12px;">PURPLE TAG</div>
+              <div style="font-size: 18px; color: #b8bfc7;">inline <span style="background: #6C5EB5; color: #edf0f2; padding: 1px 8px;">code chip</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 22px;">
+          <div style="font-family: 'VT323', monospace; font-size: 27px; color: #A9A3E3;">PICTOGRAMS</div>
+          <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;">
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 24px; height: 15px; border: 2px solid #A9A3E3; border-radius: 2px; box-sizing: border-box;"></div><div style="width: 32px; height: 3px; background: #A9A3E3; margin-top: 1px;"></div></div><div style="font-size: 15px;">LAPTOP</div></div>
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="width: 30px; height: 23px; border: 2px solid #A9A3E3; border-radius: 3px; box-sizing: border-box;"></div><div style="font-size: 15px;">DESKTOP</div></div>
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="width: 44px; height: 28px; border: 2px solid #94E089; border-radius: 3px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 3px;"><div style="width: 4px; height: 14px; background: #94E089;"></div><div style="width: 4px; height: 14px; background: #94E089;"></div><div style="width: 4px; height: 14px; background: #94E089;"></div></div><div style="font-size: 15px;">GPU BOX</div></div>
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="width: 34px; height: 30px; border: 2px solid #A9A3E3; border-radius: 3px; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 0 5px;"><div style="height: 3px; background: #A9A3E3;"></div><div style="height: 3px; background: #A9A3E3;"></div><div style="height: 3px; background: #A9A3E3;"></div></div><div style="font-size: 15px;">RACK</div></div>
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 16px; height: 9px; border: 2px solid #A9A3E3; border-bottom: none; border-radius: 8px 8px 0 0;"></div><div style="width: 26px; height: 15px; border: 2px solid #A9A3E3; border-radius: 3px; box-sizing: border-box;"></div></div><div style="font-size: 15px;">LOCK</div></div>
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="width: 30px; height: 30px; border: 2px solid #A9A3E3; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'VT323', monospace; font-size: 22px; color: #A9A3E3;">$</div><div style="font-size: 15px;">COST</div></div>
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 24px; height: 15px; border: 2px dashed #6C5EB5; border-radius: 2px; box-sizing: border-box;"></div><div style="width: 32px; height: 3px; background: #6C5EB5; margin-top: 1px;"></div></div><div style="font-size: 15px; color: #A9A3E3;">FUTURE</div></div>
+            <div style="border: 2px solid #6C5EB5; height: 110px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;"><div style="display: flex; align-items: center; gap: 6px;"><div style="width: 40px; height: 2px; background: #94E089;"></div><div style="font-family: 'VT323', monospace; font-size: 22px; color: #94E089;">&gt;&gt;</div></div><div style="font-size: 15px;">FLOW</div></div>
+          </div>
+
+          <div style="font-family: 'VT323', monospace; font-size: 27px; color: #A9A3E3; margin-top: 8px;">CONTAINERS</div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+            <div style="border: 2px solid #6C5EB5; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px;"><div style="font-family: 'VT323', monospace; font-size: 26px; color: #A9A3E3;">DEFAULT CARD</div><div style="font-size: 17px; color: #b8bfc7;">2px #6C5EB5, square corners, no fill.</div></div>
+            <div style="border: 3px solid #94E089; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px;"><div style="font-family: 'VT323', monospace; font-size: 26px; color: #94E089;">HIGHLIGHTED CARD</div><div style="font-size: 17px; color: #b8bfc7;">3px #94E089. One per group.</div></div>
+            <div style="border: 2px dashed #6C5EB5; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px;"><div style="font-family: 'VT323', monospace; font-size: 26px; color: #A9A3E3;">PROJECTED</div><div style="font-size: 17px; color: #b8bfc7;">Dashed outline for future items.</div></div>
+            <div style="border: 2px solid #6C5EB5; padding: 14px 18px; display: flex; flex-direction: column; gap: 6px;"><div style="font-family: 'VT323', monospace; font-size: 26px; color: #94E089;">?SYNTAX ERROR</div><div style="font-size: 17px; color: #b8bfc7;">Callout / gotcha box.</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section data-label="Split + rows" data-screen-label="03 Split + rows" style="background: #2b2e34; padding: 44px 48px; box-sizing: border-box; overflow: hidden;">
+    <div style="width: 100%; height: 100%; background: #17191e; box-sizing: border-box; padding: 30px 60px 28px; display: flex; flex-direction: column; gap: 18px; color: #9aa3ad; font-family: 'IBM Plex Mono', monospace;">
+      <div style="font-family: 'VT323', monospace; font-size: 28px; line-height: 1.3; color: #94E089;">
+        <div style="text-align: center;">**** [DECK NAME] — [SECTION] **** &nbsp;·&nbsp; [STATUS LINE]</div>
+        <div>READY. LOAD "[SLIDE]",8,1 <span style="display: inline-block; width: 15px; height: 24px; background: #94E089; vertical-align: text-bottom;"></span></div>
+      </div>
+      <div style="display: flex; gap: 56px; flex: 1; min-height: 0;">
+        <div style="width: 830px; flex-shrink: 0; border: 2px solid #A9A3E3; padding: 22px 26px; display: flex; flex-direction: column; gap: 16px;">
+          <div style="display: flex; align-items: baseline; gap: 14px;">
+            <div style="font-family: 'VT323', monospace; font-size: 28px; color: #edf0f2; background: #6C5EB5; padding: 1px 12px;">[GROUP LABEL]</div>
+            <div style="font-size: 18px;">[META · META · META]</div>
+          </div>
+          <div style="flex: 1; border: 2px dashed #6C5EB5; display: flex; align-items: center; justify-content: center; font-size: 18px; color: #A9A3E3;">[DIAGRAM AREA]</div>
+        </div>
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 20px;">
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            <div style="font-family: 'VT323', monospace; font-size: 60px; line-height: 1.0; color: #94E089;">[HEADLINE.]</div>
+            <div style="font-size: 20px; line-height: 1.45; color: #b8bfc7;">[Subhead sentence.]</div>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 14px;">
+            <div style="display: flex; gap: 16px; align-items: baseline;"><div style="font-family: 'VT323', monospace; font-size: 27px; color: #94E089; width: 165px; flex-shrink: 0;">[LABEL]</div><div style="font-size: 20px; line-height: 1.35; color: #b8bfc7;">[Row body.]</div></div>
+            <div style="display: flex; gap: 16px; align-items: baseline;"><div style="font-family: 'VT323', monospace; font-size: 27px; color: #94E089; width: 165px; flex-shrink: 0;">[LABEL]</div><div style="font-size: 20px; line-height: 1.35; color: #b8bfc7;">[Row body.]</div></div>
+            <div style="display: flex; gap: 16px; align-items: baseline;"><div style="font-family: 'VT323', monospace; font-size: 27px; color: #94E089; width: 165px; flex-shrink: 0;">[LABEL]</div><div style="font-size: 20px; line-height: 1.35; color: #b8bfc7;">[Row body.]</div></div>
+          </div>
+          <div style="border: 2px solid #6C5EB5; padding: 14px 22px; display: flex; flex-direction: column; gap: 6px; margin-top: auto;">
+            <div style="font-family: 'VT323', monospace; font-size: 26px; color: #94E089;">?SYNTAX ERROR — [CALLOUT TITLE]</div>
+            <div style="font-size: 20px; line-height: 1.4; color: #b8bfc7;">[Callout body with <span style="background: #6C5EB5; color: #edf0f2; padding: 1px 8px;">inline code</span>.]</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section data-label="Flow + stats" data-screen-label="04 Flow + stats" style="background: #2b2e34; padding: 44px 48px; box-sizing: border-box; overflow: hidden;">
+    <div style="width: 100%; height: 100%; background: #17191e; box-sizing: border-box; padding: 30px 60px 28px; display: flex; flex-direction: column; gap: 20px; color: #9aa3ad; font-family: 'IBM Plex Mono', monospace;">
+      <div style="font-family: 'VT323', monospace; font-size: 28px; line-height: 1.3; color: #94E089;">
+        <div style="text-align: center;">**** [DECK NAME] — [SECTION] **** &nbsp;·&nbsp; [STATUS LINE]</div>
+        <div>READY. LOAD "[SLIDE]",8,1 <span style="display: inline-block; width: 15px; height: 24px; background: #94E089; vertical-align: text-bottom;"></span></div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <div style="font-family: 'VT323', monospace; font-size: 60px; line-height: 1.0; color: #94E089;">[HEADLINE.]</div>
+        <div style="font-size: 20px; line-height: 1.4; color: #b8bfc7;">[Subhead with <span style="color: #94E089;">category A</span> and <span style="color: #7EB8E8;">category B</span>.]</div>
+      </div>
+      <div style="display: flex; align-items: center; flex: 1; min-height: 0;">
+        <div style="width: 200px; border: 2px solid #6C5EB5; padding: 18px 16px; text-align: center; flex-shrink: 0;"><div style="font-family: 'VT323', monospace; font-size: 30px; color: #edf0f2;">[INPUT]</div><div style="font-size: 15px;">[caption]</div></div>
+        <div style="flex: 1; display: flex; align-items: center; padding: 0 8px;"><div style="flex: 1; height: 2px; background: #94E089;"></div><div style="font-family: 'VT323', monospace; font-size: 20px; color: #94E089;">&gt;&gt;</div></div>
+        <div style="width: 420px; border: 3px solid #94E089; padding: 20px 24px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;"><div style="font-family: 'VT323', monospace; font-size: 34px; line-height: 1; color: #94E089;">[STAGE A]</div><div style="font-family: 'VT323', monospace; font-size: 24px; color: #edf0f2;">[STEP 1 · ROLE]</div><div style="font-size: 17px; line-height: 1.45; color: #b8bfc7;">[Description.]</div></div>
+        <div style="flex: 1; display: flex; align-items: center; padding: 0 8px;"><div style="flex: 1; height: 2px; background: #94E089;"></div><div style="font-family: 'VT323', monospace; font-size: 20px; color: #94E089;">&gt;&gt;</div></div>
+        <div style="width: 420px; border: 3px solid #7EB8E8; padding: 20px 24px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px;"><div style="font-family: 'VT323', monospace; font-size: 34px; line-height: 1; color: #7EB8E8;">[STAGE B]</div><div style="font-family: 'VT323', monospace; font-size: 24px; color: #edf0f2;">[STEP 2 · ROLE]</div><div style="font-size: 17px; line-height: 1.45; color: #b8bfc7;">[Description.]</div></div>
+        <div style="flex: 1; display: flex; align-items: center; padding: 0 8px;"><div style="flex: 1; height: 2px; background: #7EB8E8;"></div><div style="font-family: 'VT323', monospace; font-size: 20px; color: #7EB8E8;">&gt;&gt;</div></div>
+        <div style="width: 200px; border: 2px solid #6C5EB5; padding: 18px 16px; text-align: center; flex-shrink: 0;"><div style="font-family: 'VT323', monospace; font-size: 30px; color: #edf0f2;">[OUTPUT]</div><div style="font-size: 15px;">[caption]</div></div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px;">
+        <div style="border: 2px solid #6C5EB5; padding: 14px 18px;"><div style="font-family: 'VT323', monospace; font-size: 38px; line-height: 1; color: #94E089;">[N]</div><div style="font-size: 16px; line-height: 1.35; color: #b8bfc7; margin-top: 4px;">[stat caption]</div></div>
+        <div style="border: 2px solid #6C5EB5; padding: 14px 18px;"><div style="font-family: 'VT323', monospace; font-size: 38px; line-height: 1; color: #7EB8E8;">[N]</div><div style="font-size: 16px; line-height: 1.35; color: #b8bfc7; margin-top: 4px;">[stat caption]</div></div>
+        <div style="border: 2px solid #6C5EB5; padding: 14px 18px;"><div style="font-family: 'VT323', monospace; font-size: 38px; line-height: 1; color: #edf0f2;">[N]</div><div style="font-size: 16px; line-height: 1.35; color: #b8bfc7; margin-top: 4px;">[stat caption]</div></div>
+        <div style="border: 2px solid #6C5EB5; padding: 14px 18px;"><div style="font-family: 'VT323', monospace; font-size: 38px; line-height: 1; color: #edf0f2;">[N]</div><div style="font-size: 16px; line-height: 1.35; color: #b8bfc7; margin-top: 4px;">[stat caption]</div></div>
+      </div>
+      <div style="font-family: 'VT323', monospace; font-size: 26px; color: #94E089; text-align: center;">[FOOTER KICKER LINE.]</div>
+    </div>
+  </section>
+
+  <section data-label="Three columns" data-screen-label="05 Three columns" style="background: #2b2e34; padding: 44px 48px; box-sizing: border-box; overflow: hidden;">
+    <div style="width: 100%; height: 100%; background: #17191e; box-sizing: border-box; padding: 30px 60px 28px; display: flex; flex-direction: column; gap: 20px; color: #9aa3ad; font-family: 'IBM Plex Mono', monospace;">
+      <div style="font-family: 'VT323', monospace; font-size: 28px; line-height: 1.3; color: #94E089;">
+        <div style="text-align: center;">**** [DECK NAME] — [SECTION] **** &nbsp;·&nbsp; [STATUS LINE]</div>
+        <div>READY. LOAD "[SLIDE]",8,1 <span style="display: inline-block; width: 15px; height: 24px; background: #94E089; vertical-align: text-bottom;"></span></div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <div style="font-family: 'VT323', monospace; font-size: 60px; line-height: 1.0; color: #94E089;">[HEADLINE.]</div>
+        <div style="font-size: 20px; line-height: 1.4; color: #b8bfc7;">[Subhead sentence.]</div>
+      </div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; flex: 1; min-height: 0;">
+        <div style="border: 3px solid #94E089; padding: 24px 28px; display: flex; flex-direction: column; gap: 14px;">
+          <div style="display: flex; flex-direction: column; align-items: flex-start;"><div style="width: 28px; height: 17px; border: 2px solid #94E089; border-radius: 2px; box-sizing: border-box; margin-left: 4px;"></div><div style="width: 36px; height: 3px; background: #94E089; margin-top: 1px;"></div></div>
+          <div style="font-family: 'VT323', monospace; font-size: 36px; color: #94E089;">[OPTION A]</div>
+          <div style="display: flex; flex-direction: column; gap: 10px; font-size: 19px; line-height: 1.35;">
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #94E089;">[winning value]</span></div>
+          </div>
+        </div>
+        <div style="border: 2px solid #6C5EB5; padding: 24px 28px; display: flex; flex-direction: column; gap: 14px;">
+          <div style="width: 30px; height: 30px; border: 2px solid #A9A3E3; border-radius: 50%; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: 'VT323', monospace; font-size: 22px; color: #A9A3E3;">$</div>
+          <div style="font-family: 'VT323', monospace; font-size: 36px; color: #A9A3E3;">[OPTION B]</div>
+          <div style="display: flex; flex-direction: column; gap: 10px; font-size: 19px; line-height: 1.35;">
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+          </div>
+        </div>
+        <div style="border: 2px dashed #6C5EB5; padding: 24px 28px; display: flex; flex-direction: column; gap: 14px;">
+          <div style="width: 34px; height: 30px; border: 2px dashed #6C5EB5; border-radius: 3px; box-sizing: border-box;"></div>
+          <div style="font-family: 'VT323', monospace; font-size: 36px; color: #A9A3E3;">[OPTION C · LATER]</div>
+          <div style="display: flex; flex-direction: column; gap: 10px; font-size: 19px; line-height: 1.35;">
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+            <div><span style="color: #A9A3E3;">[FIELD]</span><br><span style="color: #edf0f2;">[value]</span></div>
+          </div>
+        </div>
+      </div>
+      <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 48px;">
+        <div style="font-family: 'VT323', monospace; font-size: 26px; color: #94E089;">[FOOTER KICKER LINE.]</div>
+        <div style="font-size: 17px; white-space: nowrap;">* [footnote]</div>
+      </div>
+    </div>
+  </section>
+
+  <section data-label="Bar chart" data-screen-label="06 Bar chart" style="background: #2b2e34; padding: 44px 48px; box-sizing: border-box; overflow: hidden;">
+    <div style="width: 100%; height: 100%; background: #17191e; box-sizing: border-box; padding: 30px 60px 28px; display: flex; flex-direction: column; gap: 20px; color: #9aa3ad; font-family: 'IBM Plex Mono', monospace;">
+      <div style="font-family: 'VT323', monospace; font-size: 28px; line-height: 1.3; color: #94E089;">
+        <div style="text-align: center;">**** [DECK NAME] — [SECTION] **** &nbsp;·&nbsp; [STATUS LINE]</div>
+        <div>READY. LOAD "[SLIDE]",8,1 <span style="display: inline-block; width: 15px; height: 24px; background: #94E089; vertical-align: text-bottom;"></span></div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        <div style="font-family: 'VT323', monospace; font-size: 60px; line-height: 1.0; color: #94E089;">[HEADLINE.]</div>
+        <div style="font-size: 20px; line-height: 1.4; color: #b8bfc7;">[Subhead sentence.]</div>
+      </div>
+      <div style="border: 2px solid #6C5EB5; padding: 20px 28px; display: flex; flex-direction: column; gap: 14px;">
+        <div style="display: flex; justify-content: space-between; align-items: baseline;">
+          <div style="font-family: 'VT323', monospace; font-size: 26px; color: #A9A3E3;">[CHART TITLE]</div>
+          <div style="font-size: 16px;">[source note]</div>
+        </div>
+        <div style="display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px 18px; align-items: center;">
+          <div style="font-size: 18px; color: #edf0f2; text-align: right;">[ROW A]</div>
+          <div style="display: flex; gap: 10px;"><div style="width: 72%; height: 34px; background: #2a2444; border: 2px solid #6C5EB5; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-size: 15px; color: #A9A3E3;">[SEGMENT]</div><div style="flex: 1; height: 34px; background: #94E089; opacity: 0.85;"></div></div>
+          <div style="font-size: 18px; color: #edf0f2; text-align: right;">[ROW B]</div>
+          <div style="display: flex; gap: 10px;"><div style="width: 22%; height: 34px; background: #2a2444; border: 2px solid #94E089; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-size: 15px; color: #94E089;">[SEG]</div><div style="flex: 1; height: 34px; background: #94E089; opacity: 0.85;"></div></div>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 24px; font-size: 15px;"><span><span style="display: inline-block; width: 12px; height: 12px; background: #2a2444; border: 1px solid #6C5EB5; vertical-align: middle; margin-right: 6px;"></span>[legend A]</span><span><span style="display: inline-block; width: 12px; height: 12px; background: #94E089; vertical-align: middle; margin-right: 6px;"></span>[legend B]</span></div>
+      </div>
+      <div style="position: relative; flex: 1; min-height: 0; display: flex; align-items: flex-end; gap: 40px; border-bottom: 2px solid #A9A3E3;">
+        <div style="position: absolute; left: 0; right: 0; bottom: 180px; border-top: 2px dashed #6C5EB5;"><div style="position: absolute; right: 0; bottom: 6px; font-size: 18px;">[THRESHOLD]</div></div>
+        <div style="flex: 1; height: 30%; background: #494073;"></div>
+        <div style="flex: 1; height: 50%; background: #5a4f96;"></div>
+        <div style="flex: 1; height: 80%; background: #6C5EB5; outline: 2px solid #94E089;"></div>
+        <div style="flex: 1; height: 90%; border: 2px dashed #6C5EB5; box-sizing: border-box;"></div>
+        <div style="width: 360px;"></div>
+      </div>
+    </div>
+  </section>
+
+  <section data-label="Closing" data-screen-label="07 Closing" style="background: #2b2e34; padding: 44px 48px; box-sizing: border-box; overflow: hidden;">
+    <div style="width: 100%; height: 100%; background: #17191e; box-sizing: border-box; padding: 40px 80px; display: flex; flex-direction: column; color: #9aa3ad; font-family: 'IBM Plex Mono', monospace;">
+      <div style="font-family: 'VT323', monospace; font-size: 28px; color: #94E089; text-align: center;">**** [DECK NAME] **** &nbsp;·&nbsp; [STATUS LINE]</div>
+      <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 30px; text-align: center;">
+        <div style="font-family: 'VT323', monospace; font-size: 130px; line-height: 0.9; color: #94E089;">READY.</div>
+        <div style="font-family: 'VT323', monospace; font-size: 52px; line-height: 1.0; color: #edf0f2;">[THE ASK.]</div>
+        <div style="display: flex; gap: 56px; margin-top: 16px;">
+          <div style="display: flex; align-items: center; gap: 14px;"><div style="width: 28px; height: 21px; border: 2px solid #A9A3E3; border-radius: 3px; box-sizing: border-box;"></div><div style="font-size: 21px; color: #b8bfc7;">[reason one]</div></div>
+          <div style="display: flex; align-items: center; gap: 14px;"><div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 16px; height: 9px; border: 2px solid #A9A3E3; border-bottom: none; border-radius: 8px 8px 0 0;"></div><div style="width: 26px; height: 15px; border: 2px solid #A9A3E3; border-radius: 3px; box-sizing: border-box;"></div></div><div style="font-size: 21px; color: #b8bfc7;">[reason two]</div></div>
+          <div style="display: flex; align-items: center; gap: 14px;"><div style="display: flex; flex-direction: column; align-items: center;"><div style="width: 22px; height: 13px; border: 2px dashed #6C5EB5; border-radius: 2px; box-sizing: border-box;"></div><div style="width: 28px; height: 3px; background: #6C5EB5; margin-top: 1px;"></div></div><div style="font-size: 21px; color: #b8bfc7;">[reason three]</div></div>
+        </div>
+      </div>
+      <div style="font-family: 'VT323', monospace; font-size: 28px; color: #94E089;">RUN "[NAME]",8,1 <span style="display: inline-block; width: 15px; height: 24px; background: #94E089; vertical-align: text-bottom;"></span></div>
+    </div>
+  </section>
+
+</x-import>
+</x-dc>
+</body>
+</html>

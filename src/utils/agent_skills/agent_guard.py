@@ -126,7 +126,6 @@ Accepted limits:
 import json
 import os
 import re
-import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -134,12 +133,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
-    from ._common import REPO_ROOT as _REPO_ROOT
+    from ._common import REPO_ROOT as _REPO_ROOT, connect_db
     from .memory import hook_state
     from . import project_resolver, review_package
     from .project_relay import fastcheck
 except ImportError:
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, connect_db
     from memory import hook_state
     import project_resolver
     import review_package
@@ -338,7 +337,7 @@ def ticket_size(ticket_id: str):
     path = project_resolver.get_ticket_db_path(project)
     if not path.is_file():
         return None
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT_S)
+    con = connect_db(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT_S)
     try:
         cur = con.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,))
         row = cur.fetchone()
@@ -366,7 +365,7 @@ def ticket_fast(ticket_id: str):
     path = project_resolver.get_ticket_db_path(project)
     if not path.is_file():
         return None
-    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT_S)
+    con = connect_db(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=DB_TIMEOUT_S)
     try:
         cur = con.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,))
         row = cur.fetchone()

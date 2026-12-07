@@ -44,12 +44,12 @@ except ImportError:
 
 try:
     from .. import backup_db, project_resolver
-    from .._common import MEMORY_DIR
+    from .._common import MEMORY_DIR, connect_db
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import backup_db
     import project_resolver
-    from _common import MEMORY_DIR
+    from _common import MEMORY_DIR, connect_db
 
 DRAFT_JOIN = 0.75        # average-linkage cosine at which two groups merge
 DRAFT_ATTACH = 0.80      # cosine of a memory to a group's centroid at which it joins that group
@@ -73,7 +73,7 @@ _YAML_UNSAFE = re.compile("[^\x09\x0A\x0D\x20-\x7E\xA0-‧‪-퟿-�\U000100
 
 def _ro_connect(path: Path) -> sqlite3.Connection:
     """A read-only connection: never creates or writes the file."""
-    conn = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    conn = connect_db(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -277,7 +277,7 @@ class _TermScorer:
     member keywords will be — without a node or a link in memory.db."""
 
     def __init__(self, rows: List[sqlite3.Row]):
-        self.conn = sqlite3.connect(":memory:")
+        self.conn = connect_db(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("CREATE TABLE memory_entries (id TEXT PRIMARY KEY, content TEXT, scope TEXT, "
                           "is_active INTEGER, expires_at DATETIME)")
@@ -299,7 +299,7 @@ class _Siblings:
     slug is tested by memory_tree's own sibling rule — the one apply runs."""
 
     def __init__(self):
-        self.conn = sqlite3.connect(":memory:")
+        self.conn = connect_db(":memory:")
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("CREATE TABLE memory_nodes (path TEXT, parent_path TEXT, name TEXT, is_active INTEGER)")
 
@@ -710,7 +710,7 @@ def _check(data: dict, conn) -> Tuple[List[Dict[str, Any]], List[str]]:
     # The sibling rule runs on an in-memory copy of the active nodes, the file's
     # nodes added one by one, so file-vs-DB and file-vs-file pairs both go
     # through memory_tree's own check.
-    siblings = sqlite3.connect(":memory:")
+    siblings = connect_db(":memory:")
     siblings.row_factory = sqlite3.Row
     siblings.execute("CREATE TABLE memory_nodes (path TEXT, parent_path TEXT, name TEXT, is_active INTEGER)")
     siblings.executemany("INSERT INTO memory_nodes VALUES (?, ?, ?, 1)",

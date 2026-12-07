@@ -976,7 +976,10 @@ def _full_project(fake_projects, home, monkeypatch):
     proj = fake_projects["proj_dir"]
     bindir = proj / "venv" / ("Scripts" if os.name == "nt" else "bin")
     bindir.mkdir(parents=True)
-    (proj / "venv" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    # A real home: on Windows the symlinked venv launcher reads this file and runs home's python.exe
+    # ("home = x" made it fail with "No Python at", SIMP-D2-239).
+    base = Path(getattr(sys, "_base_executable", sys.executable)).parent
+    (proj / "venv" / "pyvenv.cfg").write_text(f"home = {base}\n", encoding="utf-8")
     python = bindir / ("python.exe" if os.name == "nt" else "python")
     try:
         os.symlink(sys.executable, python)

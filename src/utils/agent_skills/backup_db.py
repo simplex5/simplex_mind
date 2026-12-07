@@ -27,9 +27,9 @@ if sys_path_entry not in sys.path:
     sys.path.insert(0, sys_path_entry)
 
 try:
-    from ._common import REPO_ROOT
+    from ._common import REPO_ROOT, connect_db
 except ImportError:
-    from _common import REPO_ROOT
+    from _common import REPO_ROOT, connect_db
 
 try:
     from . import project_resolver
@@ -82,9 +82,9 @@ def _memory_stores() -> list:
 def backup_one(src: Path, dest: Path) -> None:
     """Consistent copy via SQLite's online backup API — safe while src is in use."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    src_conn = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
+    src_conn = connect_db(f"file:{src.as_posix()}?mode=ro", uri=True)
     try:
-        dst_conn = sqlite3.connect(str(dest))
+        dst_conn = connect_db(str(dest))
         try:
             src_conn.backup(dst_conn)
         finally:

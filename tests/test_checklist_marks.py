@@ -3,15 +3,15 @@ into the dashboard runner as marks, for any registered project's checklist,
 never over the user's marks, and never while evidence text sits in the file.
 
 Hermetic: every test builds its own fake runner folder (server/checklist_steps.py
-with a simple fingerprint, data/token) registered as simplex_dashboard in a temp
-projects.yaml, and serves the marks API on an ephemeral port in a thread. Nothing
+with a simple fingerprint, data/token) put in place of the checkout's dashboard/
+folder, and serves the marks API on an ephemeral port in a thread. Nothing
 here reaches the real dashboard or port 4317."""
 import hashlib
 import json
 import os
 import socket
 import sys
-import textwrap
+from pathlib import Path
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -119,8 +119,8 @@ def _closed_port():
 
 @pytest.fixture
 def env(fake_projects, tmp_path, monkeypatch):
-    """Project alpha with one pending checklist, a fake runner registered as
-    simplex_dashboard, and a fake marks server on an ephemeral port."""
+    """Project alpha with one pending checklist, a fake runner in place of the
+    checkout's dashboard/ folder, and a fake marks server on an ephemeral port."""
     monkeypatch.setattr(sys, "path", list(sys.path))
     for name in [m for m in sys.modules if m == "server" or m.startswith("server.")]:
         monkeypatch.delitem(sys.modules, name)
@@ -130,9 +130,7 @@ def env(fake_projects, tmp_path, monkeypatch):
     (dash / "server" / "checklist_steps.py").write_text(STEPS_PY, encoding="utf-8")
     (dash / "data").mkdir()
     (dash / "data" / "token").write_text(TOKEN + "\n", encoding="utf-8")
-    fake_projects["yaml"].write_text(fake_projects["yaml"].read_text(encoding="utf-8") + textwrap.indent(
-        f"simplex_dashboard:\n  path: {dash.as_posix()}\n  ticket_prefix: DASH\n  branch: dash-branch\n", "  "),
-        encoding="utf-8")
+    monkeypatch.setattr(checklist_marks, "DASHBOARD", dash)
     checklist = fake_projects["proj_dir"] / "testing" / DAY / NAME
     checklist.parent.mkdir(parents=True)
     # LF on every OS: fp_of() fingerprints the LF string, and Windows text mode would write CRLF.
@@ -336,9 +334,16 @@ def test_path_outside_every_testing_root_is_refused(env, capsys):
     assert out.startswith("ERROR ") and "is under no registered project's testing folder" in out
 
 
-def test_no_dashboard_registered_is_refused(env, monkeypatch, capsys):
-    text = env["yaml"].read_text(encoding="utf-8")
-    env["yaml"].write_text(text[:text.index("  simplex_dashboard:")], encoding="utf-8")
-    monkeypatch.setattr(project_resolver, "_projects_cache", None)
+def test_no_dashboard_in_the_checkout_is_refused(env, monkeypatch, capsys):
+    missing = env["tmp"] / "no-dashboard"
+    monkeypatch.setattr(checklist_marks, "DASHBOARD", missing)
     out = _refused(env, capsys, [_results(env, GOOD)])
-    assert out.splitlines() == ["ERROR no simplex_dashboard project is registered; the runner holds the marks"]
+    assert out.splitlines() == [f"ERROR no dashboard in this checkout ({missing} has no server/checklist_steps.py); "
+                                "the runner holds the marks"]
+
+
+def test_the_runner_is_this_checkouts_dashboard_folder():
+    """SIMP-D2-241: the runner is found in the checkout, never through projects.yaml."""
+    root = Path(checklist_marks.__file__).resolve().parents[3]
+    assert checklist_marks.DASHBOARD == root / "dashboard"
+    assert (root / "dashboard" / "server" / "checklist_steps.py").is_file()

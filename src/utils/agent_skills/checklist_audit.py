@@ -48,7 +48,6 @@ Usage:
 import argparse
 import json
 import re
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -58,6 +57,10 @@ try:
     from . import project_resolver
 except ImportError:
     import project_resolver
+try:
+    from ._common import connect_db
+except ImportError:
+    from _common import connect_db
 
 TICKET_RE = re.compile(r'\b[A-Z]{2,}-[A-Z0-9]+-[0-9]+\b')
 VERIFIED_RE = re.compile(r'\*\*Verified against:\*\*\s*([0-9a-fA-F]{7,40})')
@@ -174,7 +177,7 @@ def ticket_status(ticket_id: str):
         db = Path(project_resolver.get_ticket_db_path(target))
         if not db.exists():
             return None
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
         try:
             row = con.execute("SELECT status FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
         finally:

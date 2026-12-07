@@ -1,0 +1,2 @@
+.spx-badge{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;font-family:var(--font-mono);font-size:10px;font-weight:500;letter-spacing:var(--tracking-label);text-transform:uppercase;border:1px solid currentColor;border-radius:var(--radius-0);white-space:nowrap}
+.spx-badge__dot{width:6px;height:6px;background:currentColor}

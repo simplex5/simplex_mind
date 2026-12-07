@@ -54,10 +54,10 @@ from pathlib import Path
 from typing import Optional
 
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES
+    from .._common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES, connect_db
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES
+    from _common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES, connect_db
 
 DB_PATH = _REPO_ROOT / "database" / "hooks.db"
 RETENTION_DAYS = 90
@@ -253,7 +253,7 @@ def claude_pid() -> Optional[str]:
 def get_connection() -> sqlite3.Connection:
     """WAL from day one — multiple hooks write here on every prompt."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA journal_mode=WAL")
@@ -599,7 +599,7 @@ def _open_read_only():
     path = Path(DB_PATH)
     if not path.is_file():
         return None
-    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    return connect_db(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
 def _hermes_row_text(conn, sid):
