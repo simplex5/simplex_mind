@@ -32,7 +32,7 @@ already pending, and (id, rule) pairs the user rejected before.
 
 Memory tree upkeep (SIMP-D1-147, R2): after its own work every run, a dry run
 included, calls memory_tree_backfill.maintain (build the tree once ready, file
-unplaced memories, grow nodes out of unsorted) and prints its summary as one
+unplaced memories, report the groups waiting in unsorted for a name) and prints its summary as one
 `TREE <summary>` line (journalled on a real run). maintain records each real
 run itself, in database/memory/memory_tree_state.json, so the sweep keeps no
 copy. Fail-open: it never changes the sweep's exit code or its candidates.

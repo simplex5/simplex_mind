@@ -785,8 +785,8 @@ def test_supersede_with_the_same_words_is_refused_not_passed_off_as_a_write(tree
         _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "shipped the bench clamp jig",
               "--supersedes", old)
     assert e.value.code == 1
-    assert capsys.readouterr().out == (f"ERROR Refused: the new text is word for word that of {old}; a supersede "
-                                       "needs changed wording. Nothing was written\n")
+    assert capsys.readouterr().out == (f"ERROR Duplicate content already exists: the new text is word for word "
+                                       f"that of {old}; a supersede needs changed wording. Nothing was written\n")
     kept = tree_env.get_entry(old)["entry"]
     assert kept["type"] == "event" and kept["is_active"] and kept["superseded_by"] is None
     _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "the bench clamp jig is in use",
@@ -807,17 +807,31 @@ def test_supersede_with_a_path_keeps_the_inherited_group_too(tree_env, monkeypat
     assert sorted(tree_env.tree.links_of(new_id)) == ["simplex_mind/rules", "simplex_mind/tools"]
 
 
-def test_cli_notes_a_pile_in_unsorted_from_the_third_memory_on(tree_env, monkeypatch, capsys):
+def test_cli_notes_a_group_waiting_in_unsorted_and_stays_quiet_on_a_mixed_pile(tree_env, monkeypatch, capsys):
+    """A scope with no group files every write to its holder: a count alone would print on every one."""
     tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
-    for n, text in enumerate(("anodized hinge pins rattle", "brass shims creep under load",
-                              "the lathe chuck key hangs by the door"), start=1):
+    waiting = []
+    monkeypatch.setattr(memory_write, "_waiting_groups", lambda scope: [g for g in waiting if g["scope"] == scope])
+    for text in ("anodized hinge pins rattle", "brass shims creep under load",
+                 "the lathe chuck key hangs by the door", "the granite plate is covered at night"):
         _main(monkeypatch, "--scope", "simplex_mind", "--content", text, "--path", "simplex_mind/unsorted")
-        err = capsys.readouterr().err
-        if n < 3:
-            assert err == ""
-    assert err == ("NOTE simplex_mind/unsorted now holds 3 memories and no group is added automatically: "
-                   "`simplex memory tree maintain --dry-run` lists the ones that are alike; propose a group name "
-                   "for them to the user\n")
+        assert capsys.readouterr().err == ""           # four unlike memories: nothing waits, nothing said
+    waiting.append({"scope": "simplex_mind", "memories": ["SIMP-M-T9-001", "SIMP-M-T9-002", "SIMP-M-T9-003"],
+                    "terms": ["hinge", "pin", "rattle", "anodized", "shim"]})
+    waiting.append({"scope": "alpha", "memories": ["ALPH-M-T9-001"], "terms": ["weld"]})
+    _main(monkeypatch, "--scope", "simplex_mind", "--content", "hinge pins rattle less when greased",
+          "--path", "simplex_mind/unsorted")
+    assert capsys.readouterr().err == (
+        "NOTE simplex_mind/unsorted: 1 group(s) of alike memories wait for a name, none is added automatically: "
+        "SIMP-M-T9-001 SIMP-M-T9-002 SIMP-M-T9-003 (about: hinge, pin, rattle, anodized). Propose a group name "
+        "for each to the user\n")
     _main(monkeypatch, "--scope", "simplex_mind", "--content", "the soft jaw is aluminium",
           "--path", "simplex_mind/tools")
     assert capsys.readouterr().err == ""               # a write filed under a group says nothing
+
+    def boom(scope):
+        raise RuntimeError("upkeep unreadable")
+    monkeypatch.setattr(memory_write, "_waiting_groups", boom)
+    _main(monkeypatch, "--scope", "simplex_mind", "--content", "the surface gauge lives in drawer four",
+          "--path", "simplex_mind/unsorted")
+    assert capsys.readouterr().err == ""               # the note never breaks a write

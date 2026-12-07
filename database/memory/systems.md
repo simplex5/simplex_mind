@@ -263,7 +263,7 @@ automatically filed memories were found under an unrelated group: the filing sco
 choose (the dashboard, `simplex distill --approve`, the weekly file step) are still filed by score.
 The weekly upkeep adds no group to a built tree since the same day (`GROW_ADDS_NODES` False): it reports
 the groups of alike memories waiting in unsorted (`WAITING` lines of `simplex memory tree maintain`), a
-write that lands in an unsorted holder of 3 or more says so, and an agent proposes the name to the user.
+write that lands in an unsorted holder where such a group waits says so, and an agent proposes the name to the user.
 A machine's first tree is still built and named automatically.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion

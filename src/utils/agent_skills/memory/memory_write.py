@@ -330,11 +330,25 @@ def write_notes(entry_type: str, entry: Optional[Dict[str, Any]], scope: Optiona
 UNSORTED_NOTE_FROM = 3    # memory_tree_backfill.DRAFT_MIN_CHILD: alike memories from this many on can form a group
 
 
+def _waiting_groups(scope: str) -> List[Dict[str, Any]]:
+    """The groups of alike memories waiting in the scope's unsorted holder,
+    as the weekly upkeep reports them (a dry run of it: nothing written)."""
+    try:
+        from . import memory_tree_backfill
+    except ImportError:
+        import memory_tree_backfill
+    result = memory_tree_backfill.maintain(dry_run=True)
+    return [g for g in result.get("waiting", []) if g.get("scope") == scope]
+
+
 def unsorted_note(tree: Optional[Dict[str, Any]]) -> Optional[str]:
-    """A NOTE for a CLI write just filed under an unsorted holder that now
-    has UNSORTED_NOTE_FROM or more memories (SIMP-L3-090): the weekly upkeep
-    adds no group on its own any more, so the agent that sees the pile grow
-    is told how to look at it. None otherwise, and on any failure."""
+    """A NOTE for a CLI write just filed under an unsorted holder in which a
+    group of alike memories waits for a name (SIMP-L3-090): the weekly upkeep
+    adds no group on its own any more, so the agent that files there is shown
+    the group and proposes a name to the user. None when nothing waits (a
+    holder of mixed memories says nothing, however many it has), when the
+    holder has under UNSORTED_NOTE_FROM memories (not looked at), and on any
+    failure."""
     if _memory_tree is None or not tree:
         return None
     try:
@@ -348,11 +362,13 @@ def unsorted_note(tree: Optional[Dict[str, Any]]) -> Optional[str]:
             rows = list(_memory_tree.memory_db.read_scopes(
                 [scope], "SELECT COUNT(*) AS n FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
                          "JOIN memory_entries e ON e.id = l.entry_id WHERE n.path = ? AND e.is_active = 1", [path]))
-            count = rows[0]["n"] if rows else 0
-            if count >= UNSORTED_NOTE_FROM:
-                return (f"NOTE {path} now holds {count} memories and no group is added automatically: "
-                        f"`simplex memory tree maintain --dry-run` lists the ones that are alike; propose a "
-                        f"group name for them to the user")
+            if not rows or rows[0]["n"] < UNSORTED_NOTE_FROM:
+                continue
+            groups = _waiting_groups(scope)
+            if groups:
+                listed = "; ".join(f"{' '.join(g['memories'])} (about: {', '.join(g['terms'][:4])})" for g in groups)
+                return (f"NOTE {path}: {len(groups)} group(s) of alike memories wait for a name, none is added "
+                        f"automatically: {listed}. Propose a group name for each to the user")
     except Exception:
         return None
     return None
@@ -678,9 +694,11 @@ def write_to_memory(
             if not db_result.get("success") and db_result.get("existing_id") \
                     and "Duplicate" in (db_result.get("error") or ""):
                 # The same words again supersede nothing: said, not passed off as a write (SIMP-L3-090).
-                refusal = (f"Refused: the new text is word for word that of {db_result['existing_id']}; a "
-                           f"supersede needs changed wording. Nothing was written")
+                # Starts with the brain's own words and keeps existing_id: the dashboard's Fix it reads both.
+                refusal = (f"{db_result['error']}: the new text is word for word that of "
+                           f"{db_result['existing_id']}; a supersede needs changed wording. Nothing was written")
                 results["db_result"] = {"success": False, "error": refusal,
+                                        "existing_id": db_result["existing_id"],
                                         "duplicate_of": db_result["existing_id"]}
                 results["success"] = False
                 results["error"] = refusal
