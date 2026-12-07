@@ -46,8 +46,9 @@ For duplicate detection, use `--query "<phrase>"` — a database-side LIKE searc
 
 Memory write:
 ```
-python3 src/utils/agent_skills/memory/memory_write.py --content "..." --type <fact|preference|event|insight|task|relationship|decision> --importance <1-10>
+python3 src/utils/agent_skills/memory/memory_write.py --content "..." --type <fact|preference|event|insight|task|relationship|decision> --importance <1-10> --path <group>
 ```
+(`--path` is the memory's group, given in the brief. A write refused for a missing `--path` lists the groups: report that back, never pick one yourself.)
 (`note` is accepted but is daily-log-only: it never reaches memory.db. Use it only when the orchestrator says so.)
 Add `--ticket <ID>` when the orchestrator supplies a cross-reference.
 

@@ -256,6 +256,11 @@ memories): on a built tree every write is filed as it is made (best node at 0.60
 `<scope>/unsorted`), and the weekly memory sweep runs the tree upkeep (`simplex memory tree
 maintain`): files leftovers, grows new nodes out of unsorted, and builds a machine's first tree on
 its own: `TREE_BUILD_READY` is set since SIMP-D1-172, which made the battery's V3 at floor 0.55 live recall's setting; since SIMP-D1-173 live recall is the battery's V6 (V3 at 0.55, where one word alone no longer lights a node, and a memory carrying the situation's words wins back its node's full lighting in step with text^`RESTORE_POWER` 1.5, and a memory's score falls in step when its own words carry under `MIN_TEXT` 0.1 of the situation).
+The writer names the group since 2026-12-07 (SIMP-L3-090, the user's decision after about half of L3's
+automatically filed memories were found under an unrelated group: the filing score has a floor near
+0.6, so the 0.60 bar almost never sent a write to unsorted): `memory_write.py` refuses a write with no
+`--path` and lists the scope's groups, the agent picks one or `<scope>/unsorted`; writes with nobody to
+choose (the dashboard, `simplex distill --approve`, the weekly file step) are still filed by score.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review

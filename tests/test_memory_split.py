@@ -559,6 +559,7 @@ def test_apply_installs_archives_and_the_split_layout_serves_recall_digest_and_w
 
     # a write, a digest and a recall on the split live paths
     run("memory/memory_write.py", "--db-only", "--type", "fact", "--importance", "8", "--scope", "simplex_mind",
+        "--path", "simplex_mind/digest",   # the tree is built: the writer names the group (SIMP-L3-090)
         "--content", "the split brain keeps its welding jig notes beside the digest after the conversion")
     assert _rows(_targets(world)["simplex_mind"], "SELECT id FROM memory_entries WHERE content LIKE "
                                                   "'the split brain%'") == [("SIMP-M-T9-004",)]
