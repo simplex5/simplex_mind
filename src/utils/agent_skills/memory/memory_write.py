@@ -316,13 +316,46 @@ def write_notes(entry_type: str, entry: Optional[Dict[str, Any]], scope: Optiona
     if entry_type == "event":
         notes.append(f"NOTE type event: it leaves recall after {EVENT_RECALL_DAYS} days and is proposed for "
                      f"retirement after {EVENT_RETIRE_DAYS}. Something that stays true (a shipped system, where "
-                     f"a thing lives) is a fact: write it again with --type fact --supersedes {written}")
+                     f"a thing lives) is a fact: write it again, worded as what is true now, with --type fact "
+                     f"--supersedes {written} (the same words again are refused)")
     if entry_type == "preference":
         in_scope = (entry or {}).get("scope") or resolve_scope(scope) or BRAIN_SCOPE
         if in_scope != YOU_SCOPE:
             notes.append(f"NOTE scope {in_scope}: a preference about how the user works in every project belongs "
-                         f"in scope you: write it again with --supersedes {written} --scope you")
+                         f"in scope you: write it again, worded as a rule that holds everywhere, with "
+                         f"--supersedes {written} --scope you --path you/<group> (the same words again are refused)")
     return notes
+
+
+UNSORTED_NOTE_FROM = 3    # memory_tree_backfill.DRAFT_MIN_CHILD: alike memories from this many on can form a group
+
+
+def unsorted_note(tree: Optional[Dict[str, Any]]) -> Optional[str]:
+    """A NOTE for a CLI write just filed under an unsorted holder that now
+    has UNSORTED_NOTE_FROM or more memories (SIMP-L3-090): the weekly upkeep
+    adds no group on its own any more, so the agent that sees the pile grow
+    is told how to look at it. None otherwise, and on any failure."""
+    if _memory_tree is None or not tree:
+        return None
+    try:
+        paths = list(tree.get("linked") or []) + list(tree.get("inherited") or [])
+        if tree.get("auto"):
+            paths.append(tree["auto"]["path"])
+        for path in paths:
+            if not _memory_tree.is_unsorted(path):
+                continue
+            scope = path.split("/")[0]
+            rows = list(_memory_tree.memory_db.read_scopes(
+                [scope], "SELECT COUNT(*) AS n FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                         "JOIN memory_entries e ON e.id = l.entry_id WHERE n.path = ? AND e.is_active = 1", [path]))
+            count = rows[0]["n"] if rows else 0
+            if count >= UNSORTED_NOTE_FROM:
+                return (f"NOTE {path} now holds {count} memories and no group is added automatically: "
+                        f"`simplex memory tree maintain --dry-run` lists the ones that are alike; propose a "
+                        f"group name for them to the user")
+    except Exception:
+        return None
+    return None
 
 
 def _predecessor_scope(given) -> Optional[str]:
@@ -642,6 +675,16 @@ def write_to_memory(
         if supersedes is not None:
             # Consolidating on purpose — the near-duplicate IS the old entry.
             db_result = supersede_entry(supersedes, **fields)
+            if not db_result.get("success") and db_result.get("existing_id") \
+                    and "Duplicate" in (db_result.get("error") or ""):
+                # The same words again supersede nothing: said, not passed off as a write (SIMP-L3-090).
+                refusal = (f"Refused: the new text is word for word that of {db_result['existing_id']}; a "
+                           f"supersede needs changed wording. Nothing was written")
+                results["db_result"] = {"success": False, "error": refusal,
+                                        "duplicate_of": db_result["existing_id"]}
+                results["success"] = False
+                results["error"] = refusal
+                return
         else:
             verdict = check_duplicate(content, scope, allow_duplicate=allow_duplicate)
             if verdict["warning"]:
@@ -938,6 +981,9 @@ def main():
             if result.get('success') and add_to_db:
                 for note in write_notes(args.type, (result.get('db_result') or {}).get('entry'), args.scope):
                     print(note, file=sys.stderr)
+                pile = unsorted_note(result.get('tree'))
+                if pile:
+                    print(pile, file=sys.stderr)
 
         # Cross-reference: append note to ticket if --ticket provided
         if args.ticket and result and result.get('success') and _append_note:

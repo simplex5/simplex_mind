@@ -1093,6 +1093,11 @@ def _build_addressed(db_path: Path) -> Dict[str, Any]:
 WAITING_REASON = "is switched off (memory_tree.TREE_BUILD_READY)"
 AUTO_DESCRIPTION = "Memories about {terms}."     # an automatic node's description, from its terms
 AUTO_DESCRIPTION_EMPTY = "Memories grouped by the weekly memory tree upkeep."
+# The upkeep adds no group on its own (SIMP-L3-090, user decision 2026-12-07): its names come from
+# word statistics ('ai-infra/count-stage') and every later write would have to choose among them. The
+# grow step only reports the groups of alike memories waiting in unsorted ("waiting"); an agent
+# proposes a name to the user and adds the group on their word. True restores the old behaviour.
+GROW_ADDS_NODES = False
 
 
 def _auto_description(terms: List[str], unsorted: bool = False) -> str:
@@ -1408,7 +1413,11 @@ def _grow_slugs(terms: List[str], siblings: _Siblings, parent: str) -> List[Tupl
 
 def _grow_step(dry_run: bool, result: Dict[str, Any]) -> None:
     """Cluster each scope's unsorted node's members (cluster() at DRAFT_JOIN
-    over their stored embeddings); a group of DRAFT_MIN_CHILD or more becomes
+    over their stored embeddings). Each group of DRAFT_MIN_CHILD or more is
+    reported in result["waiting"] as {"scope", "memories": [ids], "terms"}
+    and nothing is written: no node is added and no memory moves
+    (GROW_ADDS_NODES False, SIMP-L3-090). With GROW_ADDS_NODES True such a
+    group becomes
     a new level-1 node named as the draft names one, and its members move
     there with the source their unsorted link had. Memories with no embedding
     stay. The unsorted node of a scope projects.yaml no longer registers is
@@ -1455,6 +1464,10 @@ def _grow_step(dry_run: bool, result: Dict[str, Any]) -> None:
             try:
                 for group in groups:
                     terms = scorer.terms(group, scope)
+                    if not GROW_ADDS_NODES:
+                        result["waiting"].append({"scope": scope, "memories": list(group),
+                                                  "terms": terms[:DRAFT_SHOW_TERMS]})
+                        continue
                     tries = _grow_slugs(terms, siblings, scope)
                     if dry_run:
                         siblings.add(scope, tries[0][0])
@@ -1532,7 +1545,16 @@ def _maintain_summary(result: Dict[str, Any]) -> str:
                          + (f", {result['unfiled']} not filed" if result["unfiled"] else "")
                          + (f", {sum(unregistered.values())} in unregistered scope(s) ({', '.join(sorted(unregistered))})"
                             if unregistered else ""))
-        if "grown" in result.get("ran", ()):
+        if "grown" in result.get("ran", ()) and not GROW_ADDS_NODES:
+            waiting: Dict[str, List[int]] = {}
+            for group in result["waiting"]:
+                waiting.setdefault(group["scope"], []).append(len(group["memories"]))
+            parts.append(f"{len(result['waiting'])} group(s) of alike memories in unsorted wait for a name"
+                         + (" (" + "; ".join(f"{scope}: {' + '.join(str(n) for n in sizes)} memories"
+                                             for scope, sizes in sorted(waiting.items())) + ")" if waiting else "")
+                         + (f" ({', '.join(result['skipped_unsorted'])} of unregistered scope(s) left as is)"
+                            if result["skipped_unsorted"] else ""))
+        elif "grown" in result.get("ran", ()):
             grown = result["grown"]
             parts.append(f"{'would grow' if dry else 'grew'} {len(grown)} node(s)"
                          + (f" ({', '.join(grown)})" if grown else "")
@@ -1553,13 +1575,15 @@ def maintain(dry_run: bool = False) -> Dict[str, Any]:
     above). dry_run computes and reports, writing nothing. Never raises.
     {"success", "dry_run", "build": "built"|"waiting"|"exists"|"empty"|"error",
      "filed", "unfiled", "unregistered": {scope: n}, "grown": [paths], "moved",
-     "skipped_unsorted": [paths], "errors": [...], "summary"};
+     "waiting": [{"scope", "memories": [ids], "terms"}] (the groups of alike
+     memories in unsorted that wait for a name; "grown" and "moved" stay empty
+     unless GROW_ADDS_NODES), "skipped_unsorted": [paths], "errors": [...], "summary"};
     a build adds "nodes", "placed" and (not a dry run) "draft" and "backup",
     a resumed build "resumed", "dropped" (ids taken out of its stale
     draft) and "dropped_nodes" (nodes of unregistered scopes), a build started over "restarted" (why), waiting adds "reason". A real run records
     {at, summary, error} as "tree_maintain" in tree_state_path()."""
     result: Dict[str, Any] = {"success": True, "dry_run": dry_run, "build": "error", "filed": 0, "unfiled": 0,
-                              "unregistered": {}, "grown": [], "moved": 0, "skipped_unsorted": [], "errors": [],
+                              "unregistered": {}, "grown": [], "moved": 0, "waiting": [], "skipped_unsorted": [], "errors": [],
                               "ran": []}
     try:
         built = _build_step(dry_run, result)

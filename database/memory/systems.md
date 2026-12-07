@@ -261,6 +261,10 @@ automatically filed memories were found under an unrelated group: the filing sco
 0.6, so the 0.60 bar almost never sent a write to unsorted): `memory_write.py` refuses a write with no
 `--path` and lists the scope's groups, the agent picks one or `<scope>/unsorted`; writes with nobody to
 choose (the dashboard, `simplex distill --approve`, the weekly file step) are still filed by score.
+The weekly upkeep adds no group to a built tree since the same day (`GROW_ADDS_NODES` False): it reports
+the groups of alike memories waiting in unsorted (`WAITING` lines of `simplex memory tree maintain`), a
+write that lands in an unsorted holder of 3 or more says so, and an agent proposes the name to the user.
+A machine's first tree is still built and named automatically.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review

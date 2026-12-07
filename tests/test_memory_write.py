@@ -764,13 +764,60 @@ def test_cli_notes_an_event_and_a_preference_outside_you(tree_env, monkeypatch, 
     out, err = capsys.readouterr()
     eid = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
     assert err == ("NOTE type event: it leaves recall after 14 days and is proposed for retirement after 45. "
-                   "Something that stays true (a shipped system, where a thing lives) is a fact: write it again "
-                   f"with --type fact --supersedes {eid}\n")
+                   "Something that stays true (a shipped system, where a thing lives) is a fact: write it again, "
+                   f"worded as what is true now, with --type fact --supersedes {eid} (the same words again are "
+                   "refused)\n")
     _main(monkeypatch, "--scope", "alpha", "--type", "preference", "--content", "the user wants answers as tables")
     out, err = capsys.readouterr()
     pid = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
     assert err == ("NOTE scope alpha: a preference about how the user works in every project belongs in scope "
-                   f"you: write it again with --supersedes {pid} --scope you\n")
+                   f"you: write it again, worded as a rule that holds everywhere, with --supersedes {pid} "
+                   "--scope you --path you/<group> (the same words again are refused)\n")
     _main(monkeypatch, "--scope", "you", "--type", "preference", "--content", "the user wants short replies")
     _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "the jig lives in drawer two")
     assert capsys.readouterr().err == ""
+
+
+def test_supersede_with_the_same_words_is_refused_not_passed_off_as_a_write(tree_env, monkeypatch, capsys):
+    """Seen on a copy of L3's memory.db: the retype the NOTE asked for answered success and changed nothing."""
+    old = tree_env.add_entry("shipped the bench clamp jig", entry_type="event", scope="simplex_mind")["entry"]["id"]
+    with pytest.raises(SystemExit) as e:
+        _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "shipped the bench clamp jig",
+              "--supersedes", old)
+    assert e.value.code == 1
+    assert capsys.readouterr().out == (f"ERROR Refused: the new text is word for word that of {old}; a supersede "
+                                       "needs changed wording. Nothing was written\n")
+    kept = tree_env.get_entry(old)["entry"]
+    assert kept["type"] == "event" and kept["is_active"] and kept["superseded_by"] is None
+    _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "the bench clamp jig is in use",
+          "--supersedes", old)
+    new_id = tree_env.get_entry(old)["entry"]["superseded_by"]
+    assert tree_env.get_entry(new_id)["entry"]["type"] == "fact"
+
+
+def test_supersede_with_a_path_keeps_the_inherited_group_too(tree_env, monkeypatch, capsys):
+    """--path adds a group to a superseding write; it does not move it (rule 310 says so)."""
+    tree_env.tree.add_node("simplex_mind/tools")
+    tree_env.tree.add_node("simplex_mind/rules")
+    old = tree_env.add_entry("the bench clamp jaw is steel", scope="simplex_mind")["entry"]["id"]
+    tree_env.tree.link(old, "simplex_mind/tools")
+    _main(monkeypatch, "--content", "the bench clamp jaw is now soft", "--supersedes", old,
+          "--path", "simplex_mind/rules")
+    new_id = tree_env.get_entry(old)["entry"]["superseded_by"]
+    assert sorted(tree_env.tree.links_of(new_id)) == ["simplex_mind/rules", "simplex_mind/tools"]
+
+
+def test_cli_notes_a_pile_in_unsorted_from_the_third_memory_on(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
+    for n, text in enumerate(("anodized hinge pins rattle", "brass shims creep under load",
+                              "the lathe chuck key hangs by the door"), start=1):
+        _main(monkeypatch, "--scope", "simplex_mind", "--content", text, "--path", "simplex_mind/unsorted")
+        err = capsys.readouterr().err
+        if n < 3:
+            assert err == ""
+    assert err == ("NOTE simplex_mind/unsorted now holds 3 memories and no group is added automatically: "
+                   "`simplex memory tree maintain --dry-run` lists the ones that are alike; propose a group name "
+                   "for them to the user\n")
+    _main(monkeypatch, "--scope", "simplex_mind", "--content", "the soft jaw is aluminium",
+          "--path", "simplex_mind/tools")
+    assert capsys.readouterr().err == ""               # a write filed under a group says nothing

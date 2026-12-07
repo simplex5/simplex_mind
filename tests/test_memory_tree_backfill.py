@@ -934,7 +934,18 @@ def test_an_interrupted_apply_completes_on_rerun(bf, monkeypatch, capsys):
 @pytest.fixture
 def up(bf, monkeypatch):
     """bf with the build switch off (the upkeep's draft and state file sit
-    beside the temp memory.db; draft()'s own default folder moved to tmp too)."""
+    beside the temp memory.db; draft()'s own default folder moved to tmp too)
+    and the grow step adding nodes as it did before SIMP-L3-090: these tests
+    pin that machinery, kept behind GROW_ADDS_NODES. `report_only` is today's."""
+    monkeypatch.setattr(bf, "MEMORY_DIR", bf.tmp / "memdir")
+    monkeypatch.setattr(bf.tree, "TREE_BUILD_READY", False)
+    monkeypatch.setattr(bf, "GROW_ADDS_NODES", True)
+    return bf
+
+
+@pytest.fixture
+def report_only(bf, monkeypatch):
+    """up as the module ships: the upkeep adds no group on its own (SIMP-L3-090)."""
     monkeypatch.setattr(bf, "MEMORY_DIR", bf.tmp / "memdir")
     monkeypatch.setattr(bf.tree, "TREE_BUILD_READY", False)
     return bf
@@ -1539,3 +1550,36 @@ def test_the_upkeep_files_a_brain_memory_under_brain_nodes_only(up, on_branch):
     result = up.maintain()
     assert (result["success"], result["filed"]) == (True, 1)
     assert _links_of(up, unattended) == [{"path": "simplex_mind/unsorted", "source": "write"}]
+
+
+# --- the upkeep adds no group on its own (SIMP-L3-090) ---
+
+def test_grow_step_only_reports_the_groups_waiting_in_unsorted(report_only, capsys):
+    """Reproduces the report: the 2026-12-07 dry run on L3 would have added ai-infra/count-stage,
+    estimate-qwen and top-chip by itself."""
+    up = report_only
+    assert up.GROW_ADDS_NODES is False
+    weld, pair, bare = _unsorted_world(up)
+    before = _counts(up)
+    result = up.maintain()
+    assert result["success"] and result["errors"] == [], result
+    assert (result["grown"], result["moved"]) == ([], 0)
+    assert [(g["scope"], sorted(g["memories"])) for g in result["waiting"]] == [("alpha", sorted(weld))]
+    assert "weld" in result["waiting"][0]["terms"]
+    assert result["summary"] == ("filed 0; 1 group(s) of alike memories in unsorted wait for a name "
+                                 "(alpha: 3 memories)")
+    assert "grew" not in result["summary"] and "grow" not in result["summary"]
+    assert _counts(up) == before                               # no node, no link, no keyword written
+    for mid in weld:
+        assert [row["path"] for row in _links_of(up, mid)] == ["alpha/unsorted"]
+    assert up.maintain(dry_run=True)["waiting"] == result["waiting"]   # a dry run reports the same
+    from memory import memory_tree_cli
+    assert memory_tree_cli.main(["maintain"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("OK filed 0; 1 group(s) of alike memories in unsorted wait for a name")
+    assert out[1].startswith(f"  WAITING alpha: {' '.join(result['waiting'][0]['memories'])} (about: ")
+
+
+def test_nothing_waiting_says_so(report_only):
+    result = report_only.maintain()
+    assert result["waiting"] == []
