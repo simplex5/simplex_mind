@@ -17,6 +17,7 @@
   "keep": [
     {"path": "LICENSE", "reason": "the MIT licence notice", "review_by": "2027-11-30"},
     {"path": ".env.example", "reason": "template for the optional .env that _common.load_dotenv_if_available reads", "review_by": "2027-05-31"},
-    {"path": "src/utils/agent_skills/agent_office/bundle_info.py", "reason": "the office bundle's staleness check; tests/test_agent_office_server.py runs it in simplex ci", "review_by": "2027-11-30"}
+    {"path": "src/utils/agent_skills/agent_office/bundle_info.py", "reason": "the office bundle's staleness check; tests/test_agent_office_server.py runs it in simplex ci", "review_by": "2027-11-30"},
+    {"path": "scripts/agy_statusline.sh", "reason": "reference copy of the user's Antigravity CLI statusline (~/.gemini/antigravity-cli/statusline.sh); tested by tests/test_agy_statusline.py in CI", "review_by": "2027-12-31"}
   ]
 }

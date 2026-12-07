@@ -28,7 +28,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── skills/checklist-authoring/    ← the Checklist Authoring Protocol, 16 rules
 │   └── skills/pixelbrowse/            ← read a web page or PDF as screenshots (runner: src/utils/agent_skills/pixelbrowse.py)
 ├── tests/                             ← pytest, hermetic: temp databases; a run fails if a test creates a *.db under database/
-├── scripts/                           ← bootstrap.sh (initialize, every OS), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (reference copy; CLAUDE.md, Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
+├── scripts/                           ← bootstrap.sh (initialize, every OS), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh and agy_statusline.sh (reference copies; CLAUDE.md, Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
 ├── office/                            ← the agent office page: src/ (React), public/ (images), dist/ (committed build; Node only to rebuild)
 ├── testing/                           ← manual-test checklists by day (develop only; merge-master strips it)
 ├── database/
