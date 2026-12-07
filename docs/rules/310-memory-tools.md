@@ -68,7 +68,8 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
 
 ## Supersede, retire, restore
 
-- A fact that replaces an earlier one: `--supersedes <ID>`. The old row closes in the same write. With no
+- A fact that replaces an earlier one: `--supersedes <ID>`. The old row closes in the same write. The new
+  text must differ from the old: the same words again are refused, nothing written. With no
   `--scope` the new one takes the old one's scope; with `--scope` it may move, except out of a
   `commit_db` project's store into one that is not synced (refused; write it in the project's scope).
 - A fact that stopped being true: `simplex memory retire <ID> --reason "..."`.
@@ -88,14 +89,18 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
   description. When no group fits: `--path <scope>/unsorted`, and tell the user which new group you
   would propose; add one only on their word (`simplex memory tree add <scope>/<slug> --desc "..."`).
 - No `--path` is needed when the scope has no group yet (the write goes to `<scope>/unsorted`), or
-  when the write supersedes a memory already filed in that scope (it inherits that group; pass
-  `--path` to move it).
+  when the write supersedes a memory already filed in that scope: it inherits that group. `--path` on
+  such a write adds a second group, it does not move it; to move a memory: `simplex memory tree link
+  <ID> <group>`, then `simplex memory tree unlink <ID> <old group>`.
+- A write filed under `<scope>/unsorted` prints a `NOTE` once that holder has 3 memories or more:
+  look at them with `simplex memory tree maintain --dry-run` and propose a group name to the user.
 - Writes with nobody to choose (the dashboard, `simplex distill --approve`, the weekly upkeep's file
   step) are still filed by similarity score: best node at 0.60 or more, else `<scope>/unsorted`,
   printed as `FILED under <path> (auto, …)`. About half of those land in an unrelated group.
 - The weekly memory sweep does the upkeep (`simplex memory tree maintain` runs it now): files what is
-  unplaced, grows new nodes out of 3 or more alike memories in `unsorted`, and builds a machine's first
-  tree. Nothing is deleted; a merged node is deactivated.
+  unplaced and builds a machine's first tree. It adds no group to a built tree: it lists each set of 3
+  or more alike memories in `unsorted` as a `WAITING <scope>: <ids> (about: <words>)` line, for an
+  agent to propose a name to the user. Nothing is deleted; a merged node is deactivated.
 - `simplex memory tree` manages nodes (`show`, `add`, `move`, `merge`, `link`, `unlink`, `keywords`).
   `show`, `keywords`, `draft` and `apply` take `--db <copy>` and refuse the live database.
 - `simplex memory battery` replays labelled recall cases under named scoring settings on such a copy, so
