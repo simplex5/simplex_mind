@@ -92,8 +92,8 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
   when the write supersedes a memory already filed in that scope: it inherits that group. `--path` on
   such a write adds a second group, it does not move it; to move a memory: `simplex memory tree link
   <ID> <group>`, then `simplex memory tree unlink <ID> <old group>`.
-- A write filed under `<scope>/unsorted` prints a `NOTE` once that holder has 3 memories or more:
-  look at them with `simplex memory tree maintain --dry-run` and propose a group name to the user.
+- A write filed under `<scope>/unsorted` prints a `NOTE` when 3 or more alike memories wait there,
+  with their ids: propose a group name for them to the user.
 - Writes with nobody to choose (the dashboard, `simplex distill --approve`, the weekly upkeep's file
   step) are still filed by similarity score: best node at 0.60 or more, else `<scope>/unsorted`,
   printed as `FILED under <path> (auto, …)`. About half of those land in an unrelated group.
