@@ -38,9 +38,9 @@ if sys_path_entry not in sys.path:
     sys.path.insert(0, sys_path_entry)
 
 try:
-    from ._common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION
+    from ._common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION, connect_db
 except ImportError:
-    from _common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION
+    from _common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION, connect_db
 
 try:
     from . import project_resolver
@@ -172,7 +172,7 @@ def _result(name: str, level: str, detail: str, remedy: str = "") -> dict:
 
 
 def _count_ro(db_path: Path, query: str):
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         return con.execute(query).fetchone()
     finally:
@@ -334,7 +334,7 @@ def _check_store(scope: str, path: Path) -> dict:
     name = f"memory store {scope}"
     current = memory_db.MIGRATIONS[-1][0]
     try:
-        con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
         try:
             (version,) = con.execute("PRAGMA user_version").fetchone()
             (integrity,) = con.execute("PRAGMA integrity_check").fetchone()
@@ -426,7 +426,7 @@ def check_memory_ids(root: Path) -> list:
     where = {}
     for scope, path in stores:
         try:
-            con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+            con = connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
             try:
                 ids = [r[0] for r in con.execute("SELECT id FROM memory_entries WHERE is_active = 1")]
             finally:
@@ -625,7 +625,7 @@ def check_db_integrity(root: Path) -> dict:
             continue  # presence is the other checks' job
         checked += 1
         try:
-            con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+            con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
             try:
                 fk_rows = con.execute("PRAGMA foreign_key_check").fetchall()
                 (integrity,) = con.execute("PRAGMA integrity_check").fetchone()
@@ -680,7 +680,7 @@ def check_tab_project(root: Path) -> dict:
     if not db.exists():
         return _result(name, OK, "no hooks.db yet (created on first hook run)")
     try:
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
         try:
             rows = con.execute(
                 "SELECT session_id, reason FROM hook_events WHERE hook = 'session_digest' "
@@ -911,7 +911,7 @@ def _relay_path(root: Path, project: str, checks):
     prefix = f"project={project} path="
     marks = ", ".join("?" for _ in checks)
     try:
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
         try:
             rows = con.execute(f"SELECT reason FROM hook_events WHERE hook = 'project_relay' "
                                f"AND check_name IN ({marks}) ORDER BY id DESC LIMIT 200",
@@ -1479,7 +1479,7 @@ def check_closure_guard(root: Path) -> dict:
 
 
 def _count_ro_all(db_path: Path, query: str):
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         return con.execute(query).fetchall()
     finally:

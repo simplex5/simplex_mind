@@ -4,8 +4,10 @@
 # SQLite's backup API, and a venv wrapper that runs the copy's code; <root>/sb<K>/env.sh: source it in every
 # Bash call (PATH, cd into the copy). The live brain and its databases are only read.
 # Cut off from live data on purpose: no ANTHROPIC_API_KEY, no SIMPLEX_PROJECT, no active_project in the copy's
-# config, and the copy's simplex_dashboard entry points at a folder that does not exist with the runner port
-# closed, so `simplex checklist marks` in a sandbox fails instead of marking the user's live checklists.
+# config, the runner port closed (SIMPLEX_DASHBOARD_PORT=9), and the copy's dashboard/ (the runner, SIMP-D2-241)
+# without its data/ folder (no live token, no live marks), so `simplex checklist marks` in a sandbox writes only
+# into the copy's dashboard/data/marks and never marks the user's live checklists; node_modules is not copied.
+# A leftover simplex_dashboard entry (the old separate repo) points at a folder that does not exist.
 # Its commands also drop CLAUDE_CODE_SESSION_ID and CLAUDE_PID (SIMP-D2-211): a step runs as in a plain
 # terminal, not as the live tab, and a step that needs a tab sets both itself.
 # Every memory store is copied (SIMP-D1-180: the combined file, database/memory.db, database/memory/you.db,
@@ -33,14 +35,15 @@ mkdir -p "$ROOT"
 SB="$ROOT/sb$K"; BR="$SB/brain"
 rm -rf "$SB"; mkdir -p "$SB"
 if command -v rsync >/dev/null 2>&1; then
-  rsync -a --exclude venv --exclude database/backups --exclude .work --exclude design --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.bak' "$LIVE/" "$BR/"
+  rsync -a --exclude venv --exclude database/backups --exclude .work --exclude design --exclude node_modules --exclude /dashboard/data --exclude '*.db' --exclude '*.db-wal' --exclude '*.db-shm' --exclude '*.bak' "$LIVE/" "$BR/"
 else   # no rsync (Git Bash on Windows): the same copy, with the same exclusions, in Python
   "$LPY" - "$LIVE" "$BR" <<'PY'
 import pathlib, shutil, sys
 src, dst = map(pathlib.Path, sys.argv[1:])
 def skip(folder, names):
     rel = pathlib.Path(folder).relative_to(src).as_posix()
-    return [n for n in names if n in ("venv", ".work", "design") or (rel == "database" and n == "backups")
+    return [n for n in names if n in ("venv", ".work", "design", "node_modules") or (rel == "database" and n == "backups")
+            or (rel == "dashboard" and n == "data")
             or n.endswith((".db", ".db-wal", ".db-shm", ".bak"))]
 shutil.copytree(src, dst, ignore=skip, dirs_exist_ok=True)
 PY
@@ -125,6 +128,10 @@ E
 D="$(cd "$BR" && env -u SIMPLEX_PROJECT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID "$BR/venv/bin/python" -c 'import sys; sys.path.insert(0, "src/utils/agent_skills"); import project_resolver as r; p = r.get_project("simplex_dashboard"); print(str(p["path"]).replace(chr(92), "/") if p else "-")')"
 if [ "$D" != "-" ] && [ "$D" != "$SB/no-dashboard" ]; then
   rm -rf "$SB"; echo "ERROR the copy's simplex_dashboard entry still points at $D; sandbox removed" >&2; exit 1
+fi
+# Fail closed for the in-repo runner: the copy's dashboard/ must hold no data/ (the live token and marks).
+if [ -e "$BR/dashboard/data" ]; then
+  rm -rf "$SB"; echo "ERROR the copy's dashboard/data exists (the live token or marks); sandbox removed" >&2; exit 1
 fi
 # Fail closed for every store: each project path and each memory store the copy's resolver names lies inside the
 # sandbox (a projects.yaml shape the line edit did not recognise keeps a live path), or the sandbox is removed.

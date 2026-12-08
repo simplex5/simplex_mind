@@ -1,0 +1,11 @@
+/* Keyboard focus (DASH-D1-041): the hand-off's "2px phosphor outline, offset 2px, on every control".
+   :focus-visible only, so a mouse click on a button draws none. !important because a control styled
+   inline with all: unset (a chip, a list row that is a button, the watched-folder badge) carries
+   outline: none at inline weight, which no plain stylesheet rule can beat. A component that draws its
+   ring elsewhere says so with its own !important rule (Select and Input on their box, Tabs and SideNav
+   inset where an outer ring would be clipped). */
+:focus-visible{outline:2px solid var(--focus-ring)!important;outline-offset:2px!important}
+/* The inset variant: a full-width row inside a scrolling list (a Memory row, a Checklists row) marks
+   itself data-focus="inset", because the list clips anything drawn outside it and an outer ring
+   would show as two lines. */
+[data-focus="inset"]:focus-visible{outline-offset:-2px!important}

@@ -26,6 +26,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src/utils/agent_skills"))
+from _common import connect_db  # noqa: E402
+
 PAPER_SUFFIXES = {".md", ".txt", ".json", ".diff", ".patch"}
 PAPER_CHARS = 200_000
 SKIP_PREFIXES = ("<local-command", "<system-reminder", "<task-notification", "Caveat:", "[Request interrupted")
@@ -154,7 +157,7 @@ def parse(files, prompts):
 def rows(db, sql, args=()):
     if not Path(db).is_file():
         return []
-    c = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
+    c = connect_db(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     try:
         return [{k: (None if isinstance(r[k], bytes) else r[k]) for k in r.keys()} for r in c.execute(sql, args)]

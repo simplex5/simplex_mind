@@ -132,10 +132,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 
 try:
     from . import hook_state
@@ -188,7 +188,7 @@ PREAMBLE = (
 
 def _read_only(db_path: Path):
     """Open a SQLite DB read-only; raises if missing (caller catches)."""
-    return sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    return connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
 
 
 def _memory_files() -> list:

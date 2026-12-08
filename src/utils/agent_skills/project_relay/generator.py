@@ -53,6 +53,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
+from _common import connect_db
 from project_relay import fastcheck, generated
 from project_relay import manifest as manifest_mod
 from project_relay.core import ManifestError
@@ -1022,7 +1023,7 @@ def _recent_sessions(projects: List[str]) -> Tuple[List[str], List[str]]:
     since = (datetime.now(timezone.utc) - timedelta(hours=RECENT_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     seen: Dict[str, Tuple[str, Optional[str]]] = {}          # session -> (project, last seen)
     try:
-        conn = sqlite3.connect(fastcheck.sqlite_uri(db), uri=True)
+        conn = connect_db(fastcheck.sqlite_uri(db), uri=True)
         try:
             rows = conn.execute("SELECT session_id, state, updated_at FROM hook_session_state WHERE hook = ?",
                                 (fastcheck.STAMP_HOOK,)).fetchall()

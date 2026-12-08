@@ -48,6 +48,11 @@ except ImportError:
     import memory_db
     import memory_recall as _recall
     from memory_recall import BRAIN_NOISE, STOPWORDS, _cosine, content_tokens
+try:
+    from .._common import connect_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from _common import connect_db
 
 SEGMENT = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")              # every segment below the scope
 SCOPE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")     # the scope: 'you', 'simplex_mind' or a project name
@@ -286,7 +291,7 @@ def read_only_union(files: Optional[List[Path]] = None, connect=None) -> sqlite3
                 data[table] += [(idx, dict(r)) for r in con.execute(f"SELECT * FROM {table}{order}")]
         finally:
             con.close()
-    out = sqlite3.connect(":memory:")
+    out = connect_db(":memory:")
     out.row_factory = sqlite3.Row
     node_ids: Dict[Tuple[int, Any], int] = {}
     paths = set()
@@ -1098,7 +1103,7 @@ def _file_tree_status(db: Path) -> Dict[str, Any]:
     if not status["exists"]:
         return status
     try:
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
         try:
             names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             if "memory_entries" in names:
@@ -1501,7 +1506,7 @@ def history_turns_before(session_id: str, before, prompt: str = "", limit: Optio
     db = Path(cdb.DB_PATH)
     if not db.exists():
         return []
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
     try:
         con.row_factory = sqlite3.Row
         rows = cdb.get_session_messages(con, session_id)
@@ -1538,7 +1543,7 @@ def ticket_facts(ids: List[str]) -> List[Dict[str, Any]]:
                 conns[key] = None
                 if path.is_file():
                     try:
-                        conns[key] = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+                        conns[key] = connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
                     except sqlite3.Error:
                         pass
             con = conns[key]
@@ -1886,7 +1891,7 @@ def _read_only(path=None):
     """A read-only connection to one memory file (default memory_db.DB_PATH):
     never creates, migrates or switches it to WAL."""
     path = Path(memory_db.DB_PATH if path is None else path)
-    return sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    return connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
 
 
 def _tree_rows(roots: List[Tuple[str, float]], links: bool = True):

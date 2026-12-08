@@ -36,6 +36,10 @@ try:
 except ImportError:
     from memory import hook_state
     from conversation import conversation_db
+try:
+    from ._common import connect_db
+except ImportError:
+    from _common import connect_db
 
 COST_DEFAULT_DAYS = 7
 
@@ -44,7 +48,7 @@ def _rows(db_path, sql: str, params=()) -> list:
     """Rows of a read-only query; an absent database or table is an empty result."""
     if not Path(db_path).exists():
         return []
-    con = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         return [dict(r) for r in con.execute(sql, params)]
@@ -119,7 +123,7 @@ def _usage(sql: str, params=()) -> list:
     path = Path(conversation_db.DB_PATH)
     if not path.exists():
         return []
-    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         return [dict(r) for r in con.execute(sql, params)]

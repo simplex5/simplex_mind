@@ -76,9 +76,19 @@ def _request(port, method, path, headers=None, body=None):
 
 
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free port below every OS's ephemeral range (Linux from 32768, Windows and macOS from 49152): a port the
+    OS hands out for bind(0) could be taken by a parallel test's server between this check and the office's own
+    bind, which failed the real-office test with 'busy' once the dashboard's server tests joined the run
+    (SIMP-D2-241)."""
+    import random
+    for port in random.sample(range(20000, 32000), 200):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("no free port in 20000-31999")
 
 
 class _Stranger:

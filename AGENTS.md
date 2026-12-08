@@ -109,6 +109,7 @@ footer's `rules:` line names every rule file read that turn.
 | 620 | need to know where a file, hook or database lives | `docs/rules/620-file-layout.md` |
 | 630 | merge `develop` to `master`, push the brain, or decide whether to branch when unsure | `docs/rules/630-git.md` |
 | 640 | handle `PENDING FILE CANDIDATES`, archive or keep a file, add a file nothing uses yet, or see `[file-gate degraded]` | `docs/rules/640-file-sweep.md` |
+| 650 | change anything under `dashboard/` (its server, web app, launcher, extension) or how `simplex checklist marks` finds the runner | `docs/rules/650-dashboard.md` |
 
 **No hooks, no subagents.** The rule files are shared with Claude Code and describe its hooks
 and subagents. Where a rule says a hook does something, do it yourself:

@@ -68,9 +68,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
-    from ._common import REPO_ROOT as _REPO_ROOT
+    from ._common import REPO_ROOT as _REPO_ROOT, connect_db
 except ImportError:
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, connect_db
 
 HOOK = "rule_guard"
 SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
@@ -355,7 +355,7 @@ def _latest_session_start(hook_state, session_id: str):
     session_digest/session_start/recorded row in hooks.db (read-only), else the
     SessionStart stamp, else None (any recorded read counts)."""
     try:
-        con = sqlite3.connect(f"file:{Path(hook_state.DB_PATH).as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{Path(hook_state.DB_PATH).as_posix()}?mode=ro", uri=True)
         try:
             row = con.execute(
                 "SELECT created_at FROM hook_events WHERE session_id = ? AND hook = 'session_digest' "

@@ -41,11 +41,11 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any, Union
 
 try:
-    from .._common import MEMORY_DIR, row_to_dict as _base_row_to_dict, run_migrations
+    from .._common import MEMORY_DIR, row_to_dict as _base_row_to_dict, run_migrations, connect_db
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import MEMORY_DIR, row_to_dict as _base_row_to_dict, run_migrations
+    from _common import MEMORY_DIR, row_to_dict as _base_row_to_dict, run_migrations, connect_db
 
 # Database path
 DB_PATH = MEMORY_DIR / "memory.db"
@@ -118,7 +118,7 @@ def _open(path: Path):
     path = Path(path)
     existed = path.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    conn = connect_db(str(path))
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000")
@@ -235,7 +235,7 @@ def _holds_memories(path: Path) -> bool:
     if key in _combined_seen:
         return True
     try:
-        conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+        conn = connect_db(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
         try:
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'"
                             ).fetchone() is None:
@@ -976,7 +976,7 @@ def _has_v7_backup(backups: Path, fingerprint) -> bool:
     copy does not count."""
     for copy in sorted(backups.glob("*-pre-memory-v7/memory.db")):
         try:
-            other = sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True)
+            other = connect_db(f"{copy.resolve().as_uri()}?mode=ro", uri=True)
             try:
                 if tuple(other.execute(_V7_FINGERPRINT).fetchone()) == tuple(fingerprint):
                     return True
@@ -1012,7 +1012,7 @@ def _backup_before_v7(conn) -> None:
     dest = backups / f"{stamp}-pre-memory-v7" / "memory.db"
     dest.parent.mkdir(parents=True, exist_ok=True)
     conn.commit()
-    target = sqlite3.connect(str(dest))
+    target = connect_db(str(dest))
     try:
         conn.backup(target)
     finally:

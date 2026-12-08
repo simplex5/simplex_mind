@@ -111,6 +111,28 @@ def test_the_sandbox_copies_every_memory_store_and_no_path_points_outside_it(tem
 
 
 @needs_bash
+def test_the_copys_dashboard_has_no_live_data_and_no_node_modules(temp_brain):
+    """SIMP-D2-241: the runner is the brain's dashboard/ folder, so the copy carries it; its data/ (the live token
+    and marks) and web/node_modules stay behind, and `simplex checklist marks` in the copy cannot reach the live
+    runner."""
+    dash = temp_brain["brain"] / "dashboard"
+    (dash / "server").mkdir(parents=True)
+    (dash / "server" / "checklist_steps.py").write_text("def steps(text):\n    return []\n", encoding="utf-8")
+    (dash / "data" / "marks").mkdir(parents=True)
+    (dash / "data" / "token").write_text("live-token\n", encoding="utf-8")
+    (dash / "web" / "node_modules" / "pkg").mkdir(parents=True)
+    (dash / "web" / "node_modules" / "pkg" / "index.js").write_text("x\n", encoding="utf-8")
+    res, sb = _make(temp_brain, "3")
+    assert res.returncode == 0, res.stdout + res.stderr
+    copy = sb / "brain" / "dashboard"
+    assert (copy / "server" / "checklist_steps.py").is_file()
+    assert not (copy / "data").exists()
+    assert not (copy / "web" / "node_modules").exists()
+    assert (dash / "data" / "token").read_text(encoding="utf-8") == "live-token\n"
+    assert "export SIMPLEX_DASHBOARD_PORT=9" in (sb / "env.sh").read_text(encoding="utf-8")
+
+
+@needs_bash
 def test_a_projects_yaml_shape_the_edit_misses_removes_the_sandbox(temp_brain):
     """Fail closed: a project path the line edit cannot repoint (here an inline mapping) keeps a live path, so
     the sandbox is removed instead of handed out."""

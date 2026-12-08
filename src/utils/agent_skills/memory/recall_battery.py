@@ -56,6 +56,11 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import backup_db
+try:
+    from .._common import connect_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from _common import connect_db
 
 KINDS = ("miss", "should_show", "short_task", "needs_nothing")
 QUIET_KINDS = ("short_task", "needs_nothing")   # quiet when nothing outside must_show/ok_to_show is admitted
@@ -249,7 +254,7 @@ def bring_copy_to_current() -> None:
         raise ValueError("no memory.db copy in use: the live database is never migrated here")
     # A folder copy (SIMP-D1-180) is one file per store: each is migrated.
     for path in (memory_tree.folder_stores(copy) if Path(copy).is_dir() else [copy]):
-        con = sqlite3.connect(str(path))
+        con = connect_db(str(path))
         con.row_factory = sqlite3.Row          # as memory_db.get_connection runs them, without its WAL switch
         try:
             memory_db.run_migrations(con, memory_db.MIGRATIONS)
@@ -677,7 +682,7 @@ def cmd_snapshot(out) -> int:
             copy = out / f"{scope}.db" if split else out
             backup_db.backup_one(path, copy)
             # A frozen file: out of WAL mode, a read-only open leaves no -wal/-shm beside it.
-            con = sqlite3.connect(str(copy))
+            con = connect_db(str(copy))
             try:
                 con.execute("PRAGMA journal_mode=DELETE")
             finally:

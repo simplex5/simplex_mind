@@ -197,7 +197,7 @@ def _ro(path: Path) -> sqlite3.Connection:
     (SIMP-D1-180) read as one (memory_tree.read_only_db)."""
     if Path(path).is_dir():
         return memory_tree.read_only_db(path)
-    return sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+    return _common.connect_db(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
 
 
 def _copy_exists(path) -> bool:

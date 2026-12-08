@@ -47,7 +47,8 @@ try:
         get_machine_id,
         checklists_enabled_for_ticket,
     )
-    from .._common import row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations
+    from .._common import (row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations,
+                           connect_db)
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -61,7 +62,7 @@ except ImportError:
         get_machine_id,
         checklists_enabled_for_ticket,
     )
-    from _common import row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations
+    from _common import row_to_dict, PRIORITY_ORDER, PRIORITY_SQL_CASE, utc_now_db, run_migrations, connect_db
 
 VALID_TYPES = ['bug', 'feature', 'task', 'improvement', 'documentation', 'consideration']
 VALID_STATUSES = ['open', 'in_progress', 'blocked', 'pending_user_verification', 'done', 'wont_fix']
@@ -122,7 +123,7 @@ def get_connection(db_path: Path = None, target: str = None) -> sqlite3.Connecti
         db_path = get_ticket_db_path(target)
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
+    conn = connect_db(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
     # WAL: session-start digest and the per-prompt protocol_gate cadence check

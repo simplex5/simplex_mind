@@ -119,9 +119,9 @@ if sys_path_entry not in sys.path:
     sys.path.insert(0, sys_path_entry)
 
 try:
-    from ._common import run_migrations, utc_now_db
+    from ._common import run_migrations, utc_now_db, connect_db, real_db_path
 except ImportError:
-    from _common import run_migrations, utc_now_db
+    from _common import run_migrations, utc_now_db, connect_db, real_db_path
 
 TICKETS = "tickets"
 MEMORY = "memory"
@@ -158,7 +158,7 @@ def _kind_of(path: Path, side: str):
     if path.stat().st_size == 0:
         return None
     try:
-        con = sqlite3.connect(str(path))
+        con = connect_db(str(path))
         try:
             names = set(_tables(con))
         finally:
@@ -179,7 +179,7 @@ def _bring_to_current(path: Path, kind: str, side: str) -> None:
     """Migrate one copy to the current schema with the brain's own code."""
     migrations = _migrations(kind)
     latest = migrations[-1][0]
-    con = sqlite3.connect(str(path))
+    con = connect_db(str(path))
     con.row_factory = sqlite3.Row       # as ticket_db / memory_db run them
     try:
         version = con.execute("PRAGMA user_version").fetchone()[0]
@@ -775,7 +775,7 @@ MERGERS = {TICKETS: merge_tickets, MEMORY: merge_memory}
 
 def _verify(path: Path) -> None:
     """integrity_check and foreign_key_check on the merged file."""
-    con = sqlite3.connect(str(path))
+    con = connect_db(str(path))
     try:
         integrity = [r[0] for r in con.execute("PRAGMA integrity_check").fetchall()]
         if integrity != ["ok"]:
@@ -789,14 +789,14 @@ def _verify(path: Path) -> None:
 
 
 def _merge_into(result: Path, base: Path, theirs: Path, kind: str) -> None:
-    con = sqlite3.connect(str(result))
+    con = connect_db(str(result))
     con.row_factory = sqlite3.Row
     try:
         # One self-contained file: no -wal beside the result (the brain's tools
         # switch it back to WAL when they open it).
         con.execute("PRAGMA journal_mode=DELETE")
-        con.execute("ATTACH DATABASE ? AS base", (str(base),))
-        con.execute("ATTACH DATABASE ? AS theirs", (str(theirs),))
+        con.execute("ATTACH DATABASE ? AS base", (real_db_path(base),))
+        con.execute("ATTACH DATABASE ? AS theirs", (real_db_path(theirs),))
         con.execute("BEGIN")
         MERGERS[kind](con)
         con.commit()
@@ -808,7 +808,9 @@ def _merge_into(result: Path, base: Path, theirs: Path, kind: str) -> None:
 
 def _replace(result: Path, ours: Path) -> None:
     """Replace <ours> with `result` through a temp file beside it (os.replace
-    does not cross file systems)."""
+    does not cross file systems). A symlinked <ours> stays a link: the real
+    file it points at is what is replaced (SIMP-D2-236)."""
+    ours = Path(real_db_path(ours))
     fd, tmp = tempfile.mkstemp(dir=str(ours.parent), prefix=f".{ours.name}.", suffix=".merge")
     os.close(fd)
     try:
@@ -1345,8 +1347,9 @@ def setup(name: str, apply: bool = False) -> int:
 # ── Checkpoint, integrity check, pull ───────────────────────────────────────
 
 def wal_frames(db: Path) -> int:
-    """How many frames the database's -wal file holds (0: none, or no file)."""
-    wal = Path(f"{db}-wal")
+    """How many frames the database's -wal file holds (0: none, or no file).
+    Read beside the real file: a symlinked database keeps its -wal there."""
+    wal = Path(f"{real_db_path(db)}-wal")
     try:
         size = wal.stat().st_size
         if size <= 32:          # the header alone: no frame
@@ -1360,11 +1363,11 @@ def wal_frames(db: Path) -> int:
 
 def _checkpoint_one(db: Path):
     """None when the database's changes are all in the file; else why not."""
-    journal = Path(f"{db}-journal")
+    journal = Path(f"{real_db_path(db)}-journal")
     if journal.is_file() and journal.stat().st_size > 0:
         return "a write is in progress (its -journal file holds one)"
     try:
-        con = sqlite3.connect(str(db), timeout=CHECKPOINT_TIMEOUT)
+        con = connect_db(str(db), timeout=CHECKPOINT_TIMEOUT)
         try:
             busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
         finally:
@@ -1456,7 +1459,7 @@ def _integrity(db: Path):
     """None when integrity_check says ok; else what it says. Read-only: a
     file git just replaced is not written."""
     try:
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=CHECKPOINT_TIMEOUT)
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=CHECKPOINT_TIMEOUT)
         try:
             result = [r[0] for r in con.execute("PRAGMA integrity_check").fetchall()]
         finally:

@@ -27,7 +27,6 @@ import argparse
 import json
 import os
 import re
-import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +39,11 @@ except ImportError:
     import hook_state
     import memory_db
     from memory_recall import sanitize_session_id
+try:
+    from .._common import connect_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from _common import connect_db
 
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 AT_MESSAGE_SECONDS = 2   # --at: the user message must lie this close to the given time
@@ -94,7 +98,7 @@ def session_scope_at(session_id: str, created_at: str):
     db = Path(cdb.DB_PATH)
     if at is None or not session_id or not db.exists():
         return None
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
     try:
         rows = con.execute("SELECT timestamp, git_branch FROM messages WHERE session_id = ? "
                            "AND git_branch IS NOT NULL AND git_branch != ''", (session_id,)).fetchall()
