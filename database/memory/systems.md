@@ -597,7 +597,7 @@ Evidence lives only in the runner: `git_commit.py commit` refuses an added `[age
 `simplex checklist audit` and the digest's `Pending checklists:` line flag one.
 
 **Dashboard** (`dashboard/`, moved in 2026-12-05, SIMP-D2-241). The browser dashboard (`simplex-dashboard`:
-Board, Devlog, checklist runner, memory review, captures, the Chrome capture extension) was a separate repo
+Board, Devlog, Concepts, Research, checklist runner, memory review, captures, the Chrome capture extension) was a separate repo
 with its own DASH tickets; `git subtree add` brought it with its history. Its stdlib server imports its own
 checkout's brain code (`BRAIN_ROOT` is `dashboard/`'s parent, no `SIMPLEX_MIND_ROOT`); `web/dist` is committed;
 `data/` (token, marks, captures, settings) is git-ignored, and the launcher copies an old clone's `data/` once.

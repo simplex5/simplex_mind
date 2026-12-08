@@ -19,8 +19,13 @@ of tickets, memories or checklists (user decision 2026-10-16, memory #367).
   priority and status, the DASH notes as one note; a DASH ticket a SIMP ticket already covers gets a note
   there instead), note the SIMP id on each DASH ticket, carry the project's memory.db entries into
   simplex_mind memory, then delete the `simplex_dashboard` entry from projects.yaml. D2 did so on
-  2026-12-05. The old clone and the GitHub repo `simplex_dashboard` stay until every machine has moved;
-  then the user archives the GitHub repo.
+  2026-12-05, D1 on 2026-12-08 (SIMP-D1-284). The old clone and the GitHub repo `simplex_dashboard` stay
+  until every machine has moved; then the user archives the GitHub repo.
+- A machine whose old clone holds commits it never pushed merges them before anything else: fetch the old
+  clone's `develop` by its path, `git merge -X subtree=dashboard FETCH_HEAD`, keep `CLAUDE.md.ref` deleted
+  (its new text goes into this file), never hand-merge `web/dist` (rebuild it), and check with
+  `git merge-base --is-ancestor <old clone's HEAD> HEAD`. The entry leaves projects.yaml last: a DASH ticket
+  id, a DASH-M memory id and an old memory number resolve only while it is registered.
 
 ## Stack
 
