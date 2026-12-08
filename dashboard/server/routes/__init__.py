@@ -40,6 +40,10 @@
     devlog      GET /api/devlog (each project's changes since its last build and its known issues, derived from
                 its tickets.db through ticket_db), PUT /api/devlog/build (the build mark in data/settings.json;
                 DASH-D2-003)
+    concepts    GET /api/concepts, /api/concepts/:project/:path (each project's concepts/**/*.md, read only
+                through the docs index; DASH-D1-080)
+    research    GET /api/research, /api/research/:project/:path (each project's research/**/*.md and *.html, read
+                only through the docs index; DASH-D1-082)
     board_profiles
                 GET, POST /api/board-profiles, PATCH, DELETE /api/board-profiles/:id (the Board's saved
                 filter profiles in data/board-profiles.json, this repo's own state; DASH-D1-065)
@@ -62,6 +66,6 @@ from hooks.db on a read-only connection.
 """
 
 from server.routes import (  # noqa: F401
-    board_profiles, captures, checklist_write, checklists, devlog, docs, goals, health, issues, memory, memory_review,
-    notes, overview, projects, rounds, sessions, settings, tickets, verify,
+    board_profiles, captures, checklist_write, checklists, concepts, devlog, docs, goals, health, issues, memory,
+    memory_review, notes, overview, projects, research, rounds, sessions, settings, tickets, verify,
 )
