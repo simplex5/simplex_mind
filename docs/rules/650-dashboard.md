@@ -58,8 +58,8 @@ of tickets, memories or checklists (user decision 2026-10-16, memory #367).
    memories #369, #372). SQL the server writes itself (the memory search) opens read-only
    (`mode=ro`). Apart from those brain migrations, reads never write rows, access bookkeeping
    or files. The Concepts page (DASH-D1-080) reads each registered project's `concepts/**/*.md`
-   through the docs index (`server/routes/concepts.py`) and never writes one; its reader draws a
-   ```concept-map fenced block as a node map (`web/src/concepts/conceptMap.ts` documents the line format;
+   through the docs index (`server/routes/concepts.py`) and never writes one; its reader draws a fenced
+   block of language `concept-map` as a node map (`web/src/concepts/conceptMap.ts` documents the line format;
    the user rejected a text diagram on 2026-11-18), and Docs shows the same block as code. The Research page
    (DASH-D1-082) reads each registered project's `research/**/*.md` and `research/**/*.html` the same way
    (`server/routes/research.py`; any other file there, a PDF or a spreadsheet, is left out by the globs) and
