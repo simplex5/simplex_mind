@@ -36,6 +36,10 @@ Multi-step tasks, above all hardware, networking, builds and unfamiliar tooling:
 time. Per step: what it does in plain language, the exact command, what success and failure look
 like. Wait for the user to confirm the result before the next step.
 
+Work left running when a turn ends: wait on the job's process id or on a done-marker the job
+writes, never on a name search (`pgrep -f` matches the waiting command itself). Unattended work
+always has a second, timed wake-up that depends on no job.
+
 The user refers to a past conversation that is not in context: search conversation history first
 (Conversation History). Never search the repo to guess what they meant. No record there is a
 memory-system bug: tell the user at once.
