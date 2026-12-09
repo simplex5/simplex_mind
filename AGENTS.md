@@ -485,11 +485,10 @@ the agent that launched it carries none. The footer is a fenced code block:
 ```
 ---
 current mode: quick (default) - I build it now, asking first only when it changes what you do; your word closes it.
-  instruction:
-    modes:
-      careful: your task is reviewed with a checklist (old simplex_mind workflow)
-      debug: claude finds the cause and shows you before changing anything
-      talk: answer only, no changes
+  mode instruction:
+    careful: your task is reviewed with a checklist (old simplex_mind workflow)
+    debug: claude finds the cause and shows you before changing anything
+    talk: answer only, no changes
 status:
   branch: on develop / created feature/PROJ-L1-NNN
   commit: <message> / no commit - <reason>
@@ -510,8 +509,8 @@ status:
     that announces it, also when that reply only asks a question; never only in `notes`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
-- **instruction** opens with the line `modes:` and nothing after it, then lists the three modes
-  that are not the current one, with these words: `quick: claude builds it now, asking first
+- **mode instruction** is the line `mode instruction:` with nothing after it; under it come the three
+  modes that are not the current one, one per line, with these words: `quick: claude builds it now, asking first
   only when it changes what you do; your word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
 - **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
