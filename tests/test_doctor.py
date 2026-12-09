@@ -34,6 +34,8 @@ def _no_machine_probes(monkeypatch):
     monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed=False))   # no real gh call
     monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
     monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
+    import pixelbrowse
+    monkeypatch.setattr(pixelbrowse, "status", lambda: (False, "stubbed"))   # no real PATH or browser scan
 
 
 def test_bare_root_is_fresh_clone(fake_repo):
@@ -868,7 +870,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 37   # SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert len(doctor.CHECKS) == 38   # SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 

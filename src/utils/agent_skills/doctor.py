@@ -1360,7 +1360,7 @@ def _tree_upkeep_state(root: Path) -> dict:
 def check_memory_tree(root: Path) -> dict:
     """The memory tree on this machine (SIMP-L3-044 item 3, SIMP-D1-147): the
     weekly memory sweep builds it once memory_tree.TREE_BUILD_READY, files
-    every new memory and grows it. WARN when it should be built and is not,
+    every new memory and reports what waits in unsorted. WARN when it should be built and is not,
     when memories stay unplaced on a built tree (those of a scope projects.yaml
     does not register are named, not warned about), or when the last upkeep
     recorded an error. Read-only; a missing memory.db is check_memory_db's."""
@@ -1607,6 +1607,17 @@ def check_local_ci(root: Path) -> dict:
                    "gh not found / not logged in — simplex ci cannot report; run: gh auth login", problem)
 
 
+def check_pixelbrowse(root: Path) -> dict:
+    """The pixelbrowse skill's tools (SIMP-L3-083): pixelshot and a browser. Optional,
+    so a machine without them gets INFO, never a warning."""
+    try:
+        from . import pixelbrowse
+    except ImportError:
+        import pixelbrowse
+    ready, detail = pixelbrowse.status()
+    return _result("pixelbrowse", OK if ready else INFO, detail)
+
+
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
@@ -1645,6 +1656,7 @@ CHECKS = [
     check_project_repos,
     check_project_db_git,
     check_master_develop_only,
+    check_pixelbrowse,
 ]
 
 

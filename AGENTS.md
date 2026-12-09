@@ -243,7 +243,7 @@ The agent launches in simplex_mind; most work happens in the active project.
 ```bash
 python3 src/utils/agent_skills/memory/memory_write.py \
     --content "..." --type <fact|preference|event|insight|task|relationship|decision> \
-    --importance <1-10> [--ticket PROJ-L1-042] [--scope you|<project>] [--supersedes <ID>]
+    --importance <1-10> --path <group> [--ticket PROJ-L1-042] [--scope you|<project>] [--supersedes <ID>]
 python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
 python3 src/utils/agent_skills/memory/memory_read.py --id <ID>      # confirms a write landed
 ```
@@ -252,6 +252,10 @@ python3 src/utils/agent_skills/memory/memory_read.py --id <ID>      # confirms a
 - A write takes the session's scope (the active project, else `simplex_mind`). `--scope you` is for
   rules about how the user works.
 - A refused near-duplicate names its exits; use `--supersedes <ID>` when the new fact replaces the old.
+- `--path` names the memory's group. A write without it is refused and lists the scope's groups: pick
+  the one the memory is about; when none fits, `<scope>/unsorted`, and tell the user which new group
+  you would propose.
+- Something that stays true (a shipped system, where a thing lives) is a `fact`, never an `event`.
 
 **Write a memory immediately when:**
 1. The user corrects your approach or states a preference.
@@ -572,7 +576,8 @@ These work on simplex_mind's repo only; a project repo takes native git.
 - **`master` and `develop` are the only brain branches pushed, and both stay project-free.** Never
   merge a project branch into them or let a project registration land on them.
 - **The statusline script** has two copies, `scripts/statusline.sh` and `~/.claude/statusline.sh`;
-  an edit to either is copied to the other.
+  an edit to either is copied to the other. The Antigravity CLI port is `scripts/agy_statusline.sh`
+  (live copy `~/.gemini/antigravity-cli/statusline.sh`).
 - **After every `git pull` that brings major changes into master:** offer to update project
   branches, and always ask the user which ones. Never merge into a project branch unprompted.
 

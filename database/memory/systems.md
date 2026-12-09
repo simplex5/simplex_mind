@@ -95,7 +95,7 @@ implementer/verifier from sonnet to opus. Current pins (synced to frontmatter
 2026-11-04, SIMP-D1-200; no agent runs at xhigh or max, by user decision): implementer-s/-m/-l (haiku/high, opus/medium, opus/high; the brain's own code from a brief file, runs pytest and ruff, never commits; one family since SIMP-D1-085), project-implementer-s/-m/-l (same three pins; a project's own code, no engine tools, never commits), rechecker (haiku/high: re-checks a fix round, each finding ADDRESSED or NOT, read-only),
 verifier (haiku/high since 2026-11-02, SIMP-D1-195; opus/high from 2026-10-21, SIMP-D2-191: develop's generic verifier, checks work and runs checklist-pass steps in a sandbox with evidence, never fixes, no engine tools),
 code-reviewer-m/-l (opus/medium, claude-fable-5-2/low since SIMP-D1-212; read-only diff review, -l also the final review of an L ticket), scribe
-(haiku/high since 2026-11-02, SIMP-D1-195, was opus/low; record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), researcher (haiku/high since 2026-11-02, SIMP-D1-195, was opus/medium; sourced lookups), price-checker (haiku/low since 2026-11-12, SIMP-D1-239, the one named exception to Haiku-never-below-high: copies quotes from a market-data MCP's read-only quote tool into a file, never an order tool; tools Read, Write until a quote tool is named). The switch follows the model x effort benchmark (SIMP-D1-190): Haiku 5.5 high scored 0.98 against Opus high 0.99 on 15 single-answer tasks. All project-agnostic per the framework guardrail.
+(haiku/high since 2026-11-02, SIMP-D1-195, was opus/low; record-keeping through the CLI tools: tickets, memory, checklists; since 2026-10-13, SIMP-D1-079, also document edits and other mechanical changes a brief specifies exactly), researcher (haiku/high since 2026-11-02, SIMP-D1-195, was opus/medium; sourced lookups; since 2026-12-03 Bash for the pixelbrowse runner only, SIMP-L3-083), price-checker (haiku/low since 2026-11-12, SIMP-D1-239, the one named exception to Haiku-never-below-high: copies quotes from a market-data MCP's read-only quote tool into a file, never an order tool; tools Read, Write until a quote tool is named). The switch follows the model x effort benchmark (SIMP-D1-190): Haiku 5.5 high scored 0.98 against Opus high 0.99 on 15 single-answer tasks. All project-agnostic per the framework guardrail.
 gameplay-implementer, playtest-verifier and game-designer left develop in plan step C13b (SIMP-D2-191, 2026-10-21):
 they are the Unity project's roles, generated from its manifest as `<project>--<name>`. The
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
@@ -258,6 +258,15 @@ memories): on a built tree every write is filed as it is made (best node at 0.60
 `<scope>/unsorted`), and the weekly memory sweep runs the tree upkeep (`simplex memory tree
 maintain`): files leftovers, grows new nodes out of unsorted, and builds a machine's first tree on
 its own: `TREE_BUILD_READY` is set since SIMP-D1-172, which made the battery's V3 at floor 0.55 live recall's setting; since SIMP-D1-173 live recall is the battery's V6 (V3 at 0.55, where one word alone no longer lights a node, and a memory carrying the situation's words wins back its node's full lighting in step with text^`RESTORE_POWER` 1.5, and a memory's score falls in step when its own words carry under `MIN_TEXT` 0.1 of the situation).
+The writer names the group since 2026-12-07 (SIMP-L3-090, the user's decision after about half of L3's
+automatically filed memories were found under an unrelated group: the filing score has a floor near
+0.6, so the 0.60 bar almost never sent a write to unsorted): `memory_write.py` refuses a write with no
+`--path` and lists the scope's groups, the agent picks one or `<scope>/unsorted`; writes with nobody to
+choose (the dashboard, `simplex distill --approve`, the weekly file step) are still filed by score.
+The weekly upkeep adds no group to a built tree since the same day (`GROW_ADDS_NODES` False): it reports
+the groups of alike memories waiting in unsorted (`WAITING` lines of `simplex memory tree maintain`), a
+write that lands in an unsorted holder where such a group waits says so, and an agent proposes the name to the user.
+A machine's first tree is still built and named automatically.
 Hardened 2026-09-05 (SIMP-D2-070): the v2
 rebuild migration runs in one `BEGIN IMMEDIATE` transaction with a row-presence assertion
 and recovers remnants left by the earlier non-atomic version (found by the security review
@@ -640,6 +649,18 @@ no warning); it also flags a brain edit in hooks.db
 every reply in a brain session, and after a reply that edited a brain file in a project session (the
 flag is cleared only after doctor ran), and
 prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - <checks>; run simplex doctor]`.
+
+**pixelbrowse skill (SIMP-L3-083, 2026-12-03):** a brain skill (`.claude/skills/pixelbrowse/`) that reads a
+web page or PDF as screenshots: `src/utils/agent_skills/pixelbrowse.py` runs `pixelshot` from PixelRAG
+(StarTrail-org, Apache-2.0), installed per machine with `uv tool` pinned to an upstream commit (PyPI's 0.4.0
+captures only the first screen of Wikipedia-like pages), with 1568-px strips and PDFs at 120 dpi, into the
+ticket's `.work/<ID>/pixelbrowse/`. It finds Playwright's browser itself (pixelshot's own search misses the
+current macOS layout). For layout-heavy pages and sessions with no web-fetch agent; about 2.5x the tokens of a
+page's text, far below its raw HTML. Doctor's `pixelbrowse` line is INFO when the tools are not installed.
+Since 2026-12-03 it also saves each web page's text as `text.md` beside the strips (`--no-text` skips it):
+a sticky header or cookie banner is drawn on every strip and hides what lies under it (SIMP-L3-083 F1, seen on
+xometry.com).
+PixelRAG's visual search index is not used.
 
 ---
 

@@ -25,9 +25,10 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── agents/                        ← one file per subagent, the only place a model or effort is set (never xhigh or max; Haiku never below high, except price-checker at low; rule 420); plus verifier and researcher; Explore and Plan pin the built-in agents; a project's own agents are generated as <project>--<name>
 │   ├── skills/delegated-work/         ← the delegated-work procedure and its three brief templates
 │   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
-│   └── skills/checklist-authoring/    ← the Checklist Authoring Protocol, 16 rules
+│   ├── skills/checklist-authoring/    ← the Checklist Authoring Protocol, 16 rules
+│   └── skills/pixelbrowse/            ← read a web page or PDF as screenshots (runner: src/utils/agent_skills/pixelbrowse.py)
 ├── tests/                             ← pytest, hermetic: temp databases; a run fails if a test creates a *.db under database/
-├── scripts/                           ← bootstrap.sh (initialize, every OS), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh (reference copy; CLAUDE.md, Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
+├── scripts/                           ← bootstrap.sh (initialize, every OS), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), statusline.sh and agy_statusline.sh (reference copies; CLAUDE.md, Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
 ├── office/                            ← the agent office page: src/ (React), public/ (images), dist/ (committed build; Node only to rebuild)
 ├── dashboard/                         ← the browser dashboard (rule 650): server/ (stdlib Python, tests in pytest), web/ (React; dist/ committed), bin/simplex-dashboard, extension/, design/; data/ git-ignored
 ├── testing/                           ← manual-test checklists by day (develop only; merge-master strips it)
@@ -54,6 +55,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── tickets/                       ← ticket tools; pretooluse_gate.py is the ticket-gate hook; closure guard, findings and merge in ticket_db.py
     ├── conversation/                  ← history tools; conversation_ingest.py is the Stop hook and the cron job
     ├── project_relay/                 ← the project hook relay: claude_code.py is the hook entry, generated.py reads database/generated.json
+    ├── pixelbrowse.py                 ← the pixelbrowse skill's runner: pixelshot with a browser found on every OS
     ├── file_sweep.py                  ← `simplex files`: which files nothing uses, the weekly queue, the archive mover (rule 640)
     ├── evidence_capture.py            ← PostToolUse hook: edits, test, lint and build runs, commits, rule-file reads → hooks.db
     ├── verification_stop.py           ← Stop hook: [verify-gate] when code edits outlive the last passing test run

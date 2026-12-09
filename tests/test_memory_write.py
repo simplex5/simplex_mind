@@ -503,13 +503,14 @@ def test_brain_write_files_under_its_own_nodes_only_on_a_project_branch(tree_env
 
 
 def test_below_the_floor_files_under_unsorted_and_reuses_it(tree_env, monkeypatch, capsys):
+    """A library write (no agent to name the group, e.g. the dashboard) is still filed by file_auto."""
     tree_env.tree.add_node("simplex_mind/tools", description="bench vise")
-    _main(monkeypatch, "--scope", "simplex_mind", "--content", "the bench clamp needs a soft jaw")
-    out, err = capsys.readouterr()   # 1 of 4 terms: 0.25, below the floor
+    r0 = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="simplex_mind", log_to_file=False)
+    err = capsys.readouterr().err   # 1 of 4 terms: 0.25, below the floor
     floor = f"{tree_env.tree.SUGGEST_MIN_SCORE:.2f}"
     assert f"FILED under simplex_mind/unsorted (auto, no group scored {floor} or more)\n" == err
     assert "SUGGEST" not in err
-    first = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    first = r0["db_result"]["entry"]["id"]
     assert tree_env.tree.links_of(first) == ["simplex_mind/unsorted"]
     node_id = _node_id(tree_env, "simplex_mind/unsorted")
     r = memory_write.write_to_memory("anodized hinge pins rattle", scope="simplex_mind", log_to_file=False)
@@ -526,13 +527,13 @@ def test_below_the_floor_files_under_unsorted_and_reuses_it(tree_env, monkeypatc
     assert refused["error"] == "Refused: --path simplex_mind/nope: no active node 'simplex_mind/nope'. Nearest nodes: none"
 
 
-def test_no_path_on_a_built_tree_files_under_the_best_node(tree_env, monkeypatch, capsys):
+def test_library_write_with_no_path_on_a_built_tree_files_under_the_best_node(tree_env, monkeypatch, capsys):
     tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
     tree_env.tree.add_node("simplex_mind/rules", description="house rules")
-    _main(monkeypatch, "--scope", "simplex_mind", "--content", "the bench clamp needs a soft jaw")
-    out, err = capsys.readouterr()
+    result = memory_write.write_to_memory("the bench clamp needs a soft jaw", scope="simplex_mind",
+                                          log_to_file=False)
+    err = capsys.readouterr().err
     assert err == "FILED under simplex_mind/tools (auto, 0.75)\n"
-    result = json.loads(out[out.index("{"):])
     assert result["tree"]["auto"] == {"path": "simplex_mind/tools", "score": 0.75}
     assert "suggest" not in result["tree"]
     new_id = result["db_result"]["entry"]["id"]
@@ -679,3 +680,158 @@ def _rows_links(env):
         return conn.execute("SELECT * FROM memory_node_links").fetchall()
     finally:
         conn.close()
+
+
+# --- the writer names the group (SIMP-L3-090) ---
+
+def test_cli_write_with_no_path_is_refused_and_lists_the_groups_without_scores(tree_env, tmp_path, monkeypatch,
+                                                                              capsys):
+    """Reproduces the report: 'the bench clamp' scored 0.75 against tools and was filed there unasked."""
+    monkeypatch.setattr(memory_write, "LOGS_DIR", tmp_path / "logs")
+    tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
+    tree_env.tree.add_node("simplex_mind/rules", description="house   rules " + "x" * 200)
+    tree_env.tree.add_node("simplex_mind/rules/replies", description="reply format")
+    tree_env.tree.add_node("simplex_mind/rules-old")
+    tree_env.tree.add_node("simplex_mind/unsorted", description="holder", allow_similar=True)
+    tree_env.tree.add_node("alpha/fab", description="another scope")
+    before = _count(tree_env)
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--scope", "simplex_mind", "--type", "event", "--content",
+                                     "the bench clamp needs a soft jaw"])
+    with pytest.raises(SystemExit) as e:
+        memory_write.main()
+    out, err = capsys.readouterr()
+    assert e.value.code == 1 and err == ""            # no FILED, no NOTE, no duplicate warning
+    lines = out.splitlines()
+    assert lines[0] == ("ERROR Refused: no --path. The writer names the memory's group; nothing was written. "
+                        "Groups of scope simplex_mind:")
+    cut = "house rules " + "x" * (memory_write.GROUP_DESC_CHARS - 15) + "..."
+    assert lines[1:5] == [f"  simplex_mind/rules: {cut}", "  simplex_mind/rules/replies: reply format",
+                          "  simplex_mind/rules-old", "  simplex_mind/tools: bench clamp jaws"]   # tree order
+    assert lines[5] == ("Run the command again with --path <group>. When no group fits: --path "
+                        "simplex_mind/unsorted, and tell the user which new group you would propose.")
+    assert "0.75" not in out and "alpha/fab" not in out and "  simplex_mind/unsorted" not in out
+    assert _count(tree_env) == before and _rows_links(tree_env) == []
+    assert not (tmp_path / "logs").exists()            # a refused write leaves no daily-log line
+
+
+def test_cli_unsorted_exit_works_when_the_scope_has_no_unsorted_node_yet(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("alpha/fab", description="bench clamp jaws")
+    _main(monkeypatch, "--scope", "alpha", "--content", "anodized hinge pins rattle", "--path", "alpha/unsorted")
+    out, err = capsys.readouterr()
+    assert "OK linked under alpha/unsorted\n" in out and err == ""
+    new_id = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    assert tree_env.tree.links_of(new_id) == ["alpha/unsorted"]
+    with pytest.raises(SystemExit):   # only the write scope's own holder is made
+        _main(monkeypatch, "--scope", "alpha", "--content", "brass shims creep", "--path", "simplex_mind/unsorted")
+    assert "no active node 'simplex_mind/unsorted'" in capsys.readouterr().out
+
+
+def test_cli_write_in_a_scope_with_no_topic_group_needs_no_path(tree_env, monkeypatch, capsys):
+    """A tree built for another scope: alpha has no group to choose from, so the write goes to its holder."""
+    tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
+    _main(monkeypatch, "--scope", "alpha", "--content", "the bench clamp needs a soft jaw")
+    out, err = capsys.readouterr()
+    assert err.startswith("FILED under alpha/unsorted (auto, ")
+    _main(monkeypatch, "--scope", "alpha", "--content", "anodized hinge pins rattle")   # holder only: still none
+    assert capsys.readouterr().err.startswith("FILED under alpha/unsorted (auto, ")
+
+
+def test_cli_supersede_of_an_entry_with_no_link_in_the_scope_needs_a_path(tree_env, monkeypatch, capsys):
+    tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
+    old = tree_env.add_entry("the bench clamp jaw is steel", scope="simplex_mind")["entry"]["id"]
+    with pytest.raises(SystemExit):
+        _main(monkeypatch, "--content", "the bench clamp jaw is now soft", "--supersedes", old)
+    assert "Refused: no --path." in capsys.readouterr().out
+    assert tree_env.get_entry(old)["entry"]["is_active"] and tree_env.get_entry(old)["entry"]["superseded_by"] is None
+    _main(monkeypatch, "--content", "the bench clamp jaw is now soft", "--supersedes", old,
+          "--path", "simplex_mind/tools")
+    new_id = tree_env.get_entry(old)["entry"]["superseded_by"]
+    assert tree_env.tree.links_of(new_id) == ["simplex_mind/tools"]
+
+
+def test_path_refusal_fails_open(tree_env, monkeypatch):
+    tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
+    assert memory_write.path_refusal("simplex_mind").startswith("Refused: no --path.")
+
+    def boom():
+        raise RuntimeError("tree unreadable")
+    monkeypatch.setattr(tree_env.tree, "tree_built", boom)
+    assert memory_write.path_refusal("simplex_mind") is None
+
+
+def test_cli_notes_an_event_and_a_preference_outside_you(tree_env, monkeypatch, capsys):
+    _main(monkeypatch, "--scope", "simplex_mind", "--type", "event", "--content", "shipped the bench clamp jig")
+    out, err = capsys.readouterr()
+    eid = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    assert err == ("NOTE type event: it leaves recall after 14 days and is proposed for retirement after 45. "
+                   "Something that stays true (a shipped system, where a thing lives) is a fact: write it again, "
+                   f"worded as what is true now, with --type fact --supersedes {eid} (the same words again are "
+                   "refused)\n")
+    _main(monkeypatch, "--scope", "alpha", "--type", "preference", "--content", "the user wants answers as tables")
+    out, err = capsys.readouterr()
+    pid = json.loads(out[out.index("{"):])["db_result"]["entry"]["id"]
+    assert err == ("NOTE scope alpha: a preference about how the user works in every project belongs in scope "
+                   f"you: write it again, worded as a rule that holds everywhere, with --supersedes {pid} "
+                   "--scope you --path you/<group> (the same words again are refused)\n")
+    _main(monkeypatch, "--scope", "you", "--type", "preference", "--content", "the user wants short replies")
+    _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "the jig lives in drawer two")
+    assert capsys.readouterr().err == ""
+
+
+def test_supersede_with_the_same_words_is_refused_not_passed_off_as_a_write(tree_env, monkeypatch, capsys):
+    """Seen on a copy of L3's memory.db: the retype the NOTE asked for answered success and changed nothing."""
+    old = tree_env.add_entry("shipped the bench clamp jig", entry_type="event", scope="simplex_mind")["entry"]["id"]
+    with pytest.raises(SystemExit) as e:
+        _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "shipped the bench clamp jig",
+              "--supersedes", old)
+    assert e.value.code == 1
+    assert capsys.readouterr().out == (f"ERROR Duplicate content already exists: the new text is word for word "
+                                       f"that of {old}; a supersede needs changed wording. Nothing was written\n")
+    kept = tree_env.get_entry(old)["entry"]
+    assert kept["type"] == "event" and kept["is_active"] and kept["superseded_by"] is None
+    _main(monkeypatch, "--scope", "simplex_mind", "--type", "fact", "--content", "the bench clamp jig is in use",
+          "--supersedes", old)
+    new_id = tree_env.get_entry(old)["entry"]["superseded_by"]
+    assert tree_env.get_entry(new_id)["entry"]["type"] == "fact"
+
+
+def test_supersede_with_a_path_keeps_the_inherited_group_too(tree_env, monkeypatch, capsys):
+    """--path adds a group to a superseding write; it does not move it (rule 310 says so)."""
+    tree_env.tree.add_node("simplex_mind/tools")
+    tree_env.tree.add_node("simplex_mind/rules")
+    old = tree_env.add_entry("the bench clamp jaw is steel", scope="simplex_mind")["entry"]["id"]
+    tree_env.tree.link(old, "simplex_mind/tools")
+    _main(monkeypatch, "--content", "the bench clamp jaw is now soft", "--supersedes", old,
+          "--path", "simplex_mind/rules")
+    new_id = tree_env.get_entry(old)["entry"]["superseded_by"]
+    assert sorted(tree_env.tree.links_of(new_id)) == ["simplex_mind/rules", "simplex_mind/tools"]
+
+
+def test_cli_notes_a_group_waiting_in_unsorted_and_stays_quiet_on_a_mixed_pile(tree_env, monkeypatch, capsys):
+    """A scope with no group files every write to its holder: a count alone would print on every one."""
+    tree_env.tree.add_node("simplex_mind/tools", description="bench clamp jaws")
+    waiting = []
+    monkeypatch.setattr(memory_write, "_waiting_groups", lambda scope: [g for g in waiting if g["scope"] == scope])
+    for text in ("anodized hinge pins rattle", "brass shims creep under load",
+                 "the lathe chuck key hangs by the door", "the granite plate is covered at night"):
+        _main(monkeypatch, "--scope", "simplex_mind", "--content", text, "--path", "simplex_mind/unsorted")
+        assert capsys.readouterr().err == ""           # four unlike memories: nothing waits, nothing said
+    waiting.append({"scope": "simplex_mind", "memories": ["SIMP-M-T9-001", "SIMP-M-T9-002", "SIMP-M-T9-003"],
+                    "terms": ["hinge", "pin", "rattle", "anodized", "shim"]})
+    waiting.append({"scope": "alpha", "memories": ["ALPH-M-T9-001"], "terms": ["weld"]})
+    _main(monkeypatch, "--scope", "simplex_mind", "--content", "hinge pins rattle less when greased",
+          "--path", "simplex_mind/unsorted")
+    assert capsys.readouterr().err == (
+        "NOTE simplex_mind/unsorted: 1 group(s) of alike memories wait for a name, none is added automatically: "
+        "SIMP-M-T9-001 SIMP-M-T9-002 SIMP-M-T9-003 (about: hinge, pin, rattle, anodized). Propose a group name "
+        "for each to the user\n")
+    _main(monkeypatch, "--scope", "simplex_mind", "--content", "the soft jaw is aluminium",
+          "--path", "simplex_mind/tools")
+    assert capsys.readouterr().err == ""               # a write filed under a group says nothing
+
+    def boom(scope):
+        raise RuntimeError("upkeep unreadable")
+    monkeypatch.setattr(memory_write, "_waiting_groups", boom)
+    _main(monkeypatch, "--scope", "simplex_mind", "--content", "the surface gauge lives in drawer four",
+          "--path", "simplex_mind/unsorted")
+    assert capsys.readouterr().err == ""               # the note never breaks a write

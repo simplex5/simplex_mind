@@ -37,8 +37,17 @@ works inside is in `src/utils/agent_skills/manifest.md` (look it up, do not read
 
 ```bash
 python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
-    --type <fact|preference|event|insight|task|relationship|decision> --importance <1-10> [--ticket PROJ-L1-042]
+    --type <fact|preference|event|insight|task|relationship|decision> --importance <1-10> --path <group> \
+    [--ticket PROJ-L1-042]
 ```
+
+- `--path <group>` names the memory's group in the memory tree (below). A write without it is refused,
+  nothing written, and lists the scope's groups.
+- `event` is for something whose value passes: recall drops an event after 14 days and the weekly sweep
+  proposes it for retirement after 45. A shipped system, or where a thing lives, is a `fact`. The write
+  prints a `NOTE` on every event.
+- A preference about how the user works in every project goes to `--scope you`; one written in another
+  scope prints a `NOTE`.
 
 - `--type note` goes to the daily log only, never to memory.db, and is never recalled. Use a real type.
 - Check that a write landed with `memory_read.py --id <ID>` or a search, never by grepping
@@ -60,7 +69,8 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
 
 ## Supersede, retire, restore
 
-- A fact that replaces an earlier one: `--supersedes <ID>`. The old row closes in the same write. With no
+- A fact that replaces an earlier one: `--supersedes <ID>`. The old row closes in the same write. The new
+  text must differ from the old: the same words again are refused, nothing written. With no
   `--scope` the new one takes the old one's scope; with `--scope` it may move, except out of a
   `commit_db` project's store into one that is not synced (refused; write it in the project's scope).
 - A fact that stopped being true: `simplex memory retire <ID> --reason "..."`.
@@ -73,13 +83,25 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
 ## The memory tree
 
 - Memories hang under context nodes (`<scope>/<context>/<sub-context>`, at most three levels below the
-  scope root). No person and no agent sorts them: each write is filed automatically and prints
-  `FILED under <path> (auto, …)`; below a 0.60 match it goes to `<scope>/unsorted`.
-  `memory_write.py --path <node>` overrides it (repeatable, checked before the write). A memory links
-  only under its own scope's nodes.
+  scope root). A memory links only under its own scope's nodes.
+- **The agent that writes a memory names its group** (`memory_write.py --path <group>`, repeatable,
+  checked before the write). Without `--path` the write is refused and prints the scope's groups with
+  their descriptions. Pick by what the memory is about, never by which words it shares with a
+  description. When no group fits: `--path <scope>/unsorted`, and tell the user which new group you
+  would propose; add one only on their word (`simplex memory tree add <scope>/<slug> --desc "..."`).
+- No `--path` is needed when the scope has no group yet (the write goes to `<scope>/unsorted`), or
+  when the write supersedes a memory already filed in that scope: it inherits that group. `--path` on
+  such a write adds a second group, it does not move it; to move a memory: `simplex memory tree link
+  <ID> <group>`, then `simplex memory tree unlink <ID> <old group>`.
+- A write filed under `<scope>/unsorted` prints a `NOTE` when 3 or more alike memories wait there,
+  with their ids: propose a group name for them to the user.
+- Writes with nobody to choose (the dashboard, `simplex distill --approve`, the weekly upkeep's file
+  step) are still filed by similarity score: best node at 0.60 or more, else `<scope>/unsorted`,
+  printed as `FILED under <path> (auto, …)`. About half of those land in an unrelated group.
 - The weekly memory sweep does the upkeep (`simplex memory tree maintain` runs it now): files what is
-  unplaced, grows new nodes out of 3 or more alike memories in `unsorted`, and builds a machine's first
-  tree. Nothing is deleted; a merged node is deactivated.
+  unplaced and builds a machine's first tree. It adds no group to a built tree: it lists each set of 3
+  or more alike memories in `unsorted` as a `WAITING <scope>: <ids> (about: <words>)` line, for an
+  agent to propose a name to the user. Nothing is deleted; a merged node is deactivated.
 - `simplex memory tree` manages nodes (`show`, `add`, `move`, `merge`, `link`, `unlink`, `keywords`).
   `show`, `keywords`, `draft` and `apply` take `--db <copy>` and refuse the live database.
 - `simplex memory battery` replays labelled recall cases under named scoring settings on such a copy, so

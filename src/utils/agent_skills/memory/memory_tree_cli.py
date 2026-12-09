@@ -150,6 +150,8 @@ def _maintain(args) -> int:
         print(json.dumps(result, default=str))
     else:
         print(f"{'OK' if result['success'] else 'ERROR'} {result['summary']}")
+        for group in result.get("waiting", []):   # no group is added here: an agent proposes a name to the user
+            print(f"  WAITING {group['scope']}: {' '.join(group['memories'])} (about: {', '.join(group['terms'])})")
         for error in result["errors"]:
             print(f"  {error}")
     return 0 if result["success"] else 1

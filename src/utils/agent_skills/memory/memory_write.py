@@ -182,6 +182,82 @@ def check_paths(paths: List[str], content: str, scope: Optional[str]) -> Optiona
     return None
 
 
+GROUP_DESC_CHARS = 140     # a group's description in the no---path refusal is cut to this
+GROUP_DESC_SHORT = 60      # ...and to this on a scope with more than GROUPS_LONG_LIST groups
+GROUPS_LONG_LIST = 40
+
+
+def _groups(write_scope: str) -> List[tuple]:
+    """The scope's topic groups, [(path, description)] in tree order: every
+    active node below the scope root except its unsorted holder."""
+    rows = _memory_tree.memory_db.read_scopes(
+        [write_scope], "SELECT path, description FROM memory_nodes WHERE is_active = 1 "
+                       "AND parent_path IS NOT NULL AND scope = ?", [write_scope])
+    groups = [(r["path"], r["description"] or "") for r in rows if not _memory_tree.is_unsorted(r["path"])]
+    return sorted(groups, key=lambda g: g[0].split("/"))
+
+
+def path_refusal(scope: Optional[str], supersedes=None) -> Optional[str]:
+    """The refusal for a write with no --path (SIMP-L3-090, user decision
+    2026-12-07): the writer names the memory's group, because filing by
+    similarity score put about half of new memories under an unrelated group.
+    The message lists the scope's groups in tree order with their
+    descriptions and no score, and names the unsorted exit. None, the write
+    goes on: the tree is not built or the scope is not registered (file_auto
+    links nothing either), the scope has no topic group yet (the write goes to
+    its unsorted holder, where the weekly upkeep grows groups), or the write
+    supersedes an entry linked in this scope (it inherits those links). Any
+    failure reads as None: the write is never blocked by a broken tree."""
+    if _memory_tree is None:
+        return None
+    try:
+        write_scope = resolve_scope(scope) or BRAIN_SCOPE
+        if not _memory_tree.tree_built() or write_scope not in _memory_tree.known_scopes():
+            return None
+        groups = _groups(write_scope)
+        if not groups:
+            return None
+        if supersedes is not None:
+            try:
+                from .memory_db import resolve_id
+            except ImportError:
+                from memory_db import resolve_id
+            stored = resolve_id(supersedes)
+            if stored and any(p.split("/")[0] == write_scope for p in _memory_tree.links_of(stored)):
+                return None
+        cut = GROUP_DESC_SHORT if len(groups) > GROUPS_LONG_LIST else GROUP_DESC_CHARS
+        lines = []
+        for path, desc in groups:
+            desc = " ".join(desc.split())
+            if len(desc) > cut:
+                desc = desc[:cut - 3].rstrip() + "..."
+            lines.append(f"  {path}: {desc}" if desc else f"  {path}")
+        unsorted = f"{write_scope}/{_memory_tree.UNSORTED}"
+        return (f"Refused: no --path. The writer names the memory's group; nothing was written. "
+                f"Groups of scope {write_scope}:\n" + "\n".join(lines) +
+                f"\nRun the command again with --path <group>. When no group fits: --path {unsorted}, "
+                f"and tell the user which new group you would propose.")
+    except Exception:
+        return None
+
+
+def _ensure_unsorted(paths: List[str], scope: Optional[str]) -> None:
+    """Add the write scope's unsorted holder when a --path names it and it is
+    not there yet (a scope whose first tree left nothing unsorted has none),
+    so the exit path_refusal names always works. Never raises: a failure
+    leaves the path to check_paths, which refuses it."""
+    if _memory_tree is None:
+        return
+    try:
+        write_scope = resolve_scope(scope) or BRAIN_SCOPE
+        unsorted = f"{write_scope}/{_memory_tree.UNSORTED}"
+        if any(p.strip().strip("/") == unsorted for p in paths) and write_scope in _memory_tree.known_scopes() \
+                and _memory_tree.check_link(write_scope, unsorted):
+            _memory_tree.add_node(unsorted, description=_memory_tree.UNSORTED_DESCRIPTION, allow_similar=True)
+    except Exception:
+        pass
+
+
 def file_entry(entry_id: str, content: str, scope: Optional[str], paths: List[str],
                inherit_from: Optional[str] = None) -> Dict[str, Any]:
     """After a successful write: link the new entry under every --path (source
@@ -225,6 +301,78 @@ def file_entry(entry_id: str, content: str, scope: Optional[str], paths: List[st
     except Exception as e:
         print(f"WARN memory tree filing failed: {e}", file=sys.stderr)
     return out
+
+EVENT_RECALL_DAYS = 14   # memory_recall.EVENT_MAX_AGE_DAYS: an older event is never injected
+EVENT_RETIRE_DAYS = 45   # memory_sweep's stale-event rule proposes an older event for retirement
+
+
+def write_notes(entry_type: str, entry: Optional[Dict[str, Any]], scope: Optional[str]) -> List[str]:
+    """NOTE lines for a finished CLI write whose type or scope is a common
+    slip (SIMP-L3-090): a shipped system typed event drops out of recall, a
+    general preference written in a project's scope is weighted down
+    everywhere else. They inform; the write stands."""
+    notes = []
+    written = (entry or {}).get("id") or "<ID>"
+    if entry_type == "event":
+        notes.append(f"NOTE type event: it leaves recall after {EVENT_RECALL_DAYS} days and is proposed for "
+                     f"retirement after {EVENT_RETIRE_DAYS}. Something that stays true (a shipped system, where "
+                     f"a thing lives) is a fact: write it again, worded as what is true now, with --type fact "
+                     f"--supersedes {written} (the same words again are refused)")
+    if entry_type == "preference":
+        in_scope = (entry or {}).get("scope") or resolve_scope(scope) or BRAIN_SCOPE
+        if in_scope != YOU_SCOPE:
+            notes.append(f"NOTE scope {in_scope}: a preference about how the user works in every project belongs "
+                         f"in scope you: write it again, worded as a rule that holds everywhere, with "
+                         f"--supersedes {written} --scope you --path you/<group> (the same words again are refused)")
+    return notes
+
+
+UNSORTED_NOTE_FROM = 3    # memory_tree_backfill.DRAFT_MIN_CHILD: alike memories from this many on can form a group
+
+
+def _waiting_groups(scope: str) -> List[Dict[str, Any]]:
+    """The groups of alike memories waiting in the scope's unsorted holder,
+    as the weekly upkeep reports them (a dry run of it: nothing written)."""
+    try:
+        from . import memory_tree_backfill
+    except ImportError:
+        import memory_tree_backfill
+    result = memory_tree_backfill.maintain(dry_run=True)
+    return [g for g in result.get("waiting", []) if g.get("scope") == scope]
+
+
+def unsorted_note(tree: Optional[Dict[str, Any]]) -> Optional[str]:
+    """A NOTE for a CLI write just filed under an unsorted holder in which a
+    group of alike memories waits for a name (SIMP-L3-090): the weekly upkeep
+    adds no group on its own any more, so the agent that files there is shown
+    the group and proposes a name to the user. None when nothing waits (a
+    holder of mixed memories says nothing, however many it has), when the
+    holder has under UNSORTED_NOTE_FROM memories (not looked at), and on any
+    failure."""
+    if _memory_tree is None or not tree:
+        return None
+    try:
+        paths = list(tree.get("linked") or []) + list(tree.get("inherited") or [])
+        if tree.get("auto"):
+            paths.append(tree["auto"]["path"])
+        for path in paths:
+            if not _memory_tree.is_unsorted(path):
+                continue
+            scope = path.split("/")[0]
+            rows = list(_memory_tree.memory_db.read_scopes(
+                [scope], "SELECT COUNT(*) AS n FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                         "JOIN memory_entries e ON e.id = l.entry_id WHERE n.path = ? AND e.is_active = 1", [path]))
+            if not rows or rows[0]["n"] < UNSORTED_NOTE_FROM:
+                continue
+            groups = _waiting_groups(scope)
+            if groups:
+                listed = "; ".join(f"{' '.join(g['memories'])} (about: {', '.join(g['terms'][:4])})" for g in groups)
+                return (f"NOTE {path}: {len(groups)} group(s) of alike memories wait for a name, none is added "
+                        f"automatically: {listed}. Propose a group name for each to the user")
+    except Exception:
+        return None
+    return None
+
 
 def _predecessor_scope(given) -> Optional[str]:
     """The scope of the entry `given` names (any form memory_db.resolve_id
@@ -467,7 +615,8 @@ def write_to_memory(
     supersedes: Optional[str] = None,
     authored_at: Optional[str] = None,
     allow_duplicate: bool = False,
-    paths: Optional[List[str]] = None
+    paths: Optional[List[str]] = None,
+    require_path: bool = False
 ) -> Dict[str, Any]:
     """
     Write to both daily log and SQLite database.
@@ -494,6 +643,11 @@ def write_to_memory(
         authored_at: when the fact was decided, if not now (SIMP-D2-093)
         paths: memory-tree nodes to file the entry under (SIMP-L3-031) — every
                one checked before the write, a bad one refuses it
+        require_path: refuse a write with no `paths` when its scope has topic
+               groups (path_refusal, SIMP-L3-090). The CLI passes True: an
+               agent names the group. A caller with nobody to choose (the
+               dashboard) leaves it False and the entry is filed by
+               memory_tree.file_auto as before
 
     Returns:
         dict with results from both operations
@@ -517,13 +671,18 @@ def write_to_memory(
         scope = _predecessor_scope(supersedes) or scope
 
     def _db_write():
+        # Before the duplicate check and its log line: a refused write leaves no trace.
+        refusal = None
         if paths:
+            _ensure_unsorted(paths, scope)
             refusal = check_paths(paths, content, scope)
-            if refusal:
-                results["db_result"] = {"success": False, "error": refusal}
-                results["success"] = False
-                results["error"] = refusal
-                return
+        elif require_path:
+            refusal = path_refusal(scope, supersedes)
+        if refusal:
+            results["db_result"] = {"success": False, "error": refusal}
+            results["success"] = False
+            results["error"] = refusal
+            return
         # Auto-tagged with the active project; the daily log keeps the
         # caller's tags so its category line doesn't become 'project:...'
         fields = dict(content=content, entry_type=entry_type, source=source,
@@ -532,6 +691,18 @@ def write_to_memory(
         if supersedes is not None:
             # Consolidating on purpose — the near-duplicate IS the old entry.
             db_result = supersede_entry(supersedes, **fields)
+            if not db_result.get("success") and db_result.get("existing_id") \
+                    and "Duplicate" in (db_result.get("error") or ""):
+                # The same words again supersede nothing: said, not passed off as a write (SIMP-L3-090).
+                # Starts with the brain's own words and keeps existing_id: the dashboard's Fix it reads both.
+                refusal = (f"{db_result['error']}: the new text is word for word that of "
+                           f"{db_result['existing_id']}; a supersede needs changed wording. Nothing was written")
+                results["db_result"] = {"success": False, "error": refusal,
+                                        "existing_id": db_result["existing_id"],
+                                        "duplicate_of": db_result["existing_id"]}
+                results["success"] = False
+                results["error"] = refusal
+                return
         else:
             verdict = check_duplicate(content, scope, allow_duplicate=allow_duplicate)
             if verdict["warning"]:
@@ -753,8 +924,9 @@ def main():
     parser.add_argument('--path', action='append', metavar='NODE',
                         help='File the entry under this memory-tree node (repeatable; SIMP-L3-031). Every '
                              'path is checked before the write: an unknown node, or one outside the '
-                             "write's scope, refuses it. Without --path the write is filed automatically under the "
-                             "nearest node, or its scope's unsorted node (SIMP-D1-147).")
+                             "write's scope, refuses it. Without --path the write is refused and the scope's groups "
+                             "are listed (SIMP-L3-090): the writer names the group, <scope>/unsorted when none "
+                             "fits. A scope with no group yet, and a --supersedes of a filed entry, need none.")
 
     parser.add_argument('--log-only', action='store_true', help='Only write to daily log file')
     parser.add_argument('--db-only', action='store_true', help='Only write to SQLite database')
@@ -821,8 +993,15 @@ def main():
                 supersedes=args.supersedes,
                 authored_at=args.authored,
                 allow_duplicate=args.allow_duplicate,
-                paths=args.path
+                paths=args.path,
+                require_path=True
             )
+            if result.get('success') and add_to_db:
+                for note in write_notes(args.type, (result.get('db_result') or {}).get('entry'), args.scope):
+                    print(note, file=sys.stderr)
+                pile = unsorted_note(result.get('tree'))
+                if pile:
+                    print(pile, file=sys.stderr)
 
         # Cross-reference: append note to ticket if --ticket provided
         if args.ticket and result and result.get('success') and _append_note:
