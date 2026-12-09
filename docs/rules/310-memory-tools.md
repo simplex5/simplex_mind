@@ -15,7 +15,8 @@ works inside is in `src/utils/agent_skills/manifest.md` (look it up, do not read
 - The `protocol_gate.py` hook demands a write when this slips (auto-memory used instead, a preference or
   correction not saved, the 5-ticket summary overdue) and raises other demands, for example pending
   queues, drift, an unread ref file, a diagnosis reframe not yet told, agent launches with no ticket
-  write since, or a large context after a finished piece. Its demands are not optional.
+  write since, or a large context after a finished piece. Its demands are not optional. It also
+  repeats the reading step (`<reading-step>`, CLAUDE.md) on every prompt outside Talk mode.
   `[protocol-gate degraded: <check> failed]`: run `doctor.py`.
 
 ## Recall

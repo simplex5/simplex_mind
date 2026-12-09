@@ -94,6 +94,11 @@ Fifteen checks per prompt, read-only on every protocol database:
    CAPITALS (`DEBUG: connection refused`, a pasted log line), does nothing. Its
    marker and line come before the demands' and its name is never in
    `[protocol-gate: …]`.
+13. Reading step (SIMP-D1-297, not a demand) — every user prompt outside Talk
+   mode (the stored hooks.db MODE_HOOK, read after the mode word of this
+   prompt is stored) gets the `<reading-step>` context block READING_STEP,
+   after the mode line and before the demands. No marker, no systemMessage;
+   one hooks.db `reading` row per prompt (`fired`, or `skipped` reason talk).
 Plus one measurement that never demands: cadence_followup logs whether a
 cadence demand was followed by a memory write within two prompts (the
 evidence a Stop-hook block mode would need).
@@ -750,6 +755,30 @@ def check_mode(session_id: str, prompt: str):
             "skipped", f"unchanged:{word}")
 
 
+# The reading step (SIMP-D1-297, user ruling 2026-12-08): the exact text is the
+# user's. Not a demand: no systemMessage, no PREAMBLE; its own context block on
+# every user prompt outside Talk mode.
+READING_STEP = (
+    "<reading-step> Before the first change this message leads to (a file, a setting, a record the user "
+    "will see, a dispatch): write a note on the ticket you work under with \"Reading:\" (what you take the "
+    "request to mean) and \"Other readings:\" (every other meaning that would be built differently, or "
+    "\"none\"). Any other reading: ask the user first, options as a list, and change nothing until they "
+    "answer. A word in the request that seems to settle it is not an answer. The user's mood never decides "
+    "whether a question is asked. The reply's footer carries the same reading line. A message that asks "
+    "for no change needs none of this. </reading-step>"
+)
+
+
+def check_reading(session_id: str) -> str:
+    """READING_STEP, or "" when the session's stored mode (hooks.db MODE_HOOK,
+    the record the ticket gate reads) is talk. Called after check_mode, so a
+    mode word typed in this message counts."""
+    row = hook_state.get_state(hook_state.MODE_HOOK, session_id)
+    if isinstance(row, dict) and row.get("mode") == "talk":
+        return ""
+    return READING_STEP
+
+
 def _ticket_columns(con) -> set:
     return {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
 
@@ -1110,6 +1139,13 @@ def main() -> int:
     except Exception as e:
         errors.append(("mode", type(e).__name__))
 
+    # The reading step (SIMP-D1-297): not a demand, its own context block.
+    reading = None   # None: the check failed; "": Talk mode suppressed it
+    try:
+        reading = check_reading(session_id)
+    except Exception as e:
+        errors.append(("reading", type(e).__name__))
+
     # A permanently-broken check must be distinguishable from a quiet one:
     # surface each erroring check once per session (SIMP-D2-022).
     reported = state.setdefault("errors_reported", [])
@@ -1124,6 +1160,10 @@ def main() -> int:
         hook_state.log_event("protocol_gate", session_id, n, "fired", reason=reasons.get(n, ""))
     if mode:
         hook_state.log_event("protocol_gate", session_id, "mode", mode[2], reason=mode[3])
+    if reading:
+        hook_state.log_event("protocol_gate", session_id, "reading", "fired")
+    elif reading == "":
+        hook_state.log_event("protocol_gate", session_id, "reading", "skipped", reason="talk")
     for n, t in errors:
         hook_state.log_event("protocol_gate", session_id, n, "degraded", reason=t)
     hook_state.log_event(
@@ -1174,6 +1214,13 @@ def main() -> int:
             "additionalContext": (
                 PREAMBLE + "\n".join(m for _, m in demands) + "\n</protocol-gate>"
             ),
+        }
+    if reading:
+        # After the mode line, before the demands (SIMP-D1-297); no marker.
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": reading + ("\n" + ctx if ctx else ""),
         }
     if mode:
         # The mode marker and line come first, before the demands (SIMP-D2-207).

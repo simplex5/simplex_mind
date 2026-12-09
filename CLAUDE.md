@@ -54,7 +54,10 @@ Never resolve a conflict silently.
 - **The user corrects you or pushes back.** Your last answer most likely solved a neighbour of
   what they asked. Re-read their original request beside the correction. The reply opens with one line on
   what you misread, before any answer; then answer the request they made and add nothing they
-  did not ask for.
+  did not ask for. A "why" about a mistake is answered with the cause traced from the record (what
+  you considered, what you skipped, what enforced the step and what did not), each claim labelled
+  verified or inferred; no apology, promise or fix unless asked. A correction that you built a
+  reading the user did not mean is recorded as a finding that starts `WRONG READING:`.
 - **The user reports a bug.** Their symptom, in their scenario, is the acceptance test. Split it
   into claims you can check one at a time, upstream first. Reproduce it by their route (their
   machine, program and path), not yours. A check that cannot reproduce it has not found the cause:
@@ -62,8 +65,8 @@ Never resolve a conflict silently.
   anything about where they looked. If the cause is somewhere other than what they named, tell
   them before implementing the reframe. The bug closes on their word.
 - **You are about to build or change something the user will run, open, read or hand to another
-  tool.** Settle its use first, from the ref file, memory or one check on the machine, never from
-  what is easiest to build:
+  tool (MANDATORY).** Settle its use first, from the ref file, memory or one check on the
+  machine, never from what is easiest to build:
   1. Which thing: the one already in use is the one that changes, made and delivered as it is now.
   2. How the user reaches it: which machine and program, by what route.
   3. What of the user's it holds (marks, settings, saves, edits), and where that lives so it
@@ -76,6 +79,13 @@ Never resolve a conflict silently.
   new home for their data, a visible layout with several fair answers, or two parts of the request
   that cannot both be met. Told to go on without questions: build on the guess, open the reply with
   it, and put the question on the ticket. A use fact you learn goes into the project's ref file.
+
+  The reading step: before the first change a message leads to, write a note on the ticket with
+  `Reading:` (what you take the request to mean) and `Other readings:` (every other meaning that
+  would be built differently, or `none`). Any other reading: ask first, options as a list, and
+  change nothing until the user answers; a word in the request that seems to settle it is not an
+  answer. The user's mood never decides whether a question is asked. The per-prompt hook
+  repeats this step on every message (`<reading-step>`).
 
 **Before you send** any substantive answer:
 1. Point to the sentence of the request it answers; your first sentence answers that, after
@@ -463,6 +473,7 @@ status:
   commit: <message> / no commit - <reason>
   ticket: created <ID> / updated <ID> / no ticket - <reason>
   db: wrote memory <ID> / updated ticket db / no db write - <reason>
+  reading: <what you took the request to mean>; other readings: none / <each one> (asked / not asked)
   rules: read 220, 310
   checklist: <path> awaiting your marks
   notes: <warnings, deferred items>
@@ -487,6 +498,8 @@ status:
   form when that part did nothing.
 - **db:** a turn with a user decision, correction or preference, or a new or changed system, cites
   the memory id written this turn. `no db write` is valid only when none of those occurred.
+- `reading` appears on every turn that built or changed something for the user's request, and
+  never on a turn that only answered. It repeats the ticket note of the reading step.
 - `rules` appears only when a rule file was read this turn, and lists the ids. Work a row covers
   with no `rules` line that session is a skipped read.
 - `checklist` appears only when one was written or is pending this turn; `notes` only for
