@@ -49,7 +49,11 @@ like. Wait for the user to confirm the result before the next step.
 
 Work left running when a turn ends: wait on the job's process id or on a done-marker the job
 writes, never on a name search (`pgrep -f` matches the waiting command itself). Unattended work
-always has a second, timed wake-up that depends on no job.
+always has a second, timed wake-up that depends on no job (in Claude Code: a background shell command
+`sleep <seconds>; echo "<what to check>"` started with the job and stopped when the job reports;
+ScheduleWakeup is for `/loop` only). A job that reports done is checked by what it left (the files,
+the records), never by its word: an agent can end cleanly with its work refused by a guard and
+parked somewhere else.
 
 The user refers to a past conversation that is not in context: search conversation history first
 (Conversation History). Never search the repo to guess what they meant. No record there is a

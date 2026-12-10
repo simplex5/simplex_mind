@@ -36,6 +36,10 @@ tickets.db and memory.db are the only record, each line written when it happens,
   at `low`. A headless `claude -p` run names both: a checklist pass runs `--model opus --effort low`;
   another mechanical headless check may run `--model haiku --effort high`.
 - Mechanical work, record-keeping and document edits go to the `scribe`.
+- An agent whose tools hold Write without Edit (a reviewer, and most project seats) can write files only
+  under `.work/`: the agent guard refuses a Write-tool call anywhere else. A seat that must leave a record
+  elsewhere drafts it under `.work/` and places it with a command of its project that checks it.
+  A brief that asks such an agent for a file outside `.work/` names that command.
 - Before any brief, give the ticket its size with `ticket_update.py --size S|M|L` and a one-line reason.
   The size picks the agent variant, and the variant carries the model. The agent guard refuses a sized
   agent whose ticket has no size, a size its variant does not serve, or no ticket named.
