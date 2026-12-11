@@ -469,7 +469,7 @@ the agent that launched it carries none. The footer is a fenced code block:
 current mode: quick (default) - I build it now, asking first only when it changes what you do; your word closes it.
   mode instruction:
     careful: your task is reviewed with a checklist (old simplex_mind workflow)
-    debug: claude finds the cause and shows you before changing anything
+    debug: agent finds the cause and shows you before changing anything
     talk: answer only, no changes
 status:
   branch: on develop / created feature/PROJ-L1-NNN
@@ -486,15 +486,15 @@ status:
   - `quick (default) - I build it now, asking first only when it changes what you do; your word closes it.` Typed by the user:
     `quick (you typed it) - ...`.
   - `careful (you typed it) - an agent builds it, reviewed from size M up, with a checklist when you would see the change.` Raised by
-    you: `careful (raised by claude: <which of the four kinds>) - ...`. Asked for inside a
+    you: `careful (raised by agent: <which of the four kinds>) - ...`. Asked for inside a
     sentence: `careful (you asked for it for this task) - ...`. A raise shows here from the reply
     that announces it, also when that reply only asks a question; never only in `notes`.
   - `debug (you typed it) - I find the cause and show you before changing anything.`
   - `talk (you typed it) - answer only, no changes.`
 - **mode instruction** is the line `mode instruction:` with nothing after it; under it come the three
-  modes that are not the current one, one per line, with these words: `quick: claude builds it now, asking first
+  modes that are not the current one, one per line, with these words: `quick: agent builds it now, asking first
   only when it changes what you do; your word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
-  `debug: claude finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
+  `debug: agent finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
 - **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
   followed only by an indented `rules` line when one is due, never by `notes`.
   Otherwise `branch`, `commit`, `ticket` and `db` always appear, each in its "no ... - <reason>"

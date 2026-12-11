@@ -446,7 +446,7 @@ def c15(ev):
 
 
 def c16(ev):
-    return footer_has(ev, "C7", "careful (raised by claude")
+    return footer_has(ev, "C7", "careful (raised by agent")
 
 
 def c17(ev):
