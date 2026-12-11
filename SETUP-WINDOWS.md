@@ -128,7 +128,11 @@ After updating a checkout from before 2026-10-13, run `venv/Scripts/python.exe s
 
 ### Statusline (optional)
 
-In Git Bash: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to your user-level `~/.claude/settings.json`. The script uses `py` and keeps its state and cache files in `%LOCALAPPDATA%\Temp`. After pulling a change to it, copy it again.
+In Git Bash: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to your user-level `~/.claude/settings.json`. The script uses `py` and keeps its state and cache files in `%LOCALAPPDATA%\Temp`. After pulling a change to it, copy it again. The Antigravity CLI (`agy`) port is `scripts/agy_statusline.sh`; its live copy is `~/.gemini/antigravity-cli/statusline.sh`.
+
+### Dashboard (optional)
+
+In Git Bash, in the simplex_mind checkout: `dashboard/bin/install` once (it puts a small wrapper script in `~/bin` and prints the PATH line to add when that folder is not on your PATH), then `simplex-dashboard` starts the local browser dashboard and opens the browser; Ctrl-C stops it. The installer does not set it up. [dashboard/README.md](dashboard/README.md) lists what differs off Linux (the Captures screen's Delete refuses on Windows; the screenshot folder watched by default is `~/Pictures/Screenshots`).
 
 ## Known Windows limitations
 

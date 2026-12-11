@@ -662,6 +662,14 @@ a sticky header or cookie banner is drawn on every strip and hides what lies und
 xometry.com).
 PixelRAG's visual search index is not used.
 
+**Antigravity CLI statusline (SIMP-L3-088, 2026-12-07):** `scripts/agy_statusline.sh` is a bash port of
+`scripts/statusline.sh` for the Antigravity CLI (`agy`); its live copy is
+`~/.gemini/antigravity-cli/statusline.sh`. It reads the status JSON `agy` passes on stdin (model and effort,
+context window, cost, quota, agent state, subagent and task counts) and shows the active simplex_mind
+project, the branch and the ticket counts beside them. It makes no network call; its state and cache files
+sit in `/tmp` and `~/.cache/agy-statusline/` (`%LOCALAPPDATA%\Temp` on Windows). Tests:
+`tests/test_agy_statusline.py`.
+
 ---
 
 ## Retired Systems

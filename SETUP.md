@@ -195,7 +195,9 @@ Remove the cron jobs: `scripts/setup_cron.sh --remove`. Show what would be insta
 `scripts/setup_cron.sh --print`. Windows: the remove line is in the header of
 `scripts/setup_windows_tasks.ps1`.
 
-Statusline (optional, not installed by `bootstrap.sh`): `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`. After pulling a change to the script, copy it again. PRIVACY.md says what it reads and sends.
+Statusline (optional, not installed by `bootstrap.sh`): `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`. After pulling a change to the script, copy it again. PRIVACY.md says what it reads and sends. The Antigravity CLI (`agy`) has its own port, `scripts/agy_statusline.sh`: its live copy is `~/.gemini/antigravity-cli/statusline.sh`, copied again the same way after a pull.
+
+Dashboard (optional, not installed by `bootstrap.sh`): `dashboard/bin/install` once, then `simplex-dashboard` starts the local browser dashboard over the brain's tickets, memory, checklists and history (`127.0.0.1:4317`, Ctrl-C stops it). It runs on the venv `bootstrap.sh` made and installs nothing into it. [dashboard/README.md](dashboard/README.md) has the steps and settings; PRIVACY.md says what it keeps.
 
 ---
 

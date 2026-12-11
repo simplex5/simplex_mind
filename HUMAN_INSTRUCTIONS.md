@@ -17,7 +17,7 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 >   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
 >   at all**, which silently disables every registered hook in Claude Code — conversation-history
 >   ingest, memory recall, the session-start digest, the protocol
->   gate, the ticket-gate, the push guard, the pip guard, the rm guard, the agent guard, evidence capture, the verify-gate,
+>   gate, the ticket-gate, the push guard, the pip guard, the rm guard, the agent guard, the private-data guard, the rule guard, evidence capture, the verify-gate,
 >   the doctor line after brain work and the project relay (a project's own hooks). Nothing
 >   errors — the features just never fire.
 > - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
@@ -192,6 +192,12 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   output. The agent runs the steps it can first; you do the rest, mark the boxes, paste what you saw, and send it back as
   `<name>_reviewed.md`. The ticket cannot close until you do; the session digest lists what
   is waiting under AWAITING YOUR CONFIRMATION with the file path.
+- **The dashboard (optional)** is a local browser page over your tickets, memory, checklists and
+  conversation history, served to this computer only. Run `dashboard/bin/install` once, then
+  `simplex-dashboard` starts it and opens the browser; Ctrl-C in that terminal stops it. Its
+  checklist runner shows the marks the agent's pass left and lets you mark your own steps there
+  instead of in the file (it writes the `<name>_reviewed.md` copy). `bootstrap.sh` does not
+  install it; [dashboard/README.md](dashboard/README.md) has the steps.
 - **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (the built-in `Explore`, `Plan` and `claude-code-guide` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done. The Superpowers plugin, if you have it, is switched off for sessions in this repo by `.claude/settings.json`.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts

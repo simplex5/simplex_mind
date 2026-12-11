@@ -21,6 +21,7 @@ Where the details live:
 | Install, onboarding, troubleshooting | [SETUP.md](SETUP.md), [SETUP-WINDOWS.md](SETUP-WINDOWS.md) |
 | The project layer (manifests, generated agents, switching) | [docs/project-layer-spec.md](docs/project-layer-spec.md) |
 | Database schemas | [database/ARCHITECTURE.md](database/ARCHITECTURE.md) |
+| The browser dashboard (install, settings) | [dashboard/README.md](dashboard/README.md); its rules for agents: [docs/rules/650-dashboard.md](docs/rules/650-dashboard.md) |
 
 ## Why does an AI need a brain? (the five-year-old version)
 
@@ -59,7 +60,8 @@ and the next one puts on the same backpack.
 │   ├── projects.yaml             ← maps project names to paths (local, gitignored)
 │   ├── .claude/settings.json     ← hook registrations
 │   ├── .claude/agents/           ← subagent definitions: the only place a model or an effort is set
-│   ├── .claude/skills/           ← delegated-work, checklist-authoring, checklist-pass
+│   ├── .claude/skills/           ← delegated-work, checklist-authoring, checklist-pass, pixelbrowse
+│   ├── dashboard/                ← the browser dashboard (`simplex-dashboard`): server, built web app, capture extension
 │   ├── database/                 ← the brain's own data (tickets, memory, history, hook state)
 │   ├── src/utils/agent_skills/   ← the tools: one file per command or hook
 │   ├── src/simplex_cli/          ← the `simplex` command
@@ -120,7 +122,9 @@ files that are not its own scratch. CLAUDE.md, section Modes, has the full rules
   a weekly sweep only proposes retirements for you to approve.
 - **Memory recall**: before each prompt a hook walks the memory tree with the prompt's words
   and injects up to four matching entries, shown as `[memory-recall: SIMP-M-D1-530 memory tree]`.
-  New memories are filed under the tree automatically. `simplex memory explain "<prompt>"`
+  The agent that writes a memory names its group in the tree (`--path <group>`; a write without
+  it is refused and lists the groups); a write with nobody to choose (the dashboard, an approved
+  distiller candidate) is filed by likeness. `simplex memory explain "<prompt>"`
   replays a decision, `simplex memory miss` logs a memory that should have been shown, and
   `simplex memory battery` / `simplex memory eval` compare recall settings on copies of the
   database (`memory eval judge` spends money).
@@ -144,6 +148,15 @@ files that are not its own scratch. CLAUDE.md, section Modes, has the full rules
   agent runs every step it can and puts its marks in the dashboard runner
   (`simplex checklist marks`), you do the rest, `simplex checklist complete` closes the round.
   A project with `checklists: false` skips them.
+- **Dashboard** (optional): `simplex-dashboard` opens a local browser page, served to this
+  computer only (127.0.0.1, behind a random token), over the data the brain already has: the
+  ticket Board, Devlog, Concepts, Research, the checklist runner, memory review and captures
+  (screenshots, with a Chrome extension that adds a page's console lines and requests). It keeps
+  no second store of tickets, memories or checklists. Install once with `dashboard/bin/install`
+  ([dashboard/README.md](dashboard/README.md)); `bootstrap.sh` does not install it.
+- **pixelbrowse** (skill): the agent reads a web page or a PDF as screenshots when the layout
+  carries the meaning (tables, datasheets, drawings) or no text fetch is available. It needs a
+  one-time install per machine; `simplex doctor` prints the lines while it is missing.
 - **Doctor and local CI**: `simplex doctor` runs read-only health checks with a fix for each;
   a Stop hook prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - ...]` after brain
   work. `simplex ci` tests HEAD in a fresh clone on this machine's OS and posts the result to
@@ -169,7 +182,7 @@ All registered in `.claude/settings.json`; nothing to run by hand.
 | Event | Hook | What it does |
 |---|---|---|
 | SessionStart | `memory/session_digest.py` | the digest, the project's ref file, the greeting in the terminal |
-| UserPromptSubmit | `memory/protocol_gate.py` | mode switches (`[mode: careful - you typed it]`), and demands: memory writes, ref-file reads, branch and setting drift, hand-over notes |
+| UserPromptSubmit | `memory/protocol_gate.py` | mode switches (`[mode: careful - you typed it]`), and demands: memory writes, ref-file reads, branch and setting drift, hand-over notes; outside Talk mode it also puts the reading step in front of the agent on every prompt (`<reading-step>`: note the reading taken, and any other reading, on the ticket before the first change) |
 | UserPromptSubmit | `memory/memory_recall.py` | injects matching memories |
 | PreToolUse | `tickets/pretooluse_gate.py` | warns once when an edit starts with no ticket touched this session (`[ticket-gate: ...]`) |
 | PreToolUse | `push_guard.py` | refuses pushes of brain branches other than `master`/`develop`, and risky pushes in project repos |
@@ -253,10 +266,15 @@ clone has none, which is what sends the agent into onboarding.
 | `active_project` | the project new sessions start on (`simplex project use` writes it) |
 | `work_dir` | one root for every delegated-work scratch folder (default: `<repo>/.work/`); set by hand |
 | `clear_context_tokens` | context size from which the protocol gate asks for a hand-over note and `/clear` after finished work (default 500000); set by hand |
+| `archive_dir` | where the file sweep's archive goes (default: `simplex_archive/` beside the checkout; must stay outside the repo); set by hand |
+| `private_names` | a list of terms `git_commit.py commit` refuses to commit (names that must not reach the repo); set by hand |
 
 Per-project keys in `projects.yaml`, beside `path`, `ref_file` and `ticket_prefix`:
 `checklists: false` (no checklists for that project), `commit_db: true` (its databases live in
-its git repo), and `branch:` only on an old project still in branch mode.
+its git repo), `private_paths:` (folders, relative to `path`, that no agent tool call may name),
+`manifest:` (its manifest file when it is not `simplex.yaml`), `testing_dir:` and
+`completed_subdir:` (where its checklists and finished rounds sit when not `testing` and
+`completed`), and `branch:` only on an old project still in branch mode.
 
 ## Prerequisites
 
@@ -286,6 +304,7 @@ src/utils/agent_skills/
 ├── evidence_capture.py, verification_stop.py                  # evidence and the verify-gate
 ├── checklist_new.py, checklist_marks.py, checklist_complete.py, checklist_audit.py
 ├── review_package.py, agent_usage.py, agent_bench.py          # review diffs; agents and cost; bench
+├── pixelbrowse.py               # the pixelbrowse skill's runner
 ├── agent_office/                # simplex office
 ├── memory/                      # memory tools, the tree, recall, the digest, the protocol gate, hook_state (hooks.db)
 ├── tickets/                     # ticket tools; the ticket gate; closure guard, findings and merge in ticket_db.py
@@ -297,6 +316,12 @@ database/
 ├── conversation_history.db      # transcripts and token usage
 ├── hooks.db                     # hook state, event log, evidence, agent launches (runtime)
 └── config.json                  # local state (never committed)
+dashboard/                       # the browser dashboard
+├── bin/                         # simplex-dashboard (the launcher), install
+├── server/, web/                # the Python server over the brain; the web app (web/dist is committed ready-built)
+├── extension/                   # the Chrome capture extension, loaded unpacked
+└── data/                        # local state (gitignored): marks, captures, notes, settings, the token
+scripts/                         # bootstrap.sh, setup_cron.sh, setup_windows_tasks.ps1, statusline.sh, agy_statusline.sh
 ```
 
 ## Usage
@@ -327,7 +352,7 @@ simplex ticket read --id PROJ-L1-001
 simplex ticket update --id PROJ-L1-001 --finding "..." --found-by reviewer
 
 # memory
-simplex memory write --content "..." --type decision --importance 7
+simplex memory write --content "..." --type decision --importance 7 --path <group>   # no --path: refused, and the groups are listed
 simplex memory search --query "..."
 simplex memory read --id SIMP-M-D1-217        # one entry with its supersede chain
 simplex memory retire SIMP-M-D1-217 --reason "..."
@@ -341,6 +366,9 @@ simplex backup
 
 # files
 simplex files scan                 # files nothing uses; files review lists the weekly queue, files resolve settles it
+
+# dashboard (after dashboard/bin/install, once)
+simplex-dashboard                  # starts the local server and opens the browser; Ctrl-C stops it
 ```
 
 Git on the brain itself goes through
