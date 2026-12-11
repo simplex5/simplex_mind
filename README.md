@@ -191,7 +191,7 @@ All registered in `.claude/settings.json`; nothing to run by hand.
 | PreToolUse | `private_data_guard.py` | refuses a read, search, edit or shell command that names a project's private folder (`private_paths` in projects.yaml) |
 | PreToolUse | `rule_guard.py` | refuses a command, agent launch or checklist write a rule file in `docs/rules/` covers until that file is read whole (`[rule-guard: read <file> first]`) |
 | PreToolUse | `agent_guard.py` | refuses a subagent launch that sets its own model or effort, has no definition file, has the wrong size for its ticket, or belongs to another project; logs every launch |
-| PostToolUse | `evidence_capture.py` | records edits, test, lint and build runs, and commits |
+| PostToolUse | `evidence_capture.py` | records edits, test, lint and build runs, and commits; notes when the project's ref file or a rule file was read whole (what ends the protocol gate's and the rule guard's demand for it) |
 | Stop | `verification_stop.py` | `[verify-gate: ...]` when code was edited and no test passed since |
 | Stop | `conversation/conversation_ingest.py` | stores the transcript |
 | Stop | `doctor_stop.py` | the doctor line after brain work |
