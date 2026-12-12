@@ -160,13 +160,51 @@ def test_agy_statusline_renders_full_payload_with_project_and_tickets(tmp_path):
     assert "1 sub 2 task 1 art" in out
     assert "IN  30.0k   OUT  500" in out
     assert "CACHE  10.0k   SESSION $0.42" in out
-    assert "WEEK " in out
+    assert "GEMINI WEEK " in out
     assert "13%" in out
     assert "RESETS  2d 0h" in out
     assert "TICKETS  demo  3 active" in out
     assert "1 consideration" in out
     assert "DONE" in out
     assert "AWAITING YOU" in out
+
+
+def test_agy_statusline_labels_multiple_quota_pools_and_aligns_bars(tmp_path):
+    out = _run_statusline(tmp_path, {
+        "cwd": str(tmp_path),
+        "conversation_id": "conv-pools",
+        "model": {"id": "Gemini 4 Neon (High)", "display_name": "Gemini 4 Neon (High)", "effort": "high"},
+        "workspace": {"current_dir": str(tmp_path)},
+        "version": "1.5.30",
+        "context_window": {
+            "context_window_size": 1000000,
+            "used_percentage": 5,
+            "current_usage": {"input_tokens": 1000, "output_tokens": 100},
+        },
+        "quota": {
+            "3p-5h": {"remaining_fraction": 1},
+            "3p-weekly": {"remaining_fraction": 1},
+            "gemini-5h": {"remaining_fraction": 0.98, "reset_in_seconds": 14834},
+            "gemini-weekly": {"remaining_fraction": 0.99, "reset_in_seconds": 601634},
+        },
+        "agent_state": "working",
+    })
+    lines = {
+        prefix: line
+        for line in out.splitlines()
+        for prefix in ("3RD-PARTY BLOCK", "3RD-PARTY WEEK", "GEMINI BLOCK", "GEMINI WEEK")
+        if line.startswith(prefix)
+    }
+    assert set(lines) == {"3RD-PARTY BLOCK", "3RD-PARTY WEEK", "GEMINI BLOCK", "GEMINI WEEK"}
+    # Progress bars and RESETS columns align vertically across all four rows
+    bar_cols = {line.index("░") for line in lines.values()}
+    reset_cols = {line.index("RESETS") for line in lines.values()}
+    assert len(bar_cols) == 1
+    assert len(reset_cols) == 1
+    assert "RESETS  ?" in lines["3RD-PARTY BLOCK"]
+    assert "RESETS  ?" in lines["3RD-PARTY WEEK"]
+    assert "RESETS  4:07" in lines["GEMINI BLOCK"]
+    assert "RESETS  6d 23h" in lines["GEMINI WEEK"]
 
 
 def test_agy_statusline_handles_null_model_and_zero_context(tmp_path):
