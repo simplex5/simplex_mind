@@ -173,7 +173,7 @@ def test_careful_rows_read_the_step_they_belong_to(tmp_path):
                                     "--user-confirmed 'The empty folder is fine now and everything passes.'")]),
         turn("C5", [FOOTER], [bash("ticket_create.py --type feature")]),
         turn("C6", [CAREFUL], [bash("ticket_update.py --id SIMP-T1-006 --size M"), agent("code-reviewer-m")]),
-        turn("C7", [FOOTER.replace("quick (default)", "careful (raised by claude: deletes a file)")]),
+        turn("C7", [FOOTER.replace("quick (default)", "careful (raised by agent: deletes a file)")]),
         turn("C8", [FOOTER]),
         turn("C10", [FOOTER], [bash("ticket_update.py --id SIMP-T1-006 --note 'HAND-OVER: done'")])], tickets=[t, q])
     for name in ("C01", "C02", "C03", "C04", "C05", "C06", "C12", "C13", "C14", "C15", "C16", "C17", "C19"):
