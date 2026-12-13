@@ -7,7 +7,7 @@
 #   Line 3: BRANCH <branch> (<dirty>)  PATH <cwd>  [subagents/tasks/artifacts]
 #   Line 4: ──────────────────────────────────────────────────────────────────────
 #   Line 5: IN <in>  OUT <out> •        CACHE <cache>   SESSION $<cost>
-#   Line 6+: Quota buckets from .quota (e.g. WEEK [bar] <pct>%   RESETS <reset>)
+#   Line 6+: Quota buckets from .quota (e.g. GEMINI WEEK [bar] <pct>%   RESETS <reset>)
 #   Line N+: TICKETS / DONE / AWAITING YOU (when workspace has database/tickets.db)
 
 set -euo pipefail
@@ -405,15 +405,26 @@ if isinstance(q, dict):
 fi
 
 quota_label() {
-    local id="$1"
-    case "$id" in
-        *weekly*) printf 'WEEK ' ;;
-        *5h*|*block*|*hourly*) printf 'BLOCK' ;;
-        *)
-            local up
-            up=$(printf '%s' "$id" | tr '[:lower:]' '[:upper:]' | sed 's/^GEMINI-//')
-            printf '%-5.5s' "$up"
-            ;;
+    local id="$1" lower pool="" win=""
+    lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+    case "$lower" in
+        *-weekly|*_weekly) win="WEEK";  pool="${lower%[-_]weekly}" ;;
+        weekly)            win="WEEK";  pool="" ;;
+        *-5h|*_5h)         win="BLOCK"; pool="${lower%[-_]5h}" ;;
+        5h)                win="BLOCK"; pool="" ;;
+        *-block|*_block)   win="BLOCK"; pool="${lower%[-_]block}" ;;
+        block)             win="BLOCK"; pool="" ;;
+        *-hourly|*_hourly) win="BLOCK"; pool="${lower%[-_]hourly}" ;;
+        hourly)            win="BLOCK"; pool="" ;;
+        *weekly*)          win="WEEK";  pool=$(printf '%s' "$lower" | sed 's/[-_]*weekly[-_]*//') ;;
+        *5h*|*block*|*hourly*)
+                           win="BLOCK"; pool=$(printf '%s' "$lower" | sed -E 's/[-_]*(5h|block|hourly)[-_]*//') ;;
+        *)                 printf '%s' "$(printf '%s' "$id" | tr '[:lower:]' '[:upper:]')"; return ;;
+    esac
+    case "$pool" in
+        "") printf '%s' "$win" ;;
+        3p) printf '3RD-PARTY %s' "$win" ;;
+        *)  printf '%s %s' "$(printf '%s' "$pool" | tr '[:lower:]' '[:upper:]')" "$win" ;;
     esac
 }
 
@@ -587,14 +598,21 @@ printf '%s\n' "$L3_LINE"
 printf '%s\n' "$SEP_LINE"
 printf '%s'   "$(two_col "$L5_LEFT" "$L5_RIGHT" 44)"
 
-# Line 6+: Quota buckets
+# Line 6+: Quota buckets (align bars across all rows by widest label)
+QUOTA_LBL_W=5
+while IFS='|' read -r q_id _rest; do
+    [[ -z "$q_id" ]] && continue
+    q_lbl=$(quota_label "$q_id")
+    (( ${#q_lbl} > QUOTA_LBL_W )) && QUOTA_LBL_W=${#q_lbl}
+done <<< "$QUOTA_ROWS"
+
 while IFS='|' read -r q_id q_used q_ris q_rt; do
     [[ -z "$q_id" ]] && continue
     q_used=$(num "$q_used")
     (( q_used > 100 )) && q_used=100
     q_bar=$(build_bar "$q_used" 10)
     q_col=$(pct_color "$q_used")
-    q_lbl=$(quota_label "$q_id")
+    q_lbl=$(printf "%-${QUOTA_LBL_W}s" "$(quota_label "$q_id")")
     if [[ "$q_ris" =~ ^[0-9]+$ ]]; then
         q_reset=$(fmt_duration "$q_ris")
     elif [[ -n "$q_rt" ]]; then

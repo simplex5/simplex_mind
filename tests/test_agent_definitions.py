@@ -37,7 +37,9 @@ def test_definition_sets_model_and_effort(path):
     assert fm.get("effort"), f"{path.name}: effort missing"
     # The one limit a test keeps (user, 2026-10-10: no extra-high effort, ever, on any model).
     # It sets nothing: which of the other levels a file uses is the file's own business.
-    assert fm.get("effort") not in {"xhigh", "max"}, f"{path.name}: effort {fm.get('effort')!r} is ruled out"
+    # The one exception: hedgefund's seats keep the paper's xhigh (user, 2026-12-10, HEDGE-M-D1-001).
+    ruled_out = {"max"} if path.stem.startswith("hedgefund--") else {"xhigh", "max"}
+    assert fm.get("effort") not in ruled_out, f"{path.name}: effort {fm.get('effort')!r} is ruled out"
 
 
 def test_scribe_takes_mechanical_work_and_document_edits():
