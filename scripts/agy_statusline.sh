@@ -11,6 +11,7 @@
 #   Line N+: TICKETS / DONE / AWAITING YOU (when workspace has database/tickets.db)
 
 set -euo pipefail
+shopt -s extglob
 
 # ── Portability: interpreter + state dir (macOS/Linux and Windows Git Bash) ───
 case "$(uname -s)" in
@@ -47,48 +48,171 @@ INPUT=$(cat)
 printf '%s\n' "$INPUT" > "$STATE_DIR/agy_session_state.json" 2>/dev/null || true
 [[ -z "$INPUT" ]] && printf "Antigravity" && exit 0
 
-# ── JSON helpers (jq or python3 fallback) ────────────────────────────────────
-jget() {
-    # Usage: jget <json> <key_path>  e.g. jget "$JSON" '.model.display_name'
-    if command -v jq &>/dev/null; then
-        printf '%s' "$1" | jq -r "$2 // empty" 2>/dev/null || true
-    else
-        "$PY" -c "
-import sys, json
-data = json.loads(sys.argv[1])
-path = sys.argv[2].split(' // ')[0].strip()
-keys = [k for k in path.lstrip('.').split('.') if k]
-val = data
-for k in keys:
-    if isinstance(val, dict): val = val.get(k)
-    else: val = None
-if isinstance(val, bool):
-    print('true' if val else 'false', end='')
-elif val is not None:
-    print(val, end='')
-" "$1" "$2" 2>/dev/null || true
-    fi
-}
+# ── Single-pass JSON extraction (one jq or one Python call, no eval) ─────────
+PARSED_INPUT=""
+if command -v jq &>/dev/null; then
+    PARSED_INPUT=$(printf '%s' "$INPUT" | jq -r '
+        def clean: if . == null then "" else tostring | gsub("[\r\n]"; " ") end;
+        def asint: if type == "number" then (round | tostring)
+                   elif type == "string" then ((tonumber? // 0) | round | tostring)
+                   else "0" end;
+        "F|MODEL_DISPLAY|\(.model?.display_name? | clean)",
+        "F|MODEL_ID|\(.model?.id? | clean)",
+        "F|EFFORT|\(.model?.effort? | clean)",
+        "F|VERSION|\(.version? | clean)",
+        "F|WS_CWD|\(.workspace?.current_dir? | clean)",
+        "F|TOP_CWD|\(.cwd? | clean)",
+        "F|AGENT_STATE|\(.agent_state? | clean)",
+        "F|CYCLE_MODE|\(.cycle_mode? | clean)",
+        "F|SANDBOX_ON|\(if (.sandbox?.enabled? // false) == true then "true" else "false" end)",
+        "F|TASK_COUNT|\(.task_count? | asint)",
+        "F|ARTIFACT_COUNT|\(.artifact_count? | asint)",
+        "F|PENDING_INPUT|\(.pending_input_count? | asint)",
+        "F|RUNNING_SUBAGENTS|\([.subagents[]? | select(.status == "running")] | length)",
+        "F|CTX_SIZE|\(.context_window?.context_window_size? | asint)",
+        "F|INPUT_TOK|\(.context_window?.current_usage?.input_tokens? | asint)",
+        "F|CACHE_CREATE|\(.context_window?.current_usage?.cache_creation_input_tokens? | asint)",
+        "F|CACHE_READ|\(.context_window?.current_usage?.cache_read_input_tokens? | asint)",
+        "F|OUT_TOK|\(.context_window?.current_usage?.output_tokens? | asint)",
+        "F|TOTAL_IN_TOK|\(.context_window?.total_input_tokens? | asint)",
+        "F|TOTAL_OUT_TOK|\(.context_window?.total_output_tokens? | asint)",
+        "F|RAW_USED_PCT|\(.context_window?.used_percentage? | clean)",
+        "F|SESSION_COST|\(.cost?.total_usd? | clean)",
+        "F|CONV_ID|\(.conversation_id? | clean)",
+        "F|SESS_ID_ALT|\(.session_id? | clean)",
+        (((.quota? | objects) // {}) | to_entries[] |
+            select((.value | type) == "object") |
+            select((.value.disabled // false) != true) |
+            select(.value.remaining_fraction != null) |
+            "Q|\(.key | clean)|\(((1 - .value.remaining_fraction) * 100) | round)|\(.value.reset_in_seconds // "" | clean)|\(.value.reset_time // "" | clean)")
+    ' 2>/dev/null || true)
+else
+    PARSED_INPUT=$(printf '%s' "$INPUT" | "$PY" -c '
+import json, sys
 
-jget_bool() {
-    if command -v jq &>/dev/null; then
-        printf '%s' "$1" | jq -r "if ($2) == true then \"true\" else \"false\" end" 2>/dev/null || printf 'false'
-    else
-        local v
-        v=$(jget "$1" "$2")
-        [[ "$v" == "true" ]] && printf 'true' || printf 'false'
-    fi
-}
+def clean(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v).replace("\r", " ").replace("\n", " ")
 
-jget_int() {
-    local v
-    v=$(jget "$1" "$2")
-    if [[ "$v" =~ ^-?[0-9]+(\.[0-9]+)?$ ]]; then
-        printf '%.0f' "$v" 2>/dev/null || printf '0'
-    else
-        printf '0'
+def asint(v):
+    if isinstance(v, bool) or v is None:
+        return "0"
+    try:
+        return str(int(round(float(v))))
+    except Exception:
+        return "0"
+
+def get(d, *keys):
+    cur = d
+    for k in keys:
+        if isinstance(cur, dict):
+            cur = cur.get(k)
+        else:
+            return None
+    return cur
+
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+
+subs = d.get("subagents") or []
+running_subs = sum(1 for s in subs if isinstance(s, dict) and s.get("status") == "running") if isinstance(subs, list) else 0
+
+fields = [
+    ("MODEL_DISPLAY", clean(get(d, "model", "display_name"))),
+    ("MODEL_ID", clean(get(d, "model", "id"))),
+    ("EFFORT", clean(get(d, "model", "effort"))),
+    ("VERSION", clean(get(d, "version"))),
+    ("WS_CWD", clean(get(d, "workspace", "current_dir"))),
+    ("TOP_CWD", clean(get(d, "cwd"))),
+    ("AGENT_STATE", clean(get(d, "agent_state"))),
+    ("CYCLE_MODE", clean(get(d, "cycle_mode"))),
+    ("SANDBOX_ON", "true" if get(d, "sandbox", "enabled") is True else "false"),
+    ("TASK_COUNT", asint(get(d, "task_count"))),
+    ("ARTIFACT_COUNT", asint(get(d, "artifact_count"))),
+    ("PENDING_INPUT", asint(get(d, "pending_input_count"))),
+    ("RUNNING_SUBAGENTS", str(running_subs)),
+    ("CTX_SIZE", asint(get(d, "context_window", "context_window_size"))),
+    ("INPUT_TOK", asint(get(d, "context_window", "current_usage", "input_tokens"))),
+    ("CACHE_CREATE", asint(get(d, "context_window", "current_usage", "cache_creation_input_tokens"))),
+    ("CACHE_READ", asint(get(d, "context_window", "current_usage", "cache_read_input_tokens"))),
+    ("OUT_TOK", asint(get(d, "context_window", "current_usage", "output_tokens"))),
+    ("TOTAL_IN_TOK", asint(get(d, "context_window", "total_input_tokens"))),
+    ("TOTAL_OUT_TOK", asint(get(d, "context_window", "total_output_tokens"))),
+    ("RAW_USED_PCT", clean(get(d, "context_window", "used_percentage"))),
+    ("SESSION_COST", clean(get(d, "cost", "total_usd"))),
+    ("CONV_ID", clean(get(d, "conversation_id"))),
+    ("SESS_ID_ALT", clean(get(d, "session_id"))),
+]
+for k, v in fields:
+    print(f"F|{k}|{v}")
+
+q = d.get("quota") or {}
+if isinstance(q, dict):
+    for k, v in q.items():
+        if not isinstance(v, dict) or v.get("disabled"):
+            continue
+        rf = v.get("remaining_fraction")
+        if rf is None:
+            continue
+        try:
+            used = round((1.0 - float(rf)) * 100)
+        except Exception:
+            continue
+        ris = v.get("reset_in_seconds")
+        ris_s = "" if ris is None else clean(ris)
+        rt_s = clean(v.get("reset_time"))
+        print(f"Q|{clean(k)}|{used}|{ris_s}|{rt_s}")
+' 2>/dev/null || true)
+fi
+
+PARSED_INPUT=${PARSED_INPUT//$'\r'/}
+
+MODEL_DISPLAY=""; MODEL_ID=""; EFFORT=""; VERSION=""
+WS_CWD=""; TOP_CWD=""; AGENT_STATE=""; CYCLE_MODE=""; SANDBOX_ON="false"
+TASK_COUNT=0; ARTIFACT_COUNT=0; PENDING_INPUT=0; RUNNING_SUBAGENTS=0
+CTX_SIZE=0; INPUT_TOK=0; CACHE_CREATE=0; CACHE_READ=0; OUT_TOK=0
+TOTAL_IN_TOK=0; TOTAL_OUT_TOK=0; RAW_USED_PCT=""; SESSION_COST=""
+CONV_ID=""; SESS_ID_ALT=""; QUOTA_ROWS=""
+
+while IFS='|' read -r _kind _key _val; do
+    if [[ "$_kind" == "F" ]]; then
+        case "$_key" in
+            MODEL_DISPLAY)     MODEL_DISPLAY="$_val" ;;
+            MODEL_ID)          MODEL_ID="$_val" ;;
+            EFFORT)            EFFORT="$_val" ;;
+            VERSION)           VERSION="$_val" ;;
+            WS_CWD)            WS_CWD="$_val" ;;
+            TOP_CWD)           TOP_CWD="$_val" ;;
+            AGENT_STATE)       AGENT_STATE="$_val" ;;
+            CYCLE_MODE)        CYCLE_MODE="$_val" ;;
+            SANDBOX_ON)        SANDBOX_ON="$_val" ;;
+            TASK_COUNT)        TASK_COUNT="$_val" ;;
+            ARTIFACT_COUNT)    ARTIFACT_COUNT="$_val" ;;
+            PENDING_INPUT)     PENDING_INPUT="$_val" ;;
+            RUNNING_SUBAGENTS) RUNNING_SUBAGENTS="$_val" ;;
+            CTX_SIZE)          CTX_SIZE="$_val" ;;
+            INPUT_TOK)         INPUT_TOK="$_val" ;;
+            CACHE_CREATE)      CACHE_CREATE="$_val" ;;
+            CACHE_READ)        CACHE_READ="$_val" ;;
+            OUT_TOK)           OUT_TOK="$_val" ;;
+            TOTAL_IN_TOK)      TOTAL_IN_TOK="$_val" ;;
+            TOTAL_OUT_TOK)     TOTAL_OUT_TOK="$_val" ;;
+            RAW_USED_PCT)      RAW_USED_PCT="$_val" ;;
+            SESSION_COST)      SESSION_COST="$_val" ;;
+            CONV_ID)           CONV_ID="$_val" ;;
+            SESS_ID_ALT)       SESS_ID_ALT="$_val" ;;
+        esac
+    elif [[ "$_kind" == "Q" && -n "$_key" ]]; then
+        QUOTA_ROWS+="${_key}|${_val}"$'\n'
     fi
-}
+done <<< "$PARSED_INPUT"
 
 # ── ANSI colors (magenta/pink labels, green values, cyan bars) ───────────────
 E=$'\033'
@@ -106,11 +230,10 @@ YEL="${E}[38;2;230;200;0m"
 SEP="${DIM}${E}[35m"
 
 # ── Parse main JSON ──────────────────────────────────────────────────────────
-MODEL=$(jget "$INPUT" '.model.display_name')
-[[ -z "$MODEL" ]] && MODEL=$(jget "$INPUT" '.model.id')
+MODEL="$MODEL_DISPLAY"
+[[ -z "$MODEL" ]] && MODEL="$MODEL_ID"
 [[ -z "$MODEL" ]] && MODEL="Antigravity"
 
-EFFORT=$(jget "$INPUT" '.model.effort')
 case "$EFFORT" in
     xhigh|max) EFFORT_COL="${ORANGE}" ;;
     high)      EFFORT_COL="${VAL}" ;;
@@ -121,10 +244,8 @@ if [[ -n "$EFFORT" && "$MODEL" == *"("*")" ]]; then
     EFFORT=""
 fi
 
-VERSION=$(jget "$INPUT" '.version')
-
-CWD=$(jget "$INPUT" '.workspace.current_dir')
-[[ -z "$CWD" ]] && CWD=$(jget "$INPUT" '.cwd')
+CWD="$WS_CWD"
+[[ -z "$CWD" ]] && CWD="$TOP_CWD"
 [[ -z "$CWD" ]] && CWD=$(pwd)
 TILDE='~'
 CWD="${CWD/#$HOME/$TILDE}"
@@ -180,7 +301,7 @@ if command -v git &>/dev/null; then
     _CURRENT_BRANCH=$(git -C "${CWD/#\~/$HOME}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     if [[ -n "$_CURRENT_BRANCH" ]]; then
         BRANCH="$_CURRENT_BRANCH"
-        DIRTY_COUNT=$(git -C "${CWD/#\~/$HOME}" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+        DIRTY_COUNT=$(num "$({ git -C "${CWD/#\~/$HOME}" status --porcelain 2>/dev/null || true; } | wc -l | tr -d ' ')")
         [[ "$DIRTY_COUNT" -gt 0 ]] && DIRTY="?${DIRTY_COUNT}" || DIRTY=""
     fi
 fi
@@ -211,33 +332,19 @@ ACTIVE_PROJECT_PATH="${ACTIVE_PROJECT_PATH:-${CWD/#\~/$HOME}}"
 ACTIVE_PROJECT_NAME="${ACTIVE_PROJECT_NAME:-$PROJECT}"
 
 # ── Antigravity state flags ──────────────────────────────────────────────────
-AGENT_STATE=$(jget "$INPUT" '.agent_state')
-CYCLE_MODE=$(jget "$INPUT" '.cycle_mode')
-SANDBOX_ON=$(jget_bool "$INPUT" '.sandbox.enabled')
-TASK_COUNT=$(num "$(jget_int "$INPUT" '.task_count')")
-ARTIFACT_COUNT=$(num "$(jget_int "$INPUT" '.artifact_count')")
-PENDING_INPUT=$(num "$(jget_int "$INPUT" '.pending_input_count')")
-
-RUNNING_SUBAGENTS=0
-if command -v jq &>/dev/null; then
-    RUNNING_SUBAGENTS=$(num "$(printf '%s' "$INPUT" | jq '[.subagents[]? | select(.status == "running")] | length' 2>/dev/null || echo 0)")
-else
-    RUNNING_SUBAGENTS=$(num "$("$PY" -c "
-import json, sys
-d = json.loads(sys.argv[1])
-subs = d.get('subagents') or []
-print(sum(1 for s in subs if isinstance(s, dict) and s.get('status') == 'running'), end='')
-" "$INPUT" 2>/dev/null || echo 0)")
-fi
+TASK_COUNT=$(num "$TASK_COUNT")
+ARTIFACT_COUNT=$(num "$ARTIFACT_COUNT")
+PENDING_INPUT=$(num "$PENDING_INPUT")
+RUNNING_SUBAGENTS=$(num "$RUNNING_SUBAGENTS")
 
 # ── Context window & token usage ─────────────────────────────────────────────
-CTX_SIZE=$(num "$(jget_int "$INPUT" '.context_window.context_window_size')")
-INPUT_TOK=$(num "$(jget_int "$INPUT" '.context_window.current_usage.input_tokens')")
-CACHE_CREATE=$(num "$(jget_int "$INPUT" '.context_window.current_usage.cache_creation_input_tokens')")
-CACHE_READ=$(num "$(jget_int "$INPUT" '.context_window.current_usage.cache_read_input_tokens')")
-OUT_TOK=$(num "$(jget_int "$INPUT" '.context_window.current_usage.output_tokens')")
-TOTAL_IN_TOK=$(num "$(jget_int "$INPUT" '.context_window.total_input_tokens')")
-TOTAL_OUT_TOK=$(num "$(jget_int "$INPUT" '.context_window.total_output_tokens')")
+CTX_SIZE=$(num "$CTX_SIZE")
+INPUT_TOK=$(num "$INPUT_TOK")
+CACHE_CREATE=$(num "$CACHE_CREATE")
+CACHE_READ=$(num "$CACHE_READ")
+OUT_TOK=$(num "$OUT_TOK")
+TOTAL_IN_TOK=$(num "$TOTAL_IN_TOK")
+TOTAL_OUT_TOK=$(num "$TOTAL_OUT_TOK")
 
 CURRENT_TOK=$(( INPUT_TOK + CACHE_CREATE + CACHE_READ ))
 CACHE_TOTAL=$(( CACHE_CREATE + CACHE_READ ))
@@ -251,7 +358,6 @@ else
     OUT_DISP=$OUT_TOK
 fi
 
-RAW_USED_PCT=$(jget "$INPUT" '.context_window.used_percentage')
 if [[ "$RAW_USED_PCT" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
     CTX_PCT=$(num "$(printf '%.0f' "$RAW_USED_PCT" 2>/dev/null || echo 0)")
 elif (( CTX_SIZE > 0 )); then
@@ -267,12 +373,11 @@ if (( CURRENT_TOK == 0 && CTX_PCT > 0 && CTX_SIZE > 0 )); then
 fi
 
 # Cost (total_usd in Antigravity)
-SESSION_COST=$(jget "$INPUT" '.cost.total_usd')
 [[ -z "$SESSION_COST" ]] && SESSION_COST="0"
 
 # Elapsed — track via cache file keyed by conversation_id / session_id
-SESS_ID=$(jget "$INPUT" '.conversation_id')
-[[ -z "$SESS_ID" ]] && SESS_ID=$(jget "$INPUT" '.session_id')
+SESS_ID="$CONV_ID"
+[[ -z "$SESS_ID" ]] && SESS_ID="$SESS_ID_ALT"
 SESS_ID=${SESS_ID//[^a-zA-Z0-9_-]/}
 SESS_FILE="$CACHE_DIR/agy-statusline-start-${SESS_ID:-default}"
 if [[ ! -f "$SESS_FILE" ]]; then
@@ -286,11 +391,13 @@ ELAPSED_FMT=$(printf '%02d:%02d:%02d' $(( DIFF/3600 )) $(( (DIFF%3600)/60 )) $((
 
 # ── Format helpers ───────────────────────────────────────────────────────────
 fmt_tokens() {
-    local n=$1
+    local n=$1 tenths
     if (( n >= 1000000 )); then
-        awk -v n="$n" 'BEGIN{printf "%.1fM", int(n/100000)/10}'
+        tenths=$(( n / 100000 ))
+        printf '%d.%dM' $(( tenths / 10 )) $(( tenths % 10 ))
     elif (( n >= 1000 )); then
-        awk -v n="$n" 'BEGIN{printf "%.1fk", int(n/100)/10}'
+        tenths=$(( n / 100 ))
+        printf '%d.%dk' $(( tenths / 10 )) $(( tenths % 10 ))
     else
         printf '%d' "$n"
     fi
@@ -375,35 +482,7 @@ CTX_BAR=$(build_bar "$CTX_PCT" 12)
 CTX_PCT_COL=$(pct_color "$CTX_PCT")
 SESSION_COST_FMT=$(fmt_cost "$SESSION_COST")
 
-# ── Quota buckets from .quota ────────────────────────────────────────────────
-# Emits lines: <bucket_id>|<used_pct>|<reset_in_seconds>|<reset_time>
-QUOTA_ROWS=""
-if command -v jq &>/dev/null; then
-    QUOTA_ROWS=$(printf '%s' "$INPUT" | jq -r '
-        (.quota // {}) | to_entries[] |
-        select((.value.disabled // false) != true) |
-        select(.value.remaining_fraction != null) |
-        "\(.key)|\(((1 - .value.remaining_fraction) * 100) | round)|\(.value.reset_in_seconds // "")|\(.value.reset_time // "")"
-    ' 2>/dev/null || true)
-else
-    QUOTA_ROWS=$("$PY" -c "
-import json, sys
-d = json.loads(sys.argv[1])
-q = d.get('quota') or {}
-if isinstance(q, dict):
-    for k, v in q.items():
-        if not isinstance(v, dict) or v.get('disabled'):
-            continue
-        rf = v.get('remaining_fraction')
-        if rf is None:
-            continue
-        used = round((1.0 - float(rf)) * 100)
-        ris = v.get('reset_in_seconds')
-        rt = v.get('reset_time') or ''
-        print(f'{k}|{used}|{ris if ris is not None else \"\"}|{rt}')
-" "$INPUT" 2>/dev/null || true)
-fi
-
+# ── Quota buckets from .quota (extracted in single pass above) ───────────────
 quota_label() {
     local id="$1" lower pool="" win=""
     lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
@@ -531,8 +610,8 @@ type_breakdown() {
 two_col() {
     local left="$1" right="$2" col_w="${3:-48}"
     local stripped vis pad
-    stripped=$(printf '%s' "$left" | sed "s/${E}\[[0-9;]*m//g")
-    vis=$(printf '%s' "$stripped" | wc -m | tr -d ' ')
+    stripped="${left//${E}\[*([0-9;])m/}"
+    vis=${#stripped}
     pad=$(( col_w - vis ))
     (( pad < 2 )) && pad=2
     printf '%s%*s%s' "$left" "$pad" '' "$right"
@@ -600,19 +679,23 @@ printf '%s'   "$(two_col "$L5_LEFT" "$L5_RIGHT" 44)"
 
 # Line 6+: Quota buckets (align bars across all rows by widest label)
 QUOTA_LBL_W=5
+Q_LABELS=()
 while IFS='|' read -r q_id _rest; do
     [[ -z "$q_id" ]] && continue
     q_lbl=$(quota_label "$q_id")
+    Q_LABELS+=("$q_lbl")
     (( ${#q_lbl} > QUOTA_LBL_W )) && QUOTA_LBL_W=${#q_lbl}
 done <<< "$QUOTA_ROWS"
 
+_q_idx=0
 while IFS='|' read -r q_id q_used q_ris q_rt; do
     [[ -z "$q_id" ]] && continue
     q_used=$(num "$q_used")
     (( q_used > 100 )) && q_used=100
     q_bar=$(build_bar "$q_used" 10)
     q_col=$(pct_color "$q_used")
-    q_lbl=$(printf "%-${QUOTA_LBL_W}s" "$(quota_label "$q_id")")
+    q_lbl=$(printf "%-${QUOTA_LBL_W}s" "${Q_LABELS[$_q_idx]}")
+    _q_idx=$(( _q_idx + 1 ))
     if [[ "$q_ris" =~ ^[0-9]+$ ]]; then
         q_reset=$(fmt_duration "$q_ris")
     elif [[ -n "$q_rt" ]]; then
