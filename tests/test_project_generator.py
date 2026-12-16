@@ -1634,3 +1634,46 @@ def test_a_role_named_like_another_roles_size_variant_is_refused(gen):
     with pytest.raises(GeneratorError, match="two roles generate .claude/agents/beta--engineer-m.md"):
         _use(gen, "beta")
     assert gen["snapshot"]() == before
+
+
+def test_use_and_clean_emit_antigravity_agents_when_model_map_exists(gen):
+    """SIMP-D2-272: when .agents/model_map.json exists in the brain, `use` emits
+    both .claude/agents/<p>--*.md and .agents/agents/<p>--*.md and `clean` removes both."""
+    brain = gen["brain"]
+    (brain / ".agents").mkdir(parents=True, exist_ok=True)
+    (brain / ".agents" / "model_map.json").write_text(
+        json.dumps({
+            "version": 1,
+            "brain_roles": {},
+            "project_default_rules": {
+                "opus_or_fable_high": "inherit",
+                "opus_or_fable_medium": "inherit",
+                "haiku_high": "flash_lite",
+                "haiku_low": "flash_lite",
+            },
+            "tool_map": {"Read": ["read_file"], "Edit": ["edit_file"], "Bash": ["run_command", "manage_task"]},
+            "mcp_tools": ["call_mcp_tool", "list_resources", "read_resource"],
+            "all_tools": ["read_file", "edit_file", "run_command", "manage_task"],
+        }),
+        encoding="utf-8",
+    )
+    (brain / ".agents" / "model_map.local.json").write_text(
+        json.dumps({"project_role_overrides": {"alpha--checker": "flash"}}),
+        encoding="utf-8",
+    )
+    _use(gen, "alpha")
+    assert (brain / ".agents/agents/alpha--builder.md").is_file()
+    assert (brain / ".agents/agents/alpha--checker.md").is_file()
+    b_meta, b_body = _front(brain / ".agents/agents/alpha--builder.md")
+    c_meta, _ = _front(brain / ".agents/agents/alpha--checker.md")
+    assert b_meta["name"] == "alpha--builder"
+    assert b_meta["subagent"] is True and b_meta["mainAgent"] is False
+    assert b_meta["model"] == "inherit"
+    assert "effort" not in b_meta
+    assert "read_file" in b_meta["tools"] and "send_message" in b_meta["tools"]
+    assert b_body.strip() == "You build what the brief says."
+    assert c_meta["model"] == "flash"  # local override wins over default rule
+
+    generator.clean(name="alpha", confirmed="clean alpha")
+    assert not (brain / ".agents/agents/alpha--builder.md").exists()
+    assert not (brain / ".agents/agents/alpha--checker.md").exists()

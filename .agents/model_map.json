@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "tier_notes": {
+    "inherit": "Uses the active Antigravity session /model (e.g. Gemini 4 Neon High or Gemini 4 Carbon).",
+    "flash": "Verified on D2: gemini-4-hydrogen-tiered-high (Gemini 4 Hydrogen High).",
+    "flash_lite": "Verified on D2: gemini-3.5-flash-lite (Gemini 3.5 Flash-Lite).",
+    "pro": "Verified on D2: gemini-4-hydrogen-tiered-xhigh (XHigh - avoid unless intended)."
+  },
+  "brain_roles": {
+    "implementer-l": "inherit",
+    "implementer-m": "flash",
+    "implementer-s": "flash_lite",
+    "project-implementer-l": "inherit",
+    "project-implementer-m": "flash",
+    "project-implementer-s": "flash_lite",
+    "code-reviewer-l": "inherit",
+    "code-reviewer-m": "flash",
+    "rechecker": "flash",
+    "verifier": "flash",
+    "prototyper": "flash",
+    "project-prototyper": "flash",
+    "Plan": "flash",
+    "Explore": "flash",
+    "researcher": "flash_lite",
+    "agent-smith": "inherit",
+    "neo": "inherit",
+    "neo-low": "inherit",
+    "scribe": "flash_lite",
+    "price-checker": "flash_lite"
+  },
+  "project_default_rules": {
+    "opus_or_fable_high": "inherit",
+    "opus_or_fable_medium": "inherit",
+    "haiku_high": "flash_lite",
+    "haiku_low": "flash_lite"
+  },
+  "tool_map": {
+    "Read": ["read_file"],
+    "Glob": ["read_file"],
+    "Grep": ["read_file"],
+    "Edit": ["edit_file"],
+    "MultiEdit": ["edit_file"],
+    "Write": ["write_file"],
+    "Bash": ["run_command", "manage_task"],
+    "PowerShell": ["run_command", "manage_task"],
+    "WebSearch": ["search_web"],
+    "WebFetch": ["search_web"],
+    "ToolSearch": []
+  },
+  "mcp_tools": [
+    "call_mcp_tool",
+    "list_resources",
+    "read_resource"
+  ],
+  "all_tools": [
+    "read_file",
+    "edit_file",
+    "write_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+    "call_mcp_tool",
+    "list_resources",
+    "read_resource"
+  ]
+}

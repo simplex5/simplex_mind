@@ -5,12 +5,13 @@
     {"path": "dashboard/", "reason": "the browser dashboard, run whole by dashboard/bin/simplex-dashboard (rule 650, SIMP-D2-241)"},
     {"path": "tests/", "reason": "run by pytest"},
     {"path": "testing/", "reason": "manual-test checklists, owned by checklist_new/complete/audit; develop only"},
-    {"path": "scripts/stress/", "reason": "the stress-test kit, run by hand, SIMP-D2-227"}
+    {"path": "scripts/stress/", "reason": "the stress-test kit, run by hand, SIMP-D2-227"},
+    {"path": ".agents/agents/", "reason": "generated Antigravity CLI subagent definitions, synced from .claude/agents/ by simplex agents sync (SIMP-D2-272)"}
   ],
   "runtime": [
     "venv/", ".pytest_cache/", ".ruff_cache/", ".tmp/", ".work/", "logs/", "database/", "projects.yaml",
     ".mcp.json", ".claude/settings.local.json", ".claude/scheduled_tasks.lock", "**/__pycache__/",
-    ".claude/agents/*--*", ".claude/skills/*--*",
+    ".claude/agents/*--*", ".agents/agents/*--*", ".agents/model_map.local.json", ".claude/skills/*--*",
     ".venv/", "env/", "ENV/", "**/.env", "**/.env.local", "**/.env.*.local", ".coverage",
     ".idea/", ".vscode/", "office/node_modules/", "dashboard/web/node_modules", "dashboard/data/", "dashboard/database/", "testing/**/evidence/",
     "**/*.egg-info/", "**/.DS_Store", "**/Thumbs.db", "**/*.swp", "**/*.swo", "**/*~", "**/*.py[cod]"

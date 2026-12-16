@@ -20,6 +20,9 @@ simplex_mind/                          ← the brain repo; agents are launched h
 ├── docs/                              ← rules/ (these rule files), project-layer-spec.md
 ├── logs/                              ← job journals: conversation_ingest.log, memory_sweep.log (git-ignored; not the memory logs)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (it costs); the CI that runs is `simplex ci`
+├── .agents/
+│   ├── model_map.json                 ← Antigravity CLI tier/tool map for `.agents/agents/` (`simplex agents sync`; optional git-ignored `model_map.local.json` for local `<project>--` overrides)
+│   └── agents/                        ← generated Antigravity CLI subagent definitions (`subagent: true`, `mainAgent: false`, native tools, tier `inherit`/`flash`/`flash_lite`); `<project>--<name>.md` emitted by `simplex project use` (git-ignored)
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (every "hook" below; the project relay on six events, idle until a project with a manifest is on); reads and edits under ~/projects/**/.work allowed
 │   ├── agents/                        ← one file per subagent, the only place a model or effort is set (never xhigh or max; Haiku never below high, except price-checker at low; rule 420); plus verifier and researcher; Explore and Plan pin the built-in agents; a project's own agents are generated as <project>--<name>
@@ -65,6 +68,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── rm_guard.py                    ← PreToolUse + PermissionRequest hook: denies a delete Claude Code would stop to ask about (a wildcard after a variable, the working folder or above, a subshell); in bypass mode any Bash or Monitor permission prompt
     ├── private_data_guard.py          ← PreToolUse hook: no read, search, edit or shell call that names a project's private folder
     ├── agent_guard.py                 ← PreToolUse hook: agent launches (own model or effort, no definition file, wrong size, another project's agents, a report path Claude Code refuses); logs launches; keeps report-only agents' writes in .work/
+    ├── antigravity_agents.py          ← `simplex agents sync [--check]`: generates `.agents/agents/*.md` from `.claude/agents/*.md` and `.agents/model_map.json` (also called by `project_relay/generator.py`)
     └── rule_guard.py                  ← PreToolUse hook: a covered call waits until its rule file was read whole since the latest SessionStart (triggers in its RULES table)
 ```
 

@@ -86,6 +86,7 @@ COMMANDS = {
     ("office", "status"): ("agent_office.office_cmd", ["status"]),
     ("review-package",): ("review_package", []),
     ("agents",): ("agent_usage", ["launches"]),
+    ("agents", "sync"): ("antigravity_agents", []),
     ("cost",): ("agent_usage", ["cost"]),
     ("ci",): ("local_ci", ["run"]),
     ("ci", "status"): ("local_ci", ["status"]),
@@ -201,9 +202,12 @@ def _generator_refused(e) -> None:
 def _counts(active) -> str:
     """`<a> agent(s), <s> skill(s), <m> MCP server(s), <p> plugin(s)` from one
     generated project's entry in the generation record."""
+    files = active.get("files") or {}
+    # Count unique agent role stems so Claude + Antigravity pairs don't double-count one role.
+    agent_names = {Path(rel).stem for rel in files}
     servers = (active.get("mcp_json") or {}).get("servers") or {}
     plugins = (active.get("settings_local") or {}).get("enabledPlugins") or []
-    return (f"{len(active.get('files') or {})} agent(s), {len(active.get('dirs') or {})} skill(s), "
+    return (f"{len(agent_names)} agent(s), {len(active.get('dirs') or {})} skill(s), "
             f"{len(servers)} MCP server(s), {len(plugins)} plugin(s)")
 
 

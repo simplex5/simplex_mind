@@ -1,0 +1,254 @@
+"""Antigravity custom subagent generator and sync tests (SIMP-D2-272).
+
+Covers `.agents/model_map.json`, `antigravity_agents.py`, `simplex agents sync`,
+and guards that the committed `.agents/agents/*.md` brain definitions never drift
+from `.claude/agents/*.md` + `.agents/model_map.json` and carry only valid
+Antigravity tiers and native tool names.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "src" / "utils" / "agent_skills"))
+
+import antigravity_agents as agy  # noqa: E402
+
+
+def _write_map(root: Path, overrides=None, local=None):
+    data = {
+        "version": 1,
+        "brain_roles": {
+            "implementer-l": "inherit",
+            "implementer-m": "flash",
+            "implementer-s": "flash_lite",
+            "neo": "inherit",
+            "skipped-role": "skip",
+        },
+        "project_default_rules": {
+            "opus_or_fable_high": "inherit",
+            "opus_or_fable_medium": "inherit",
+            "haiku_high": "flash_lite",
+            "haiku_low": "flash_lite",
+        },
+        "tool_map": {
+            "Read": ["read_file"],
+            "Glob": ["read_file"],
+            "Grep": ["read_file"],
+            "Edit": ["edit_file"],
+            "Write": ["write_file"],
+            "Bash": ["run_command", "manage_task"],
+            "PowerShell": ["run_command", "manage_task"],
+            "WebSearch": ["search_web"],
+            "ToolSearch": [],
+        },
+        "mcp_tools": ["call_mcp_tool", "list_resources", "read_resource"],
+        "all_tools": [
+            "read_file",
+            "edit_file",
+            "write_file",
+            "run_command",
+            "manage_task",
+            "search_web",
+            "call_mcp_tool",
+            "list_resources",
+            "read_resource",
+        ],
+    }
+    if overrides:
+        data.update(overrides)
+    path = root / agy.MODEL_MAP_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if local is not None:
+        (root / agy.LOCAL_MODEL_MAP_REL).write_text(json.dumps(local, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _write_claude_agent(root: Path, name: str, fm: str, body: str = "\nBody text.\n") -> Path:
+    path = root / agy.CLAUDE_AGENTS_REL / f"{name}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\n{fm.strip()}\n---\n{body}", encoding="utf-8")
+    return path
+
+
+def test_load_model_map_merges_local_project_overrides_only(tmp_path):
+    _write_map(
+        tmp_path,
+        local={
+            "project_role_overrides": {"demo--builder-s": "flash"},
+            "project_default_rules": {"haiku_high": "flash"},
+            "brain_roles": {"implementer-l": "flash_lite"},  # ignored: brain roles stay committed
+        },
+    )
+    loaded = agy.load_model_map(tmp_path)
+    assert loaded["project_role_overrides"]["demo--builder-s"] == "flash"
+    assert loaded["project_default_rules"]["haiku_high"] == "flash"
+    assert loaded["brain_roles"]["implementer-l"] == "inherit"
+
+
+def test_load_model_map_rejects_invalid_tier(tmp_path):
+    _write_map(tmp_path, overrides={"brain_roles": {"implementer-l": "gemini-4-neon-high"}})
+    with pytest.raises(agy.ModelMapError, match="invalid tier"):
+        agy.load_model_map(tmp_path)
+
+
+def test_load_model_map_rejects_unknown_native_tool(tmp_path):
+    _write_map(tmp_path, overrides={"tool_map": {"Read": ["bogus_tool"]}})
+    with pytest.raises(agy.ModelMapError, match="unknown Antigravity native tool"):
+        agy.load_model_map(tmp_path)
+
+
+def test_load_model_map_rejects_unknown_project_default_rule_key(tmp_path):
+    _write_map(
+        tmp_path,
+        overrides={
+            "project_default_rules": {
+                "opus_or_fable_high": "inherit",
+                "opus_or_fable_medium": "inherit",
+                "haiku_high": "flash_lite",
+                "haiku_low": "flash_lite",
+                "bogus_key": "flash",
+            }
+        },
+    )
+    with pytest.raises(agy.ModelMapError, match="unknown key"):
+        agy.load_model_map(tmp_path)
+
+
+def test_plan_brain_agents_ignores_broken_local_override_file(tmp_path):
+    _write_map(tmp_path)
+    (tmp_path / agy.LOCAL_MODEL_MAP_REL).write_text("{broken json", encoding="utf-8")
+    _write_claude_agent(
+        tmp_path,
+        "implementer-m",
+        "name: implementer-m\ndescription: M builder.\ntools: Read\nmodel: opus\neffort: medium",
+    )
+    planned = agy.plan_brain_agents(tmp_path)
+    assert list(planned) == ["implementer-m.md"]
+
+
+def test_explicit_empty_tools_and_invalid_utf8(tmp_path):
+    _write_map(tmp_path)
+    model_map = agy.load_model_map(tmp_path)
+    assert agy.map_tools([], model_map) == ["send_message"]
+    with pytest.raises(agy.ModelMapError, match="not valid UTF-8"):
+        agy.render_from_claude_bytes(b"\xff\xfe", model_map, label="bad.md")
+
+
+def test_render_maps_tools_mcp_omitted_and_unquoted_colon_description(tmp_path):
+    _write_map(tmp_path)
+    model_map = agy.load_model_map(tmp_path)
+
+    # Description with `: ` (invalid strict YAML, valid Claude frontmatter) + MCP + ToolSearch
+    raw = (
+        "---\n"
+        "name: demo--worker-l\n"
+        "description: Skips tests on purpose: handled later.\n"
+        "tools: Read, Grep, Edit, Bash, PowerShell, ToolSearch, mcp__Engine__run\n"
+        "model: opus\n"
+        "effort: high\n"
+        "---\n\n"
+        "Exact body.\n"
+    ).encode("utf-8")
+    out = agy.render_from_claude_bytes(raw, model_map, is_project=True, label="demo--worker-l.md")
+    assert out is not None
+    text = out.decode("utf-8")
+    head, body = text.split("\n---\n", 1)
+    meta = yaml.safe_load(head.removeprefix("---\n"))
+    assert meta["name"] == "demo--worker-l"
+    assert meta["description"] == "Skips tests on purpose: handled later."
+    assert meta["subagent"] is True
+    assert meta["mainAgent"] is False
+    assert meta["model"] == "inherit"
+    assert "effort" not in meta
+    assert meta["tools"] == [
+        "read_file",
+        "edit_file",
+        "run_command",
+        "manage_task",
+        "call_mcp_tool",
+        "list_resources",
+        "read_resource",
+        "send_message",
+    ]
+    assert body == "\nExact body.\n"
+
+    # Omitted tools (like neo.md) -> full native all_tools + send_message
+    neo_raw = (
+        "---\nname: neo\ndescription: Full specialist.\nmodel: claude-fable-5-2\neffort: high\n---\n\nNeo body.\n"
+    ).encode("utf-8")
+    neo_out = agy.render_from_claude_bytes(neo_raw, model_map, is_project=False, label="neo.md")
+    neo_meta = yaml.safe_load(neo_out.decode("utf-8").split("\n---\n", 1)[0].removeprefix("---\n"))
+    assert set(model_map["all_tools"]) <= set(neo_meta["tools"])
+    assert "send_message" in neo_meta["tools"]
+
+
+def test_render_returns_none_for_skip_tier(tmp_path):
+    _write_map(tmp_path)
+    model_map = agy.load_model_map(tmp_path)
+    raw = b"---\nname: skipped-role\ndescription: Skip me.\nmodel: haiku\neffort: low\n---\n\nBody.\n"
+    assert agy.render_from_claude_bytes(raw, model_map, is_project=False) is None
+
+
+def test_sync_and_check_ignore_project_files_and_remove_stale_brain_files(tmp_path):
+    _write_map(tmp_path)
+    _write_claude_agent(
+        tmp_path,
+        "implementer-m",
+        "name: implementer-m\ndescription: M builder.\ntools: Read, Edit\nmodel: opus\neffort: medium",
+    )
+    _write_claude_agent(
+        tmp_path,
+        "skipped-role",
+        "name: skipped-role\ndescription: Skipped.\ntools: Read\nmodel: haiku\neffort: low",
+    )
+    _write_claude_agent(
+        tmp_path,
+        "demo--worker",
+        "name: demo--worker\ndescription: Project worker.\ntools: Read\nmodel: opus\neffort: high",
+    )
+    agy_dir = tmp_path / agy.AGY_AGENTS_REL
+    agy_dir.mkdir(parents=True)
+    (agy_dir / "stale-brain.md").write_text("stale", encoding="utf-8")
+    (agy_dir / "demo--worker.md").write_text("project-owned", encoding="utf-8")
+
+    # --check fails before sync
+    assert agy.main(["--check", "--repo", str(tmp_path)]) == 1
+    # sync writes implementer-m, removes stale-brain, skips skipped-role, leaves demo--worker alone
+    assert agy.main(["--repo", str(tmp_path)]) == 0
+    assert (agy_dir / "implementer-m.md").is_file()
+    assert not (agy_dir / "stale-brain.md").exists()
+    assert not (agy_dir / "skipped-role.md").exists()
+    assert (agy_dir / "demo--worker.md").read_text(encoding="utf-8") == "project-owned"
+    # --check passes after sync
+    assert agy.main(["--check", "--repo", str(tmp_path)]) == 0
+
+
+def test_repo_antigravity_brain_agents_are_in_sync_and_valid():
+    """CI guard: committed .agents/agents/*.md match .claude/agents/*.md + .agents/model_map.json,
+    parse as strict YAML, use only accepted Antigravity tiers and native tool names, and never use `pro`."""
+    res = agy.sync_brain_agents(REPO, check=True)
+    assert res["missing"] == [], f"missing .agents/agents files: {res['missing']} (run: simplex agents sync)"
+    assert res["drifted"] == [], f"drifted .agents/agents files: {res['drifted']} (run: simplex agents sync)"
+    assert res["extra"] == [], f"extra .agents/agents files: {res['extra']} (run: simplex agents sync)"
+    assert len(res["unchanged"]) >= 1
+
+    agy_dir = REPO / agy.AGY_AGENTS_REL
+    for name in res["unchanged"]:
+        text = (agy_dir / name).read_text(encoding="utf-8")
+        assert not text.startswith("\ufeff"), f"{name}: UTF-8 BOM breaks frontmatter"
+        head = text.split("\n---\n", 1)[0].removeprefix("---\n")
+        meta = yaml.safe_load(head)
+        assert meta["name"] == Path(name).stem
+        assert meta["subagent"] is True
+        assert meta["mainAgent"] is False
+        assert meta["model"] in agy.VALID_TIERS
+        assert meta["model"] != "pro", f"{name}: pro routes to Hydrogen XHigh (ruled out)"
+        assert "effort" not in meta
+        assert isinstance(meta["tools"], list) and meta["tools"]
+        assert set(meta["tools"]) <= agy.VALID_NATIVE_TOOLS

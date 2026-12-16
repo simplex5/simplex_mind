@@ -70,6 +70,8 @@ office/node_modules/
 .claude/settings.local.json
 .mcp.json
 .claude/agents/*--*.md
+.agents/agents/*--*.md
+.agents/model_map.local.json
 .claude/skills/*--*/
 database/generated.json
 database/generated.lock

@@ -1,0 +1,461 @@
+"""
+Tool: Antigravity agent generator (SIMP-D2-272)
+Purpose: Generate Antigravity CLI custom subagent definitions in `.agents/agents/*.md`
+         from the canonical Claude Code role files in `.claude/agents/*.md` and the
+         single editable tier/tool config in `.agents/model_map.json` (plus optional
+         machine-local `.agents/model_map.local.json` for project-specific overrides).
+
+Antigravity `.agents/agents/*.md` constraints (verified live on D2, 2026-12-16):
+- Frontmatter `model:` accepts only `inherit`, `flash`, `flash_lite`, or `pro`
+  (exact Gemini model IDs like `gemini-4-neon-high` are silently dropped by `agy`).
+- Frontmatter has no `effort:` field.
+- `tools:` must contain only native Antigravity tool names (`read_file`, `edit_file`,
+  `write_file`, `run_command`, `manage_task`, `search_web`, `send_message`,
+  `call_mcp_tool`, `list_resources`, `read_resource`); unmapped tool names can hang
+  subagent execution, and omitted `tools:` falls back to a small read-only set.
+- `subagent: true` and `mainAgent: false` keeps roles as delegated subagents.
+
+Usage:
+    python src/utils/agent_skills/antigravity_agents.py [--check] [--repo PATH]
+    simplex agents sync [--check]
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import yaml
+
+try:
+    from ._common import REPO_ROOT
+except ImportError:
+    from _common import REPO_ROOT
+
+MODEL_MAP_REL = ".agents/model_map.json"
+LOCAL_MODEL_MAP_REL = ".agents/model_map.local.json"
+CLAUDE_AGENTS_REL = ".claude/agents"
+AGY_AGENTS_REL = ".agents/agents"
+
+VALID_TIERS = ("inherit", "flash", "flash_lite", "pro")
+SKIP_TIER = "skip"
+ALLOWED_TIERS = set(VALID_TIERS) | {SKIP_TIER}
+
+VALID_NATIVE_TOOLS = frozenset({
+    "read_file",
+    "edit_file",
+    "write_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+    "send_message",
+    "call_mcp_tool",
+    "list_resources",
+    "read_resource",
+})
+
+DEFAULT_RULE_KEYS = ("opus_or_fable_high", "opus_or_fable_medium", "haiku_high", "haiku_low")
+
+
+class ModelMapError(ValueError):
+    """Raised when `.agents/model_map.json` or an agent definition is invalid."""
+
+
+def _parse_kv_frontmatter(head: str, label: str) -> Dict[str, Any]:
+    """Fallback parser matching Claude Code's simple `key: value` frontmatter lines
+    (needed when an unquoted description contains `: `, which strict YAML rejects)."""
+    meta: Dict[str, Any] = {}
+    current_list_key: Optional[str] = None
+    for raw_line in head.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("- ") and current_list_key is not None:
+            meta[current_list_key].append(stripped[2:].strip())
+            continue
+        current_list_key = None
+        if ":" not in raw_line:
+            raise ModelMapError(f"{label}: invalid frontmatter line {raw_line!r}")
+        key, _, value = raw_line.partition(":")
+        key = key.strip()
+        value = value.strip()
+        if not value:
+            meta[key] = []
+            current_list_key = key
+        else:
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                try:
+                    value = yaml.safe_load(value)
+                except yaml.YAMLError:
+                    value = value[1:-1]
+            meta[key] = value
+    return meta
+
+
+def _split_frontmatter(text: str, label: str) -> Tuple[Dict[str, Any], str]:
+    """Parse YAML frontmatter and markdown body from a role file."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ModelMapError(f"{label}: missing YAML frontmatter")
+    end_idx = None
+    for idx, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise ModelMapError(f"{label}: unterminated YAML frontmatter")
+    head = "\n".join(lines[1:end_idx])
+    try:
+        meta = yaml.safe_load(head) if head.strip() else {}
+    except yaml.YAMLError:
+        meta = _parse_kv_frontmatter(head, label)
+    if not isinstance(meta, dict):
+        raise ModelMapError(f"{label}: frontmatter must be a mapping")
+    body = "\n".join(lines[end_idx + 1:])
+    if text.endswith("\n") and not body.endswith("\n"):
+        body += "\n"
+    return meta, body
+
+
+def _validate_tier(value: Any, context: str) -> str:
+    if not isinstance(value, str) or value not in ALLOWED_TIERS:
+        raise ModelMapError(
+            f"{context}: invalid tier {value!r} (expected one of {', '.join(sorted(ALLOWED_TIERS))})"
+        )
+    return value
+
+
+def _validate_tool_list(values: Any, context: str) -> List[str]:
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ModelMapError(f"{context}: must be a list of tool name strings")
+    unknown = [v for v in values if v not in VALID_NATIVE_TOOLS]
+    if unknown:
+        raise ModelMapError(
+            f"{context}: unknown Antigravity native tool(s): {', '.join(unknown)}"
+        )
+    return list(values)
+
+
+def load_model_map(repo: Path = REPO_ROOT, *, include_local: bool = True) -> Dict[str, Any]:
+    """Load and validate `.agents/model_map.json`, optionally merging `.agents/model_map.local.json`."""
+    path = Path(repo) / MODEL_MAP_REL
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ModelMapError(f"{MODEL_MAP_REL} not found under {repo}") from None
+    except (OSError, ValueError) as e:
+        raise ModelMapError(f"{MODEL_MAP_REL}: unreadable or invalid JSON ({e})") from None
+
+    if not isinstance(raw, dict):
+        raise ModelMapError(f"{MODEL_MAP_REL}: root must be a JSON object")
+
+    brain_roles_raw = raw.get("brain_roles")
+    if not isinstance(brain_roles_raw, dict):
+        raise ModelMapError(f"{MODEL_MAP_REL}: missing object `brain_roles`")
+    brain_roles = {
+        str(k): _validate_tier(v, f"{MODEL_MAP_REL}: brain_roles.{k}")
+        for k, v in brain_roles_raw.items()
+    }
+
+    rules_raw = raw.get("project_default_rules")
+    if not isinstance(rules_raw, dict):
+        raise ModelMapError(f"{MODEL_MAP_REL}: missing object `project_default_rules`")
+    unknown_rules = sorted(set(rules_raw) - set(DEFAULT_RULE_KEYS))
+    if unknown_rules:
+        raise ModelMapError(
+            f"{MODEL_MAP_REL}: project_default_rules has unknown key(s): {', '.join(unknown_rules)}"
+        )
+    project_default_rules = {}
+    for key in DEFAULT_RULE_KEYS:
+        if key not in rules_raw:
+            raise ModelMapError(f"{MODEL_MAP_REL}: project_default_rules missing `{key}`")
+        project_default_rules[key] = _validate_tier(
+            rules_raw[key], f"{MODEL_MAP_REL}: project_default_rules.{key}"
+        )
+
+    tool_map_raw = raw.get("tool_map")
+    if not isinstance(tool_map_raw, dict):
+        raise ModelMapError(f"{MODEL_MAP_REL}: missing object `tool_map`")
+    tool_map = {
+        str(k): _validate_tool_list(v, f"{MODEL_MAP_REL}: tool_map.{k}")
+        for k, v in tool_map_raw.items()
+    }
+
+    mcp_tools = _validate_tool_list(raw.get("mcp_tools", []), f"{MODEL_MAP_REL}: mcp_tools")
+    all_tools = _validate_tool_list(raw.get("all_tools"), f"{MODEL_MAP_REL}: all_tools")
+
+    project_overrides: Dict[str, str] = {}
+    if "project_role_overrides" in raw:
+        ov_raw = raw["project_role_overrides"]
+        if not isinstance(ov_raw, dict):
+            raise ModelMapError(f"{MODEL_MAP_REL}: `project_role_overrides` must be an object")
+        for k, v in ov_raw.items():
+            project_overrides[str(k)] = _validate_tier(
+                v, f"{MODEL_MAP_REL}: project_role_overrides.{k}"
+            )
+
+    local_path = Path(repo) / LOCAL_MODEL_MAP_REL
+    if include_local and local_path.is_file():
+        try:
+            local_raw = json.loads(local_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise ModelMapError(f"{LOCAL_MODEL_MAP_REL}: unreadable or invalid JSON ({e})") from None
+        if not isinstance(local_raw, dict):
+            raise ModelMapError(f"{LOCAL_MODEL_MAP_REL}: root must be a JSON object")
+        for key, target in (
+            ("project_default_rules", project_default_rules),
+            ("project_role_overrides", project_overrides),
+        ):
+            if key in local_raw:
+                section = local_raw[key]
+                if not isinstance(section, dict):
+                    raise ModelMapError(f"{LOCAL_MODEL_MAP_REL}: `{key}` must be an object")
+                if key == "project_default_rules":
+                    bad = sorted(set(section) - set(DEFAULT_RULE_KEYS))
+                    if bad:
+                        raise ModelMapError(
+                            f"{LOCAL_MODEL_MAP_REL}: project_default_rules has unknown key(s): {', '.join(bad)}"
+                        )
+                for k, v in section.items():
+                    target[str(k)] = _validate_tier(v, f"{LOCAL_MODEL_MAP_REL}: {key}.{k}")
+
+    return {
+        "brain_roles": brain_roles,
+        "project_default_rules": project_default_rules,
+        "project_role_overrides": project_overrides,
+        "tool_map": tool_map,
+        "mcp_tools": mcp_tools,
+        "all_tools": all_tools,
+    }
+
+
+def rule_key_for(claude_model: str, claude_effort: str) -> str:
+    """Classify a Claude Code `(model, effort)` pair into one of the four default rule keys."""
+    m = (claude_model or "").strip().lower()
+    e = (claude_effort or "").strip().lower()
+    if "haiku" in m:
+        return "haiku_low" if e == "low" else "haiku_high"
+    return "opus_or_fable_high" if e == "high" else "opus_or_fable_medium"
+
+
+def resolve_tier(
+    name: str,
+    claude_model: str,
+    claude_effort: str,
+    model_map: Dict[str, Any],
+    *,
+    is_project: bool = False,
+) -> str:
+    """Resolve the Antigravity model tier (or `skip`) for a brain or project role."""
+    if is_project:
+        if name in model_map["project_role_overrides"]:
+            return model_map["project_role_overrides"][name]
+        return model_map["project_default_rules"][rule_key_for(claude_model, claude_effort)]
+    if name in model_map["brain_roles"]:
+        return model_map["brain_roles"][name]
+    return model_map["project_default_rules"][rule_key_for(claude_model, claude_effort)]
+
+
+def map_tools(claude_tools: Any, model_map: Dict[str, Any]) -> List[str]:
+    """Translate Claude Code tool grants into deduplicated native Antigravity tool names."""
+    ordered: List[str] = []
+
+    def _add(names: List[str]) -> None:
+        for tool in names:
+            if tool in VALID_NATIVE_TOOLS and tool not in ordered:
+                ordered.append(tool)
+
+    if claude_tools is None or (isinstance(claude_tools, str) and not claude_tools.strip()):
+        _add(model_map["all_tools"])
+    else:
+        if isinstance(claude_tools, str):
+            raw_list = [part.strip() for part in claude_tools.split(",") if part.strip()]
+        elif isinstance(claude_tools, list):
+            raw_list = [str(part).strip() for part in claude_tools if str(part).strip()]
+        else:
+            raw_list = []
+
+        tool_map = model_map["tool_map"]
+        mcp_tools = model_map["mcp_tools"]
+        for grant in raw_list:
+            if grant in tool_map:
+                _add(tool_map[grant])
+            elif grant.startswith("mcp__"):
+                _add(mcp_tools)
+            elif grant in VALID_NATIVE_TOOLS:
+                _add([grant])
+            # Unknown Claude-only tools are intentionally dropped (unmapped names can hang agy).
+
+    _add(["send_message"])
+    return ordered
+
+
+def _yaml_scalar(value: str) -> str:
+    """Plain YAML scalar when safe, else JSON double-quoted string."""
+    if value and "\n" not in value and "\r" not in value:
+        try:
+            if yaml.safe_load(f"k: {value}") == {"k": value}:
+                return value
+        except yaml.YAMLError:
+            pass
+    return json.dumps(value, ensure_ascii=False)
+
+
+def render_from_claude_bytes(
+    claude_bytes: bytes,
+    model_map: Dict[str, Any],
+    *,
+    is_project: bool = False,
+    label: str = "<agent>",
+) -> Optional[bytes]:
+    """Render an Antigravity `.agents/agents/<name>.md` file from Claude Code agent bytes.
+
+    Returns `None` when the role resolves to `skip`.
+    """
+    try:
+        text = claude_bytes.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ModelMapError(f"{label}: not valid UTF-8 ({e})") from None
+    meta, body = _split_frontmatter(text, label)
+    name = str(meta.get("name") or "").strip()
+    if not name:
+        raise ModelMapError(f"{label}: missing `name` in frontmatter")
+    description = str(meta.get("description") or "").strip()
+    if not description:
+        raise ModelMapError(f"{label}: missing `description` in frontmatter")
+    claude_model = str(meta.get("model") or "").strip()
+    claude_effort = str(meta.get("effort") or "").strip()
+
+    tier = resolve_tier(name, claude_model, claude_effort, model_map, is_project=is_project)
+    if tier == SKIP_TIER:
+        return None
+
+    tools = map_tools(meta.get("tools"), model_map)
+    lines = [
+        "---",
+        f"name: {_yaml_scalar(name)}",
+        f"description: {_yaml_scalar(description)}",
+        "subagent: true",
+        "mainAgent: false",
+        f"model: {tier}",
+        "tools:",
+        *[f"  - {tool}" for tool in tools],
+        "---",
+    ]
+    rendered = "\n".join(lines) + "\n" + body
+    return rendered.encode("utf-8")
+
+
+def plan_brain_agents(repo: Path = REPO_ROOT) -> Dict[str, bytes]:
+    """Compute the expected `{filename: bytes}` map for all committed brain roles."""
+    repo = Path(repo)
+    # Brain roles are committed and CI-checked; ignore machine-local overrides.
+    model_map = load_model_map(repo, include_local=False)
+    claude_dir = repo / CLAUDE_AGENTS_REL
+    if not claude_dir.is_dir():
+        raise ModelMapError(f"{CLAUDE_AGENTS_REL} directory not found under {repo}")
+
+    expected: Dict[str, bytes] = {}
+    for path in sorted(claude_dir.glob("*.md")):
+        if "--" in path.stem:
+            continue  # generated project roles are owned by project_relay/generator.py
+        rendered = render_from_claude_bytes(
+            path.read_bytes(),
+            model_map,
+            is_project=False,
+            label=f"{CLAUDE_AGENTS_REL}/{path.name}",
+        )
+        if rendered is not None:
+            expected[path.name] = rendered
+    return expected
+
+
+def sync_brain_agents(repo: Path = REPO_ROOT, *, check: bool = False) -> Dict[str, List[str]]:
+    """Sync `.agents/agents/*.md` brain roles from `.claude/agents/*.md` + `.agents/model_map.json`.
+
+    Never touches `<project>--*.md` files (those belong to `simplex project use` / `clean`).
+    With `check=True`, writes nothing and reports missing, drifted, and extra files.
+    """
+    repo = Path(repo)
+    expected = plan_brain_agents(repo)
+    agy_dir = repo / AGY_AGENTS_REL
+
+    existing: Dict[str, bytes] = {}
+    if agy_dir.is_dir():
+        for path in sorted(agy_dir.glob("*.md")):
+            if "--" in path.stem:
+                continue
+            existing[path.name] = path.read_bytes()
+
+    missing = sorted(name for name in expected if name not in existing)
+    drifted = sorted(name for name in expected if name in existing and existing[name] != expected[name])
+    extra = sorted(name for name in existing if name not in expected)
+    unchanged = sorted(name for name in expected if name in existing and existing[name] == expected[name])
+
+    if not check:
+        agy_dir.mkdir(parents=True, exist_ok=True)
+        # Remove extras first so case-only renames on NTFS/APFS don't unlink the newly written file.
+        for name in extra:
+            (agy_dir / name).unlink()
+        for name in missing + drifted:
+            (agy_dir / name).write_bytes(expected[name])
+
+    return {
+        "written": [] if check else sorted(missing + drifted),
+        "removed": [] if check else extra,
+        "missing": missing,
+        "drifted": drifted,
+        "extra": extra,
+        "unchanged": unchanged,
+    }
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Sync Antigravity .agents/agents/*.md brain roles from .claude/agents/*.md and .agents/model_map.json."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify .agents/agents/*.md matches .claude/agents/*.md + .agents/model_map.json without writing.",
+    )
+    parser.add_argument(
+        "--repo",
+        type=Path,
+        default=REPO_ROOT,
+        help="Path to the simplex_mind repo root (default: this checkout).",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        res = sync_brain_agents(args.repo, check=args.check)
+    except ModelMapError as e:
+        print(f"ERROR {e}", file=sys.stderr)
+        return 1
+
+    if args.check:
+        problems = res["missing"] + res["drifted"] + res["extra"]
+        if problems:
+            if res["missing"]:
+                print(f"MISSING ({len(res['missing'])}): {', '.join(res['missing'])}", file=sys.stderr)
+            if res["drifted"]:
+                print(f"DRIFTED ({len(res['drifted'])}): {', '.join(res['drifted'])}", file=sys.stderr)
+            if res["extra"]:
+                print(f"EXTRA ({len(res['extra'])}): {', '.join(res['extra'])}", file=sys.stderr)
+            print("Run: simplex agents sync", file=sys.stderr)
+            return 1
+        print(f"OK {len(res['unchanged'])} Antigravity brain agent(s) in sync with .claude/agents/ and {MODEL_MAP_REL}")
+        return 0
+
+    total = len(res["written"]) + len(res["unchanged"])
+    print(
+        f"OK synced {total} Antigravity brain agent(s) to {AGY_AGENTS_REL}/ "
+        f"(written: {len(res['written'])}, unchanged: {len(res['unchanged'])}, removed: {len(res['removed'])})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -63,6 +63,7 @@ BRAIN_ROOT = Path(__file__).resolve().parents[4]
 HOME = Path.home()
 
 AGENTS_DIR = ".claude/agents"
+AGY_AGENTS_DIR = ".agents/agents"
 SKILLS_DIR = ".claude/skills"
 MCP_JSON = ".mcp.json"
 SETTINGS_LOCAL = ".claude/settings.local.json"
@@ -72,7 +73,7 @@ SETTINGS_KEYS = ("enabledMcpjsonServers", "enabledPlugins")
 # The only paths a record may name: anything else is damage, so a record can never
 # make the generator remove a user's file.
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*--[A-Za-z0-9_.-]+"
-_AGENT_RE = re.compile(r"\.claude/agents/" + _NAME + r"\.md")
+_AGENT_RE = re.compile(r"(?:\.claude|\.agents)/agents/" + _NAME + r"\.md")
 _SKILL_RE = re.compile(r"\.claude/skills/" + _NAME)
 _SERVER_RE = re.compile(r"[A-Za-z0-9_-]+")
 _PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
@@ -88,6 +89,7 @@ GIT_TIMEOUT = 30            # seconds for git rev-parse in a worktree
 EXCLUDE_BEGIN = "# simplex project layer: generated outputs (do not edit)"
 EXCLUDE_END = "# simplex project layer: end of generated outputs"
 EXCLUDE_PATTERNS = (".claude/settings.local.json", ".mcp.json", ".claude/agents/*--*.md",
+                    ".agents/agents/*--*.md", ".agents/model_map.local.json",
                     ".claude/skills/*--*/", "database/generated.json", "database/generated.lock")
 
 
@@ -599,6 +601,17 @@ def _warnings(spec, plan: _Plan) -> None:
             plan.warnings.append(f"WARN required program {name} not found")
 
 
+def _load_agy_model_map() -> Optional[Dict[str, Any]]:
+    """Load `.agents/model_map.json` when present under BRAIN_ROOT; None when absent."""
+    import antigravity_agents
+    if not (BRAIN_ROOT / antigravity_agents.MODEL_MAP_REL).is_file():
+        return None
+    try:
+        return antigravity_agents.load_model_map(BRAIN_ROOT)
+    except antigravity_agents.ModelMapError as e:
+        raise GeneratorError(str(e)) from None
+
+
 def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
     name = project.get("name")
     if not isinstance(name, str) or not _PROJECT_RE.fullmatch(name):
@@ -608,13 +621,26 @@ def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
     prev = _merged([entries[name]] if name in entries else [])
     plan = _Plan()
     if spec is not None:
+        agy_map = _load_agy_model_map()
+        if agy_map is not None:
+            import antigravity_agents
         for role in spec.roles:
             for agent, size in manifest_mod.agent_names(role):
                 rel = f"{AGENTS_DIR}/{name}--{agent}.md"
                 if rel in plan.files:   # a role named like another role's size variant
                     raise GeneratorError(f"two roles generate {rel}: rename the role {role.name} or the "
                                          f"one whose size variant has that name")
-                plan.files[rel] = render_agent(name, role, size)
+                claude_bytes = render_agent(name, role, size)
+                plan.files[rel] = claude_bytes
+                if agy_map is not None:
+                    try:
+                        agy_bytes = antigravity_agents.render_from_claude_bytes(
+                            claude_bytes, agy_map, is_project=True, label=rel
+                        )
+                    except antigravity_agents.ModelMapError as e:
+                        raise GeneratorError(str(e)) from None
+                    if agy_bytes is not None:
+                        plan.files[f"{AGY_AGENTS_DIR}/{name}--{agent}.md"] = agy_bytes
         for procedure in spec.procedures:
             plan.dirs[f"{SKILLS_DIR}/{name}--{procedure.name}"] = render_procedure(name, procedure)
         for server in spec.mcp_servers:

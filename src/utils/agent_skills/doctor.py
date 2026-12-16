@@ -1077,7 +1077,8 @@ def check_relay_registration(root: Path) -> dict:
     return _result(name, OK, f"registered on {len(RELAY_EVENTS)} events; ticket gate and evidence capture on ^mcp__")
 
 
-GENERATED_PATHS = (".claude/agents/demo--role.md", ".claude/skills/demo--proc/SKILL.md", ".mcp.json",
+GENERATED_PATHS = (".claude/agents/demo--role.md", ".agents/agents/demo--role.md",
+                   ".agents/model_map.local.json", ".claude/skills/demo--proc/SKILL.md", ".mcp.json",
                    ".claude/settings.local.json", "database/generated.json", "database/generated-backup/x")
 
 

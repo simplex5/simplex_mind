@@ -456,7 +456,9 @@ it; the rest of this section does not apply, except Tests.
 before a push (`simplex ci` for the brain). **A docs-only change** (only `.md` files outside `src/`
 and `.claude/agents/`, or files under `docs/` or `testing/`) runs no pytest and no ruff, gets no
 checklist, and closes on the user's word. An edit to `.claude/agents/*.md` or
-`.claude/skills/delegated-work/` runs `tests/test_agent_definitions.py` only.
+`.claude/skills/delegated-work/` runs `tests/test_agent_definitions.py` (and after editing
+`.claude/agents/*.md` or `.agents/model_map.json`, run `simplex agents sync` and
+`tests/test_antigravity_agents.py`).
 
 ---
 
