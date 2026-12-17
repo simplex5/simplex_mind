@@ -70,6 +70,7 @@ FRAMEWORK_DIRS = [
     ".claude/agents/",
     ".claude/skills/",
     ".agents/agents/",
+    ".agents/rules/",
     # Manual-test checklists (SIMP-D2-080): committed on develop, stripped
     # from master by `merge-master` — see cmd_merge_master.
     "testing/",

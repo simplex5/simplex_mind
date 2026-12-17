@@ -31,6 +31,8 @@ Every reply is an outline, never prose paragraphs:
   headings that have items appear; the first one carries the outcome. Two things come before
   it: **Latest:** in a session's first reply, and the misread line after a pushback.
 - An item that needs explaining gets an indented sub-bullet, never a paragraph.
+- Complex fixes, plans, or architecture: pair the technical name/detail with a terse plain-language
+  or analogy gloss ("in plain words: ...") right beside it, staying brief and outline-only.
 - An item that asks the user to do something a command does carries that exact command, ready to
   paste, as a sub-bullet (a fenced block when long).
 - The reply ends with the Response Summary footer.
@@ -457,7 +459,7 @@ before a push (`simplex ci` for the brain). **A docs-only change** (only `.md` f
 and `.claude/agents/`, or files under `docs/` or `testing/`) runs no pytest and no ruff, gets no
 checklist, and closes on the user's word. An edit to `.claude/agents/*.md` or
 `.claude/skills/delegated-work/` runs `tests/test_agent_definitions.py` (and after editing
-`.claude/agents/*.md` or `.agents/model_map.json`, run `simplex agents sync` and
+`AGENTS.md`, `.claude/agents/*.md` or `.agents/model_map.json`, run `simplex agents sync` and
 `tests/test_antigravity_agents.py`).
 
 ---

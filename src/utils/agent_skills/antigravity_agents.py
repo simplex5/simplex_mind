@@ -37,6 +37,11 @@ MODEL_MAP_REL = ".agents/model_map.json"
 LOCAL_MODEL_MAP_REL = ".agents/model_map.local.json"
 CLAUDE_AGENTS_REL = ".claude/agents"
 AGY_AGENTS_REL = ".agents/agents"
+AGY_RULES_REL = ".agents/rules"
+AGY_OVERFLOW_PREFIX = "agents-overflow"
+AGY_RULE_MAX_BYTES = 24_000
+AGY_OVERFLOW_MARGIN = 512
+AGY_OVERFLOW_BUDGET = 23_000
 
 VALID_TIERS = ("inherit", "flash", "flash_lite", "pro")
 SKIP_TIER = "skip"
@@ -412,14 +417,147 @@ def sync_brain_agents(repo: Path = REPO_ROOT, *, check: bool = False) -> Dict[st
     }
 
 
+def _split_h2_sections(text: str) -> List[Tuple[int, str]]:
+    """Split markdown `text` (LF-normalized) into `(crlf_byte_offset, section_text)`
+    slices at top-level `## ` headings."""
+    lines = text.splitlines(keepends=True)
+    sections: List[Tuple[int, str]] = []
+    buf: List[str] = []
+    start_crlf = 0
+    cur_crlf = 0
+    for line in lines:
+        if line.startswith("## ") and buf:
+            sections.append((start_crlf, "".join(buf)))
+            buf = [line]
+            start_crlf = cur_crlf
+        else:
+            buf.append(line)
+        # Worst-case Windows CRLF byte size (+1 byte per LF) so overlap holds on every OS.
+        cur_crlf += len(line.encode("utf-8")) + (1 if line.endswith("\n") else 0)
+    if buf:
+        sections.append((start_crlf, "".join(buf)))
+    return sections
+
+
+def _render_overflow_chunk(body: str, part_num: int, total_parts: int) -> bytes:
+    part_label = f" (part {part_num} of {total_parts})" if total_parts > 1 else ""
+    header = (
+        "---\n"
+        "trigger: always_on\n"
+        f"description: Continuation of AGENTS.md past Antigravity CLI's 24,000-byte per-file cap{part_label}.\n"
+        "---\n"
+        "<!-- Generated from AGENTS.md by simplex agents sync (SIMP-D2-277). Do not edit directly. -->\n\n"
+        f"# AGENTS.md (continued for Antigravity CLI{part_label})\n\n"
+    )
+    rendered = header + body.lstrip("\n")
+    if not rendered.endswith("\n"):
+        rendered += "\n"
+    return rendered.encode("utf-8")
+
+
+def plan_agents_overflow_rules(repo: Path = REPO_ROOT) -> Dict[str, bytes]:
+    """Compute `.agents/rules/agents-overflow*.md` chunks covering the tail of
+    `AGENTS.md` past Antigravity CLI's 24,000-byte per-file rule cap (SIMP-D2-277).
+
+    Returns `{}` when `AGENTS.md` is absent or fits inside 24,000 bytes on both LF and CRLF.
+    Every returned file is guaranteed `<= AGY_RULE_MAX_BYTES` bytes.
+    """
+    agents_path = Path(repo) / "AGENTS.md"
+    if not agents_path.is_file():
+        return {}
+    raw_disk = agents_path.read_bytes()
+    text = raw_disk.decode("utf-8").lstrip("\ufeff").replace("\r\n", "\n")
+    crlf_total = len(text.encode("utf-8")) + text.count("\n")
+    if max(len(raw_disk), crlf_total) <= AGY_RULE_MAX_BYTES:
+        return {}
+
+    sections = _split_h2_sections(text)
+    cutoff = AGY_RULE_MAX_BYTES - AGY_OVERFLOW_MARGIN
+    start_idx = 0
+    for idx, (offset, sec_text) in enumerate(sections):
+        if sec_text.startswith("## ") and offset < cutoff:
+            start_idx = idx
+    tail_sections = [sec_text for _, sec_text in sections[start_idx:]]
+
+    # Pack tail sections into <= AGY_OVERFLOW_BUDGET byte chunks (leaving room for frontmatter + CRLF).
+    header_reserve = 512
+    body_budget = AGY_OVERFLOW_BUDGET - header_reserve
+    chunks: List[str] = []
+    cur = ""
+    for sec in tail_sections:
+        if cur and len((cur + sec).encode("utf-8")) + (cur + sec).count("\n") > body_budget:
+            chunks.append(cur)
+            cur = ""
+        if len(sec.encode("utf-8")) + sec.count("\n") <= body_budget:
+            cur += sec
+        else:
+            # Split an oversized single section cleanly on line boundaries.
+            for line in sec.splitlines(keepends=True):
+                if cur and len((cur + line).encode("utf-8")) + (cur + line).count("\n") > body_budget:
+                    chunks.append(cur)
+                    cur = ""
+                cur += line
+    if cur:
+        chunks.append(cur)
+
+    expected: Dict[str, bytes] = {}
+    total = len(chunks)
+    for i, body in enumerate(chunks, start=1):
+        name = f"{AGY_OVERFLOW_PREFIX}.md" if total == 1 else f"{AGY_OVERFLOW_PREFIX}-{i}.md"
+        rendered = _render_overflow_chunk(body, i, total)
+        if len(rendered) > AGY_RULE_MAX_BYTES:
+            raise ModelMapError(
+                f"{AGY_RULES_REL}/{name}: generated chunk is {len(rendered)} bytes (> {AGY_RULE_MAX_BYTES})"
+            )
+        expected[name] = rendered
+    return expected
+
+
+def sync_agents_overflow_rules(repo: Path = REPO_ROOT, *, check: bool = False) -> Dict[str, List[str]]:
+    """Sync `.agents/rules/agents-overflow*.md` from `AGENTS.md` (SIMP-D2-277).
+
+    Never touches other files under `.agents/rules/`. With `check=True`, writes nothing.
+    """
+    repo = Path(repo)
+    expected = plan_agents_overflow_rules(repo)
+    rules_dir = repo / AGY_RULES_REL
+
+    existing: Dict[str, bytes] = {}
+    if rules_dir.is_dir():
+        for path in sorted(rules_dir.glob(f"{AGY_OVERFLOW_PREFIX}*.md")):
+            existing[path.name] = path.read_bytes()
+
+    missing = sorted(name for name in expected if name not in existing)
+    drifted = sorted(name for name in expected if name in existing and existing[name] != expected[name])
+    extra = sorted(name for name in existing if name not in expected)
+    unchanged = sorted(name for name in expected if name in existing and existing[name] == expected[name])
+
+    if not check:
+        if expected:
+            rules_dir.mkdir(parents=True, exist_ok=True)
+        for name in extra:
+            (rules_dir / name).unlink()
+        for name in missing + drifted:
+            (rules_dir / name).write_bytes(expected[name])
+
+    return {
+        "written": [] if check else sorted(missing + drifted),
+        "removed": [] if check else extra,
+        "missing": missing,
+        "drifted": drifted,
+        "extra": extra,
+        "unchanged": unchanged,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Sync Antigravity .agents/agents/*.md brain roles from .claude/agents/*.md and .agents/model_map.json."
+        description="Sync Antigravity .agents/agents/*.md brain roles and .agents/rules/agents-overflow*.md."
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify .agents/agents/*.md matches .claude/agents/*.md + .agents/model_map.json without writing.",
+        help="Verify Antigravity agents and AGENTS.md overflow rules are in sync without writing.",
     )
     parser.add_argument(
         "--repo",
@@ -431,12 +569,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         res = sync_brain_agents(args.repo, check=args.check)
+        rule_res = sync_agents_overflow_rules(args.repo, check=args.check)
     except ModelMapError as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 1
 
     if args.check:
-        problems = res["missing"] + res["drifted"] + res["extra"]
+        problems = (
+            res["missing"] + res["drifted"] + res["extra"]
+            + rule_res["missing"] + rule_res["drifted"] + rule_res["extra"]
+        )
         if problems:
             if res["missing"]:
                 print(f"MISSING ({len(res['missing'])}): {', '.join(res['missing'])}", file=sys.stderr)
@@ -444,15 +586,29 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"DRIFTED ({len(res['drifted'])}): {', '.join(res['drifted'])}", file=sys.stderr)
             if res["extra"]:
                 print(f"EXTRA ({len(res['extra'])}): {', '.join(res['extra'])}", file=sys.stderr)
+            if rule_res["missing"]:
+                print(f"RULES MISSING ({len(rule_res['missing'])}): {', '.join(rule_res['missing'])}", file=sys.stderr)
+            if rule_res["drifted"]:
+                print(f"RULES DRIFTED ({len(rule_res['drifted'])}): {', '.join(rule_res['drifted'])}", file=sys.stderr)
+            if rule_res["extra"]:
+                print(f"RULES EXTRA ({len(rule_res['extra'])}): {', '.join(rule_res['extra'])}", file=sys.stderr)
             print("Run: simplex agents sync", file=sys.stderr)
             return 1
-        print(f"OK {len(res['unchanged'])} Antigravity brain agent(s) in sync with .claude/agents/ and {MODEL_MAP_REL}")
+        rule_count = len(rule_res["unchanged"])
+        rule_note = f"; {rule_count} overflow rule chunk(s) in sync" if rule_count else ""
+        print(
+            f"OK {len(res['unchanged'])} Antigravity brain agent(s) in sync with .claude/agents/ "
+            f"and {MODEL_MAP_REL}{rule_note}"
+        )
         return 0
 
     total = len(res["written"]) + len(res["unchanged"])
+    rule_total = len(rule_res["written"]) + len(rule_res["unchanged"])
     print(
         f"OK synced {total} Antigravity brain agent(s) to {AGY_AGENTS_REL}/ "
-        f"(written: {len(res['written'])}, unchanged: {len(res['unchanged'])}, removed: {len(res['removed'])})"
+        f"(written: {len(res['written'])}, unchanged: {len(res['unchanged'])}, removed: {len(res['removed'])}); "
+        f"overflow rules in {AGY_RULES_REL}/: {rule_total} "
+        f"(written: {len(rule_res['written'])}, unchanged: {len(rule_res['unchanged'])}, removed: {len(rule_res['removed'])})"
     )
     return 0
 

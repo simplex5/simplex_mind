@@ -6,7 +6,8 @@
     {"path": "tests/", "reason": "run by pytest"},
     {"path": "testing/", "reason": "manual-test checklists, owned by checklist_new/complete/audit; develop only"},
     {"path": "scripts/stress/", "reason": "the stress-test kit, run by hand, SIMP-D2-227"},
-    {"path": ".agents/agents/", "reason": "generated Antigravity CLI subagent definitions, synced from .claude/agents/ by simplex agents sync (SIMP-D2-272)"}
+    {"path": ".agents/agents/", "reason": "generated Antigravity CLI subagent definitions, synced from .claude/agents/ by simplex agents sync (SIMP-D2-272)"},
+    {"path": ".agents/rules/", "reason": "generated Antigravity CLI rule overflow chunks from AGENTS.md, synced by simplex agents sync (SIMP-D2-277)"}
   ],
   "runtime": [
     "venv/", ".pytest_cache/", ".ruff_cache/", ".tmp/", ".work/", "logs/", "database/", "projects.yaml",

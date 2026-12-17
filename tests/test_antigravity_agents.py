@@ -252,3 +252,57 @@ def test_repo_antigravity_brain_agents_are_in_sync_and_valid():
         assert "effort" not in meta
         assert isinstance(meta["tools"], list) and meta["tools"]
         assert set(meta["tools"]) <= agy.VALID_NATIVE_TOOLS
+
+
+def test_overflow_rules_skipped_when_agents_md_fits_under_cap(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("# Small\n\n## Section 1\nshort\n", encoding="utf-8")
+    assert agy.plan_agents_overflow_rules(tmp_path) == {}
+    # Sync removes stale overflow files but keeps custom rules untouched
+    rules_dir = tmp_path / agy.AGY_RULES_REL
+    rules_dir.mkdir(parents=True)
+    (rules_dir / "agents-overflow.md").write_text("stale", encoding="utf-8")
+    (rules_dir / "custom.md").write_text("user rule", encoding="utf-8")
+    res = agy.sync_agents_overflow_rules(tmp_path)
+    assert res["removed"] == ["agents-overflow.md"]
+    assert not (rules_dir / "agents-overflow.md").exists()
+    assert (rules_dir / "custom.md").read_text(encoding="utf-8") == "user rule"
+
+
+def test_overflow_rules_chunk_multi_part_and_stay_under_24kb(tmp_path):
+    # Construct a ~50 KB AGENTS.md across 4 H2 sections so the overflow tail (~35 KB) splits into 2 chunks
+    sec1 = "## First\n" + ("alpha line of text\n" * 650)
+    sec2 = "## Second\n" + ("beta line of text\n" * 650)
+    sec3 = "## Third\n" + ("gamma line of text\n" * 650)
+    sec4 = "## Tail\n" + ("delta line of text\n" * 650) + "FINAL_SENTINEL_LINE\n"
+    (tmp_path / "AGENTS.md").write_text("# Header\n\n" + sec1 + sec2 + sec3 + sec4, encoding="utf-8")
+    planned = agy.plan_agents_overflow_rules(tmp_path)
+    assert len(planned) >= 2
+    for name, raw in planned.items():
+        assert name.startswith("agents-overflow-") and name.endswith(".md")
+        assert len(raw) <= agy.AGY_RULE_MAX_BYTES
+        # Worst-case CRLF byte count must also stay under 24,000 B
+        text = raw.decode("utf-8")
+        assert len(raw) + text.count("\n") <= agy.AGY_RULE_MAX_BYTES
+        assert "trigger: always_on" in text
+    assert any("FINAL_SENTINEL_LINE" in raw.decode("utf-8") for raw in planned.values())
+
+
+def test_repo_agents_overflow_rules_in_sync_and_cover_tail():
+    """CI guard (SIMP-D2-277): committed .agents/rules/agents-overflow*.md stay in sync
+    with AGENTS.md, stay under Antigravity's 24,000-byte cap (even with CRLF), and carry
+    the final sections that AGENTS.md truncation drops."""
+    res = agy.sync_agents_overflow_rules(REPO, check=True)
+    assert res["missing"] == [], f"missing overflow rules: {res['missing']} (run: simplex agents sync)"
+    assert res["drifted"] == [], f"drifted overflow rules: {res['drifted']} (run: simplex agents sync)"
+    assert res["extra"] == [], f"extra overflow rules: {res['extra']} (run: simplex agents sync)"
+    rules_dir = REPO / agy.AGY_RULES_REL
+    combined = ""
+    for name in res["unchanged"]:
+        raw = (rules_dir / name).read_bytes()
+        text = raw.decode("utf-8")
+        assert len(raw) <= agy.AGY_RULE_MAX_BYTES, f"{name}: exceeds {agy.AGY_RULE_MAX_BYTES} B"
+        assert len(raw) + text.count("\n") <= agy.AGY_RULE_MAX_BYTES, f"{name}: exceeds cap with CRLF"
+        assert text.startswith("---\ntrigger: always_on\n")
+        combined += text
+    for required in ("## Conversation History", "## Response Summary", "## Git Maintenance", "## Guardrails"):
+        assert required in combined, f"overflow rules missing {required!r}"

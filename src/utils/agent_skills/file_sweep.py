@@ -119,6 +119,7 @@ TESTS_DIR = "tests"
 RULE_HOME = ("CLAUDE.md", "AGENTS.md")
 RULE_HOME_DIR = "docs/rules"
 COPY_EXEMPT_DIR = "testing"
+COPY_EXEMPT_DIRS = (COPY_EXEMPT_DIR, ".agents/rules")
 # Text files whose `#` does not start a comment; in every other non-Python,
 # non-doc text file (.sh, .ps1, .yml, .toml, .txt, .gitignore, ...) `#`
 # comments are dropped before path words are read.
@@ -911,7 +912,7 @@ def copy_of_rules(root: Path, files: set) -> list:
             index.setdefault(s, []).append((h, j))
     out = []
     for f in sorted(files):
-        if not f.lower().endswith(".md") or f in home or _under(f, COPY_EXEMPT_DIR):
+        if not f.lower().endswith(".md") or f in home or any(_under(f, d) for d in COPY_EXEMPT_DIRS):
             continue
         lines = _md_lines((root / f).read_text(encoding="utf-8", errors="replace"))
         hit = None
