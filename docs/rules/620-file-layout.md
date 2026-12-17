@@ -17,7 +17,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 ├── PRIVACY.md                         ← what is stored, where, how to remove it
 ├── projects.yaml                      ← project names → paths (local, git-ignored; rule 120)
 ├── pyproject.toml                     ← the `simplex` entry point, pytest and ruff config
-├── docs/                              ← rules/ (these rule files), project-layer-spec.md
+├── docs/                              ← rules/ (these rule files), project-layer-spec.md, hermes-setup.md, HERMES-GAPS.md
 ├── logs/                              ← job journals: conversation_ingest.log, memory_sweep.log (git-ignored; not the memory logs)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (it costs); the CI that runs is `simplex ci`
 ├── .agents/
@@ -33,8 +33,12 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── skills/checklist-pass/         ← the agent pass over a checklist: procedure, verifier brief, brain sandbox script
 │   ├── skills/checklist-authoring/    ← the Checklist Authoring Protocol, 16 rules
 │   └── skills/pixelbrowse/            ← read a web page or PDF as screenshots (runner: src/utils/agent_skills/pixelbrowse.py)
+├── .hermes/
+│   ├── model_map.json                 ← Hermes Agent model/effort map for `.hermes/agents/` (`simplex agents sync`; optional git-ignored `model_map.local.json` for local `<project>--` overrides)
+│   ├── agents/                        ← generated Hermes subagent definitions (`model`, `provider`, `reasoning_effort` <= `high`); `<project>--<name>.md` emitted by `simplex project use` (git-ignored)
+│   └── skills/                        ← Hermes-tailored copies of the brain skills (`delegated-work`, `checklist-pass`, `checklist-authoring`, `pixelbrowse`); `<project>--<name>/` emitted by `simplex project use` (git-ignored)
 ├── tests/                             ← pytest, hermetic: temp databases; a run fails if a test creates a *.db under database/
-├── scripts/                           ← bootstrap.sh (initialize, every OS), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), agy_statusline.sh and statusline.sh (reference copies; AGENTS.md / CLAUDE.md, Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
+├── scripts/                           ← bootstrap.sh (initialize, every OS), readiness_check.sh, setup_cron.sh and setup_windows_tasks.ps1 (ingest every 5 min, MemorySweep Sun 04:30), hermes_setup.py, hermes_roles.py, agy_statusline.sh and statusline.sh (reference copies; AGENTS.md / CLAUDE.md, Guardrails); stress/ (the old-versus-new stress test, its README has the steps)
 ├── office/                            ← the agent office page: src/ (React), public/ (images), dist/ (committed build; Node only to rebuild)
 ├── dashboard/                         ← the browser dashboard (rule 650): server/ (stdlib Python, tests in pytest), web/ (React; dist/ committed), bin/simplex-dashboard, extension/, design/; data/ git-ignored
 ├── testing/                           ← manual-test checklists by day (develop only; merge-master strips it)
@@ -59,7 +63,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── manifest.md                    ← the inventory of every file here
     ├── memory/                        ← memory tools; session_digest.py (SessionStart hook), protocol_gate.py and memory_recall.py (UserPromptSubmit hooks); hook_state.py → hooks.db
     ├── tickets/                       ← ticket tools; pretooluse_gate.py is the ticket-gate hook; closure guard, findings and merge in ticket_db.py
-    ├── conversation/                  ← history tools; conversation_ingest.py is the Stop hook and the cron job
+    ├── conversation/                  ← history tools; conversation_ingest.py (with hermes_ingest.py and hermes_cli.py) is the Stop/session-end hook and the cron job
     ├── project_relay/                 ← the project hook relay: claude_code.py is the hook entry, generated.py reads database/generated.json
     ├── pixelbrowse.py                 ← the pixelbrowse skill's runner: pixelshot with a browser found on every OS
     ├── file_sweep.py                  ← `simplex files`: which files nothing uses, the weekly queue, the archive mover (rule 640)
@@ -72,7 +76,9 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── private_data_guard.py          ← PreToolUse hook: no read, search, edit or shell call that names a project's private folder
     ├── agent_guard.py                 ← PreToolUse hook: agent launches (own model or effort, no definition file, wrong size, another project's agents, blocked report paths); logs launches; keeps report-only agents' writes in .work/
     ├── antigravity_hooks.py           ← Antigravity CLI lifecycle adapter invoked by `.agents/hooks.json` (translates camelCase payloads and native tool names into the 14 hook scripts)
-    ├── antigravity_agents.py          ← `simplex agents sync [--check]`: generates `.agents/agents/*.md` and `.agents/rules/agents-overflow.md` from `.claude/agents/*.md`, `.agents/model_map.json`, and `AGENTS.md` (also called by `project_relay/generator.py`)
+    ├── antigravity_agents.py          ← `simplex agents sync [--check]`: generates `.agents/agents/*.md`, `.agents/rules/agents-overflow*.md`, and (via `hermes_agents.py`) `.hermes/agents/*.md` from `.claude/agents/*.md`, `model_map.json`, and `AGENTS.md`
+    ├── hermes_agents.py               ← Hermes Agent role generator/sync (`simplex agents sync` / `scripts/hermes_roles.py`); called by `project_relay/generator.py` on `simplex project use`
+    ├── hermes_bridge/                 ← Hermes Agent hook adapters, `wiring.py`, `doctor_checks.py`, `sweep_roots.py`, `delegation/` plugin, and `tui_widgets/simplex.mjs` widget (installed via `scripts/hermes_setup.py --apply`)
     └── rule_guard.py                  ← PreToolUse hook: a covered call waits until its rule file was read whole since the latest SessionStart (triggers in its RULES table)
 ```
 

@@ -42,7 +42,8 @@ projects:
 
 ## Switching
 
-- `simplex project use <name>` writes the setting and generates that project's agents, skills and MCP
+- `simplex project use <name>` writes the setting and generates that project's agents (for `.claude/agents/`,
+  `.agents/agents/`, and `.hermes/agents/`), skills (`.claude/skills/` and `.hermes/skills/`), and MCP
   servers beside those of other projects. It refuses a project whose old brain branch still carries more
   than its systems.md section.
 - To switch a tab: run it in that tab (`! simplex project use <name>`, or ask the agent), then `/clear`.
@@ -92,6 +93,6 @@ projects:
   meta-file handling, the ticket prefix, testing conventions, and how it is used: which machines the
   user works from, how they start it and open what it produces, which install or copy is the live
   one, and what else writes in the project (another agent, a running job).
-- Workflow for one agent goes under a heading that names it (e.g. `## Antigravity CLI only — ...` or
-  `## Claude Code only — ...`), so another agent skips it. An unfenced agent-specific order is the defect: an agent
+- Workflow for one agent goes under a heading that names it (e.g. `## Antigravity CLI only — ...`,
+  `## Claude Code only — ...`, or `## Hermes Agent only — ...`), so another agent skips it. An unfenced agent-specific order is the defect: an agent
   without subagents told "always delegate to the implementer" either fails or drops the whole file.
