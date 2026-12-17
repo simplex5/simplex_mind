@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "tier_notes": {
+    "gemini-4-hydrogen": "Top Gemini 4 tier for large builders (high) and large reviewers (medium); reasoning_effort never xhigh, max, or ultra.",
+    "gemini-4-neon": "Mid Gemini 4 tier for medium builders, medium reviewers, and prototypers (medium).",
+    "gemini-4-carbon": "Fast Gemini 4 tier for small builders, rechecker, verifier, researcher (high), and scribe (low)."
+  },
+  "brain_roles": {
+    "implementer-s": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "high"
+    },
+    "implementer-m": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "medium"
+    },
+    "implementer-l": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-hydrogen",
+      "reasoning_effort": "high"
+    },
+    "project-implementer-s": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "high"
+    },
+    "project-implementer-m": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "medium"
+    },
+    "project-implementer-l": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-hydrogen",
+      "reasoning_effort": "high"
+    },
+    "code-reviewer-m": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "medium"
+    },
+    "code-reviewer-l": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-hydrogen",
+      "reasoning_effort": "medium"
+    },
+    "rechecker": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "high"
+    },
+    "verifier": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "high"
+    },
+    "researcher": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "high"
+    },
+    "scribe": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "low"
+    },
+    "prototyper": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "medium"
+    },
+    "project-prototyper": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "medium"
+    }
+  },
+  "project_default_rules": {
+    "opus_or_fable_high": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-hydrogen",
+      "reasoning_effort": "high"
+    },
+    "opus_or_fable_medium": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-hydrogen",
+      "reasoning_effort": "medium"
+    },
+    "sonnet_high": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "high"
+    },
+    "sonnet_medium": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "medium"
+    },
+    "haiku_high": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "high"
+    },
+    "haiku_low": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-carbon",
+      "reasoning_effort": "low"
+    },
+    "default": {
+      "provider": "google-ai-ultra",
+      "model": "gemini-4-neon",
+      "reasoning_effort": "medium"
+    }
+  }
+}

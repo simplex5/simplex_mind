@@ -318,3 +318,57 @@ def test_repo_antigravity_skills_config_points_to_claude_skills():
         isinstance(e, dict) and e.get("path") == ".claude/skills" for e in entries
     ), ".agents/skills.json must declare entry path '.claude/skills'"
     assert (REPO / ".claude" / "skills").is_dir()
+
+
+def test_sync_and_check_include_hermes_when_model_map_exists(tmp_path, capsys):
+    """SIMP-D1-319: when .hermes/model_map.json exists, main() syncs and checks both Antigravity and Hermes."""
+    _write_map(tmp_path)
+    hermes_map = {
+        "version": 1,
+        "brain_roles": {
+            "implementer-m": {
+                "provider": "google-ai-ultra",
+                "model": "gemini-4-neon",
+                "reasoning_effort": "medium",
+            }
+        },
+        "project_default_rules": {
+            "opus_or_fable_high": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "high"},
+            "opus_or_fable_medium": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "medium"},
+            "sonnet_high": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "high"},
+            "sonnet_medium": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+            "haiku_high": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "high"},
+            "haiku_low": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "low"},
+            "default": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+        },
+    }
+    hermes_map_path = tmp_path / ".hermes" / "model_map.json"
+    hermes_map_path.parent.mkdir(parents=True, exist_ok=True)
+    hermes_map_path.write_text(json.dumps(hermes_map, indent=2) + "\n", encoding="utf-8")
+    _write_claude_agent(
+        tmp_path,
+        "implementer-m",
+        "name: implementer-m\ndescription: M builder.\ntools: Read, Edit\nmodel: opus\neffort: medium",
+    )
+
+    # Before sync: --check reports HERMES MISSING and exits 1
+    assert agy.main(["--check", "--repo", str(tmp_path)]) == 1
+    err = capsys.readouterr().err
+    assert "HERMES MISSING (1): implementer-m.md" in err
+
+    # Sync writes both Antigravity and Hermes files
+    assert agy.main(["--repo", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "1 Antigravity brain agent(s)" in out
+    assert "Hermes in .hermes/agents/: 1 (written: 1, unchanged: 0, removed: 0)" in out
+    assert (tmp_path / ".hermes" / "agents" / "implementer-m.md").is_file()
+
+    # --check passes and reports both counts
+    assert agy.main(["--check", "--repo", str(tmp_path)]) == 0
+    ok_out = capsys.readouterr().out
+    assert "1 Hermes brain agent(s) in sync" in ok_out
+
+    # Drift in .hermes/agents/ fails --check
+    (tmp_path / ".hermes" / "agents" / "implementer-m.md").write_text("drifted\n", encoding="utf-8")
+    assert agy.main(["--check", "--repo", str(tmp_path)]) == 1
+    assert "HERMES DRIFTED (1): implementer-m.md" in capsys.readouterr().err

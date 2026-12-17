@@ -29,8 +29,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import yaml
 
 try:
+    from . import hermes_agents
     from ._common import REPO_ROOT
 except ImportError:
+    import hermes_agents
     from _common import REPO_ROOT
 
 MODEL_MAP_REL = ".agents/model_map.json"
@@ -552,12 +554,15 @@ def sync_agents_overflow_rules(repo: Path = REPO_ROOT, *, check: bool = False) -
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Sync Antigravity .agents/agents/*.md brain roles and .agents/rules/agents-overflow*.md."
+        description=(
+            "Sync Antigravity .agents/agents/*.md, .agents/rules/agents-overflow*.md, "
+            "and (when .hermes/model_map.json exists) Hermes .hermes/agents/*.md brain roles."
+        )
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify Antigravity agents and AGENTS.md overflow rules are in sync without writing.",
+        help="Verify Antigravity and Hermes brain agents and AGENTS.md overflow rules are in sync without writing.",
     )
     parser.add_argument(
         "--repo",
@@ -567,17 +572,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    has_hermes = (args.repo / hermes_agents.MODEL_MAP_REL).is_file()
     try:
         res = sync_brain_agents(args.repo, check=args.check)
         rule_res = sync_agents_overflow_rules(args.repo, check=args.check)
-    except ModelMapError as e:
+        hermes_res = hermes_agents.sync_brain_agents(args.repo, check=args.check) if has_hermes else None
+    except (ModelMapError, hermes_agents.HermesModelMapError) as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 1
 
     if args.check:
+        hermes_problems = (
+            (hermes_res["missing"] + hermes_res["drifted"] + hermes_res["extra"])
+            if hermes_res is not None
+            else []
+        )
         problems = (
             res["missing"] + res["drifted"] + res["extra"]
             + rule_res["missing"] + rule_res["drifted"] + rule_res["extra"]
+            + hermes_problems
         )
         if problems:
             if res["missing"]:
@@ -592,23 +605,53 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"RULES DRIFTED ({len(rule_res['drifted'])}): {', '.join(rule_res['drifted'])}", file=sys.stderr)
             if rule_res["extra"]:
                 print(f"RULES EXTRA ({len(rule_res['extra'])}): {', '.join(rule_res['extra'])}", file=sys.stderr)
+            if hermes_res is not None:
+                if hermes_res["missing"]:
+                    print(
+                        f"HERMES MISSING ({len(hermes_res['missing'])}): {', '.join(hermes_res['missing'])}",
+                        file=sys.stderr,
+                    )
+                if hermes_res["drifted"]:
+                    print(
+                        f"HERMES DRIFTED ({len(hermes_res['drifted'])}): {', '.join(hermes_res['drifted'])}",
+                        file=sys.stderr,
+                    )
+                if hermes_res["extra"]:
+                    print(
+                        f"HERMES EXTRA ({len(hermes_res['extra'])}): {', '.join(hermes_res['extra'])}",
+                        file=sys.stderr,
+                    )
             print("Run: simplex agents sync", file=sys.stderr)
             return 1
         rule_count = len(rule_res["unchanged"])
         rule_note = f"; {rule_count} overflow rule chunk(s) in sync" if rule_count else ""
+        hermes_note = (
+            f"; {len(hermes_res['unchanged'])} Hermes brain agent(s) in sync"
+            if hermes_res is not None
+            else ""
+        )
         print(
             f"OK {len(res['unchanged'])} Antigravity brain agent(s) in sync with .claude/agents/ "
-            f"and {MODEL_MAP_REL}{rule_note}"
+            f"and {MODEL_MAP_REL}{rule_note}{hermes_note}"
         )
         return 0
 
     total = len(res["written"]) + len(res["unchanged"])
     rule_total = len(rule_res["written"]) + len(rule_res["unchanged"])
+    hermes_note = ""
+    if hermes_res is not None:
+        hermes_total = len(hermes_res["written"]) + len(hermes_res["unchanged"])
+        hermes_note = (
+            f"; Hermes in {hermes_agents.HERMES_AGENTS_REL}/: {hermes_total} "
+            f"(written: {len(hermes_res['written'])}, unchanged: {len(hermes_res['unchanged'])}, "
+            f"removed: {len(hermes_res['removed'])})"
+        )
     print(
         f"OK synced {total} Antigravity brain agent(s) to {AGY_AGENTS_REL}/ "
         f"(written: {len(res['written'])}, unchanged: {len(res['unchanged'])}, removed: {len(res['removed'])}); "
         f"overflow rules in {AGY_RULES_REL}/: {rule_total} "
         f"(written: {len(rule_res['written'])}, unchanged: {len(rule_res['unchanged'])}, removed: {len(rule_res['removed'])})"
+        f"{hermes_note}"
     )
     return 0
 

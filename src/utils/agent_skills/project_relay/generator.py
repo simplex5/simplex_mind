@@ -64,7 +64,9 @@ HOME = Path.home()
 
 AGENTS_DIR = ".claude/agents"
 AGY_AGENTS_DIR = ".agents/agents"
+HERMES_AGENTS_DIR = ".hermes/agents"
 SKILLS_DIR = ".claude/skills"
+HERMES_SKILLS_DIR = ".hermes/skills"
 MCP_JSON = ".mcp.json"
 SETTINGS_LOCAL = ".claude/settings.local.json"
 BACKUP_DIR = "database/generated-backup"
@@ -73,8 +75,8 @@ SETTINGS_KEYS = ("enabledMcpjsonServers", "enabledPlugins")
 # The only paths a record may name: anything else is damage, so a record can never
 # make the generator remove a user's file.
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*--[A-Za-z0-9_.-]+"
-_AGENT_RE = re.compile(r"(?:\.claude|\.agents)/agents/" + _NAME + r"\.md")
-_SKILL_RE = re.compile(r"\.claude/skills/" + _NAME)
+_AGENT_RE = re.compile(r"(?:\.claude|\.agents|\.hermes)/agents/" + _NAME + r"\.md")
+_SKILL_RE = re.compile(r"(?:\.claude|\.hermes)/skills/" + _NAME)
 _SERVER_RE = re.compile(r"[A-Za-z0-9_-]+")
 _PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _NAME_LINE_RE = re.compile(r"^name:[^\r\n]*", re.M)
@@ -83,14 +85,16 @@ _REPLACE_TRIES = 10         # os.replace retries on Windows, 0.1 s apart (Claude
 LOCK_STALE_SECONDS = 600    # a lock this old whose process is gone is taken over (R3)
 RECENT_HOURS = 24           # clean() refuses (or, confirmed, warns) over a session of the project seen this recently
 GIT_TIMEOUT = 30            # seconds for git rev-parse in a worktree
-# The per-clone exclude block (R4): spec 7's five generated paths, and the lock file,
+# The per-clone exclude block (R4): spec 7's generated paths, and the lock file,
 # which they do not cover. .git/info/exclude stays with the clone whichever branch is
 # checked out; .gitignore travels with the branch.
 EXCLUDE_BEGIN = "# simplex project layer: generated outputs (do not edit)"
 EXCLUDE_END = "# simplex project layer: end of generated outputs"
 EXCLUDE_PATTERNS = (".claude/settings.local.json", ".mcp.json", ".claude/agents/*--*.md",
                     ".agents/agents/*--*.md", ".agents/model_map.local.json",
-                    ".claude/skills/*--*/", "database/generated.json", "database/generated.lock")
+                    ".claude/skills/*--*/", ".hermes/agents/*--*.md",
+                    ".hermes/skills/*--*/", ".hermes/model_map.local.json",
+                    "database/generated.json", "database/generated.lock")
 
 
 class GeneratorError(Exception):
@@ -612,6 +616,17 @@ def _load_agy_model_map() -> Optional[Dict[str, Any]]:
         raise GeneratorError(str(e)) from None
 
 
+def _load_hermes_model_map() -> Optional[Dict[str, Any]]:
+    """Load `.hermes/model_map.json` when present under BRAIN_ROOT; None when absent."""
+    import hermes_agents
+    if not (BRAIN_ROOT / hermes_agents.MODEL_MAP_REL).is_file():
+        return None
+    try:
+        return hermes_agents.load_model_map(BRAIN_ROOT)
+    except hermes_agents.HermesModelMapError as e:
+        raise GeneratorError(str(e)) from None
+
+
 def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
     name = project.get("name")
     if not isinstance(name, str) or not _PROJECT_RE.fullmatch(name):
@@ -624,6 +639,9 @@ def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
         agy_map = _load_agy_model_map()
         if agy_map is not None:
             import antigravity_agents
+        hermes_map = _load_hermes_model_map()
+        if hermes_map is not None:
+            import hermes_agents
         for role in spec.roles:
             for agent, size in manifest_mod.agent_names(role):
                 rel = f"{AGENTS_DIR}/{name}--{agent}.md"
@@ -641,8 +659,19 @@ def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
                         raise GeneratorError(str(e)) from None
                     if agy_bytes is not None:
                         plan.files[f"{AGY_AGENTS_DIR}/{name}--{agent}.md"] = agy_bytes
+                if hermes_map is not None:
+                    try:
+                        hermes_bytes = hermes_agents.render_from_claude_bytes(
+                            claude_bytes, hermes_map, is_project=True, label=rel
+                        )
+                    except hermes_agents.HermesModelMapError as e:
+                        raise GeneratorError(str(e)) from None
+                    if hermes_bytes is not None:
+                        plan.files[f"{HERMES_AGENTS_DIR}/{name}--{agent}.md"] = hermes_bytes
         for procedure in spec.procedures:
             plan.dirs[f"{SKILLS_DIR}/{name}--{procedure.name}"] = render_procedure(name, procedure)
+            if hermes_map is not None:
+                plan.dirs[f"{HERMES_SKILLS_DIR}/{name}--{procedure.name}"] = render_procedure(name, procedure)
         for server in spec.mcp_servers:
             plan.servers[server.name] = render_server(server)
         plan.edit_tools = sorted({f"mcp__{s.name}__{t}" for s in spec.mcp_servers for t in s.edits})

@@ -1677,3 +1677,84 @@ def test_use_and_clean_emit_antigravity_agents_when_model_map_exists(gen):
     generator.clean(name="alpha", confirmed="clean alpha")
     assert not (brain / ".agents/agents/alpha--builder.md").exists()
     assert not (brain / ".agents/agents/alpha--checker.md").exists()
+
+
+def test_use_and_clean_emit_hermes_agents_and_skills_when_model_map_exists(gen):
+    """SIMP-D1-319: when .hermes/model_map.json exists in the brain, `use` emits
+    .hermes/agents/<p>--*.md (loadable by hermes_bridge/roles.py + agent_guard) and
+    .hermes/skills/<p>--*/, and `clean` removes them cleanly."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "utils" / "agent_skills"))
+    import agent_guard
+    from hermes_bridge import roles as hermes_roles
+
+    brain = gen["brain"]
+    (brain / ".hermes").mkdir(parents=True, exist_ok=True)
+    (brain / ".hermes" / "model_map.json").write_text(
+        json.dumps({
+            "version": 1,
+            "brain_roles": {},
+            "project_default_rules": {
+                "opus_or_fable_high": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "high"},
+                "opus_or_fable_medium": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "medium"},
+                "sonnet_high": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "high"},
+                "sonnet_medium": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+                "haiku_high": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "high"},
+                "haiku_low": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "low"},
+                "default": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    (brain / ".hermes" / "model_map.local.json").write_text(
+        json.dumps({
+            "project_role_overrides": {
+                "alpha--checker": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "low"}
+            }
+        }),
+        encoding="utf-8",
+    )
+    _use(gen, "alpha")
+
+    builder_path = brain / ".hermes/agents/alpha--builder.md"
+    checker_path = brain / ".hermes/agents/alpha--checker.md"
+    skill_path = brain / ".hermes/skills/alpha--deploy/SKILL.md"
+    script_path = brain / ".hermes/skills/alpha--deploy/scripts/run.py"
+    assert builder_path.is_file()
+    assert checker_path.is_file()
+    assert skill_path.is_file()
+    assert script_path.read_bytes() == b"print('run')\r\n"
+
+    # hermes_bridge/roles.py + agent_guard parse the generated role files cleanly
+    assert set(hermes_roles.role_names(brain)) == {"alpha--builder", "alpha--checker"}
+    loaded_builder = hermes_roles.load_role(brain, "alpha--builder")
+    loaded_checker = hermes_roles.load_role(brain, "alpha--checker")
+    assert loaded_builder["model"] == "gemini-4-hydrogen"
+    assert loaded_builder["provider"] == "google-ai-ultra"
+    assert loaded_builder["reasoning_effort"] == "high"
+    assert loaded_builder["body"].strip() == "You build what the brief says."
+    assert loaded_checker["model"] == "gemini-4-carbon"
+    assert loaded_checker["reasoning_effort"] == "low"
+
+    guard_def = agent_guard.parse_definition(builder_path)
+    assert guard_def["name"] == "alpha--builder"
+    assert guard_def["model"] == "gemini-4-hydrogen"
+    assert guard_def["tools"] == []
+
+    # SKILL.md frontmatter name rewritten to <project>--<procedure>
+    assert "name: alpha--deploy" in skill_path.read_text(encoding="utf-8")
+    assert generator.check("alpha") == []
+
+    generator.clean(name="alpha", confirmed="clean alpha")
+    assert not builder_path.exists()
+    assert not checker_path.exists()
+    assert not (brain / ".hermes/skills/alpha--deploy").exists()
+
+
+def test_exclude_patterns_include_hermes_and_align_with_git_commit():
+    """EXCLUDE_PATTERNS covers .hermes/ generated outputs and aligns with git_commit.GENERATED_PATTERNS."""
+    import git_commit
+    for pattern in (".hermes/agents/*--*.md", ".hermes/skills/*--*/", ".hermes/model_map.local.json"):
+        assert pattern in generator.EXCLUDE_PATTERNS
+        assert pattern in git_commit.GENERATED_PATTERNS
+    assert set(git_commit.GENERATED_PATTERNS) <= set(generator.EXCLUDE_PATTERNS)

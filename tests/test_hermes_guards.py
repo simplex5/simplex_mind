@@ -508,9 +508,12 @@ def test_the_seam_adds_hermes_roots_to_develops_graph():
     hermes_files = [
         *(f"src/utils/agent_skills/hermes_bridge/{h.adapter}" for h in wiring.HOOKS),
         "scripts/hermes_setup.py",
+        "scripts/hermes_roles.py",
+        "src/utils/agent_skills/hermes_agents.py",
         "src/utils/agent_skills/hermes_bridge/delegation/__init__.py",
         "src/utils/agent_skills/hermes_bridge/delegation/plugin.yaml",
         "src/utils/agent_skills/hermes_bridge/tui_widgets/simplex.mjs",
+        ".hermes/model_map.json",
         ".hermes/agents/scribe.md",
         ".hermes/skills/checklist-pass/make_brain_sandbox.sh",
     ]
@@ -518,12 +521,18 @@ def test_the_seam_adds_hermes_roots_to_develops_graph():
     code, docs = set(graph.code_roots()), set(graph.doc_roots())
     assert {f"src/utils/agent_skills/hermes_bridge/{h.adapter}" for h in wiring.HOOKS} <= code
     assert {"scripts/hermes_setup.py",
+            "scripts/hermes_roles.py",
             "src/utils/agent_skills/hermes_bridge/delegation/__init__.py",
             "src/utils/agent_skills/hermes_bridge/delegation/plugin.yaml",
             "src/utils/agent_skills/hermes_bridge/tui_widgets/simplex.mjs",
             "pyproject.toml"} <= code
     assert {".hermes/agents/scribe.md", ".hermes/skills/checklist-pass/make_brain_sandbox.sh", "AGENTS.md"} <= docs
     assert not any("plans/" in p for p in code | docs)
+    reached, _, _ = graph.reach(list(code | docs))
+    assert "src/utils/agent_skills/hermes_agents.py" in reached
+    assert "scripts/hermes_roles.py" in reached
+    assert ".hermes/model_map.json" in reached
+    assert ".hermes/agents/scribe.md" in reached
 
 
 def test_a_new_hermes_file_nothing_uses_is_still_reported(tmp_path):

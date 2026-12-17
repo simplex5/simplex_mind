@@ -1078,7 +1078,9 @@ def check_relay_registration(root: Path) -> dict:
 
 
 GENERATED_PATHS = (".claude/agents/demo--role.md", ".agents/agents/demo--role.md",
-                   ".agents/model_map.local.json", ".claude/skills/demo--proc/SKILL.md", ".mcp.json",
+                   ".agents/model_map.local.json", ".claude/skills/demo--proc/SKILL.md",
+                   ".hermes/agents/demo--role.md", ".hermes/model_map.local.json",
+                   ".hermes/skills/demo--proc/SKILL.md", ".mcp.json",
                    ".claude/settings.local.json", "database/generated.json", "database/generated-backup/x")
 
 

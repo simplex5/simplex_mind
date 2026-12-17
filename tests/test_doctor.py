@@ -1252,7 +1252,7 @@ def test_generated_paths_ignored_by_the_brains_gitignore(fake_repo):
     _brain_copy(root)
     res = doctor.check_generated_ignored(root)
     assert (res["name"], res["level"], res["detail"]) == (
-        "generated paths ignored", doctor.OK, "8 generated path patterns ignored by .gitignore")
+        "generated paths ignored", doctor.OK, "11 generated path patterns ignored by .gitignore")
 
 
 def test_generated_paths_not_ignored_fail(fake_repo):
@@ -1283,7 +1283,7 @@ def test_generated_paths_also_in_the_exclude_block_are_ok(fake_repo):
         "\n".join([generator.EXCLUDE_BEGIN, *generator.EXCLUDE_PATTERNS, generator.EXCLUDE_END]) + "\n",
         encoding="utf-8")
     res = doctor.check_generated_ignored(root)
-    assert (res["level"], res["detail"]) == (doctor.OK, "8 generated path patterns ignored by .gitignore")
+    assert (res["level"], res["detail"]) == (doctor.OK, "11 generated path patterns ignored by .gitignore")
 
 
 def test_generated_paths_ignored_only_by_the_exclude_block_warn(fake_repo):

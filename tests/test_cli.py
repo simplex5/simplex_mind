@@ -1264,3 +1264,54 @@ def test_clean_refuses_while_this_hermes_session_is_on_the_project(fake_projects
     assert cli.main(["project", "clean", "alpha"]) == 0
     assert capsys.readouterr().out == "OK removed the generated files of alpha\n"
     assert not _agent().exists()
+
+
+def test_counts_deduplicates_claude_antigravity_and_hermes_agents_and_skills(
+        fake_projects, on_branch, no_checkout, capsys):
+    """SIMP-D1-319: `_counts` deduplicates both agent stems and skill folder names across
+    Claude, Antigravity, and Hermes outputs."""
+    record = {
+        "files": {
+            ".claude/agents/alpha--builder.md": "h1",
+            ".agents/agents/alpha--builder.md": "h2",
+            ".hermes/agents/alpha--builder.md": "h3",
+        },
+        "dirs": {
+            ".claude/skills/alpha--deploy": "d1",
+            ".hermes/skills/alpha--deploy": "d2",
+        },
+        "mcp_json": {"servers": {"cad": {}}},
+        "settings_local": {"enabledPlugins": ["p1"]},
+    }
+    assert cli._counts(record) == "1 agent(s), 1 skill(s), 1 MCP server(s), 1 plugin(s)"
+
+    # End-to-end with `simplex project use alpha` when .hermes/model_map.json exists
+    from project_relay import generator
+    brain = generator.BRAIN_ROOT
+    (brain / ".hermes").mkdir(parents=True, exist_ok=True)
+    (brain / ".hermes" / "model_map.json").write_text(
+        json.dumps({
+            "version": 1,
+            "brain_roles": {},
+            "project_default_rules": {
+                "opus_or_fable_high": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "high"},
+                "opus_or_fable_medium": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "medium"},
+                "sonnet_high": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "high"},
+                "sonnet_medium": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+                "haiku_high": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "high"},
+                "haiku_low": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "low"},
+                "default": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    proc_dir = fake_projects["proj_dir"] / "procs" / "deploy"
+    proc_dir.mkdir(parents=True, exist_ok=True)
+    (proc_dir / "SKILL.md").write_text("---\nname: deploy\ndescription: Deploy.\n---\nDeploy.\n", encoding="utf-8")
+    _manifest(fake_projects, "version: 1\nroles: [roles/builder.md]\nprocedures: [procs/deploy]\n")
+    on_branch("develop")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert "OK generated for alpha: 1 agent(s), 1 skill(s), 0 MCP server(s), 0 plugin(s)" in out
+    assert (brain / ".claude/skills/alpha--deploy/SKILL.md").is_file()
+    assert (brain / ".hermes/skills/alpha--deploy/SKILL.md").is_file()
