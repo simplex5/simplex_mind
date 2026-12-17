@@ -1,6 +1,6 @@
 # 120 Projects: which is active, switching, adding, settings, ref files
 
-Rule file 120 of the index in CLAUDE.md. Read it whole before the work it covers.
+Rule file 120 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers.
 
 ## projects.yaml
 
@@ -80,8 +80,8 @@ projects:
 
 ## Ref files
 
-- `ref_file` is one key, so a project has exactly one instruction file and every agent (Claude Code,
-  Codex, Cursor, Windsurf) reads that same file. There is no per-agent project file.
+- `ref_file` is one key, so a project has exactly one instruction file and every agent (Antigravity
+  CLI, Codex, Cursor, Windsurf, Hermes, Claude Code) reads that same file. There is no per-agent project file.
 - It is the project folder's only instruction file. Agents are launched only from simplex_mind, so a
   project holds no `CLAUDE.md`, `AGENTS.md` or pointer file. The one exception is an upstream's file in a
   fork, which the ref file marks with the line ``- Upstream file kept: `AGENTS.md` ``.
@@ -92,6 +92,6 @@ projects:
   meta-file handling, the ticket prefix, testing conventions, and how it is used: which machines the
   user works from, how they start it and open what it produces, which install or copy is the live
   one, and what else writes in the project (another agent, a running job).
-- Workflow for one agent goes under a heading that names it (`## Claude Code only — subagent
-  delegation`), so another agent skips it. An unfenced agent-specific order is the defect: an agent
+- Workflow for one agent goes under a heading that names it (e.g. `## Antigravity CLI only — ...` or
+  `## Claude Code only — ...`), so another agent skips it. An unfenced agent-specific order is the defect: an agent
   without subagents told "always delegate to the implementer" either fails or drops the whole file.

@@ -1,6 +1,6 @@
 # 320 Memory upkeep: distiller, bench, recall eval, retire sweep, committed databases, MEMORY.md
 
-Rule file 320 of the index in CLAUDE.md. Read it whole before the work it covers.
+Rule file 320 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers.
 
 ## Tools that spend money
 

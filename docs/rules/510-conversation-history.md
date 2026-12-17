@@ -1,6 +1,6 @@
 # 510 Conversation history: search, read, stats, purge
 
-Rule file 510 of the index in CLAUDE.md. Read it whole before the work it covers.
+Rule file 510 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers.
 
 - **Hard rule:** after `/clear`, when the user refers to anything from a past conversation, the first
   action is `conversation_read.py --action list-sessions --limit 10`. Never say "I have no prior
@@ -31,7 +31,7 @@ python3 src/utils/agent_skills/conversation/conversation_read.py --action stats 
 simplex cost [--session <ID> | --ticket <ID>]                                         # tokens per session, per agent, per ticket
 ```
 
-- Token figures outlive Claude Code's 30-day transcript cleanup. Each API response counts once.
+- Token figures outlive CLI transcript cleanup. Each API response counts once.
 - Subagents count under their parent session, with their agent type and ticket; their messages are
   not stored. `stats` shows them as `Of it, subagents:`.
 - On a machine updated from before this count existed, run `simplex history ingest --force` once;
@@ -40,12 +40,12 @@ simplex cost [--session <ID> | --ticket <ID>]                                   
 ## Ingest and purge
 
 ```bash
-python3 src/utils/agent_skills/conversation/conversation_ingest.py   # by hand; reads ~/.claude/projects/*/ for every registered project plus ~/.gemini/antigravity-cli/brain/
+python3 src/utils/agent_skills/conversation/conversation_ingest.py   # by hand; reads ~/.gemini/antigravity-cli/brain/ plus ~/.claude/projects/*/ for every registered project
 python3 src/utils/agent_skills/conversation/conversation_purge.py --older-than 90 --dry-run   # preview; --yes deletes; token figures are kept by default
 ```
 
 - A forced ingest re-reads every transcript still on disk, so a purged session comes back unless its
   JSONL file was deleted first (PRIVACY.md).
 - Take a backup (`simplex backup`) before any purge: without one a purge cannot be undone.
-- Claude Code and Antigravity CLI transcripts are ingested (SIMP-D2-275). What a session in another agent decides reaches memory.db
+- Antigravity CLI and Claude Code transcripts are ingested (SIMP-D2-275). What a session in another agent decides reaches memory.db
   and tickets only by being written there.

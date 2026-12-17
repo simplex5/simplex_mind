@@ -1,12 +1,12 @@
 # 640 File sweep: unused files, the archive, keep entries, the commit gate
 
-Rule file 640 of the index in CLAUDE.md. Read it whole before the work it covers.
+Rule file 640 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers.
 
 ## What "used" means
 
-- A file is used when a root reaches it. The roots: the hook commands in `.claude/settings.json`, the
-  `simplex` commands, the scheduled and setup scripts (`scripts/bootstrap.sh` and what it runs), the CI
-  workflow, CLAUDE.md, AGENTS.md, README.md, and every agent and skill under `.claude/`.
+- A file is used when a root reaches it. The roots: the hook commands in `.agents/hooks.json` and
+  `.claude/settings.json`, the `simplex` commands, the scheduled and setup scripts (`scripts/bootstrap.sh` and what it runs), the CI
+  workflow, AGENTS.md, CLAUDE.md, README.md, and every agent and skill under `.claude/`.
 - Edges: Python imports, file-path strings in code and scripts, markdown links and image links, and
   backticked paths in a reached doc. Comments and docstrings are no edges.
 - A list that only names a file never makes it used: manifest.md, git_commit.py's framework lists, the

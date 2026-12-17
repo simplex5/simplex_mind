@@ -1,6 +1,6 @@
 # 110 Session start: onboarding, digest, ref file, drift markers
 
-Rule file 110 of the index in CLAUDE.md. Read it whole before the work it covers. CLAUDE.md's
+Rule file 110 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers. The
 Session Start Protocol holds the normal start; this file holds the cases that break it.
 
 ## Onboarding
@@ -24,7 +24,7 @@ check with the full health checks.
   waits, the active project's `Project:` line, the 5 latest tickets, open tickets and open bugs by
   subject, a `Considerations:` line (left out of `Open: N`), a `FAST (unchecked):` line, open findings,
   tickets awaiting the user, recent decisions, active systems and recent commits.
-- It fits Claude Code's 10,000-character limit on hook text. When lists were cut it ends with
+- It fits the 10,000-character hook output limit. When lists were cut it ends with
   `(digest shortened to fit …)`; `simplex digest` prints all of it.
 - Missing from context: run `python3 src/utils/agent_skills/memory/session_digest.py` (`simplex digest`).
 
@@ -52,6 +52,6 @@ check with the full health checks.
 
 ## Session-start context does not change
 
-This file, CLAUDE.md and the digest stay byte-identical all session: changing them mid-session breaks
+This file, AGENTS.md, CLAUDE.md and the digest stay byte-identical all session: changing them mid-session breaks
 the prompt cache and multiplies token cost. Anything dynamic goes into per-prompt injection. A new
 feature keeps this split.

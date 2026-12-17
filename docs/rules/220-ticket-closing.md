@@ -1,6 +1,6 @@
 # 220 Tickets: closure guard, findings, groups, merge
 
-Rule file 220 of the index in CLAUDE.md. Read it whole before the work it covers.
+Rule file 220 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers.
 
 ## Closure guard
 

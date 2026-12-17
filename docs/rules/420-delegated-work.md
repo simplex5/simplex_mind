@@ -1,7 +1,7 @@
 # 420 Careful mode: delegated work, and Fast mode (being retired)
 
-Rule file 420 of the index in CLAUDE.md. Read it whole before the work it covers. The sizes and who
-builds and reviews are in CLAUDE.md, Delegated Work; the procedure (briefs, review, fix loop, brief
+Rule file 420 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers. The sizes and who
+builds and reviews are in AGENTS.md / CLAUDE.md, Delegated Work; the procedure (briefs, review, fix loop, brief
 templates) is the `delegated-work` skill. Load it before the first dispatch of a sized ticket.
 
 ## When this applies
@@ -29,7 +29,8 @@ tickets.db and memory.db are the only record, each line written when it happens,
 
 ## Launching an agent
 
-- Model and effort are set only in `.claude/agents/*.md`; a launch never passes its own. A hook refuses a
+- Model and effort are set only in the agent definition files (`.agents/agents/*.md`, synced from
+  `.claude/agents/*.md` + `.agents/model_map.json`); a launch never passes its own. A hook refuses a
   launch that does, and a launch of an agent type with no definition file (`Explore`, `Plan` and
   `claude-code-guide` excepted). A launch that names no type counts as `general-purpose`.
 - Effort, every model: never `xhigh` or `max`. Haiku never below `high`, except the `price-checker` agent

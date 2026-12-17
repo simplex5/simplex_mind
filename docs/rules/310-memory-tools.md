@@ -1,11 +1,12 @@
 # 310 Memory tools: routing, recall, write, scopes, tree, supersede, retire, search
 
-Rule file 310 of the index in CLAUDE.md. Read it whole before the work it covers. How each tool
+Rule file 310 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers. How each tool
 works inside is in `src/utils/agent_skills/manifest.md` (look it up, do not read it whole).
 
 ## Which memory
 
-- Claude Code's own auto-memory (`~/.claude/projects/<dir>/memory/`) holds agent-workflow notes only:
+- Your CLI runtime's own auto-memory or notes feature (e.g. `~/.claude/projects/<dir>/memory/` in
+  Claude Code) holds agent-workflow notes only:
   tool quirks, how to operate.
 - memory.db, through `memory_write.py`, holds every project fact, decision, user correction, preference
   and shipped system, written when it happens and before any report.
@@ -16,7 +17,7 @@ works inside is in `src/utils/agent_skills/manifest.md` (look it up, do not read
   correction not saved, the 5-ticket summary overdue) and raises other demands, for example pending
   queues, drift, an unread ref file, a diagnosis reframe not yet told, agent launches with no ticket
   write since, or a large context after a finished piece. Its demands are not optional. It also
-  repeats the reading step (`<reading-step>`, CLAUDE.md) on every prompt outside Talk mode.
+  repeats the reading step (`<reading-step>`, AGENTS.md / CLAUDE.md) on every prompt outside Talk mode.
   `[protocol-gate degraded: <check> failed]`: run `doctor.py`.
 
 ## Recall

@@ -1,12 +1,11 @@
 # 650 Dashboard: the brain's browser dashboard in `dashboard/`
 
-Rule file 650 of the index in CLAUDE.md. Read it whole before the work it covers. Paths below are
+Rule file 650 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers. Paths below are
 relative to `dashboard/` unless they start with the brain's own folders.
 
 ## What it is
 
-The dashboard (`simplex-dashboard`) is a local browser dashboard for working with Claude Code over
-the brain's own data. It is a window onto data that already exists: the brain's tickets
+The dashboard (`simplex-dashboard`) is a local browser dashboard over simplex_mind's own data. It is a window onto data that already exists: the brain's tickets
 (`database/tickets.db` and every registered project's `<path>/database/tickets.db`), memory,
 manual-test checklists (`<repo>/testing/<date>/`) and conversation history. It keeps no second store
 of tickets, memories or checklists (user decision 2026-10-16, memory #367).
@@ -114,7 +113,7 @@ Nothing on these two screens is written by hand ('im not writing any of this by 
 the last build is a bug, feature or improvement ticket done or waiting on the user after the project's
 build mark; a known issue is an open, in-progress or blocked bug or improvement ticket (server/devlog.py).
 The text is the ticket's player line, the newest note starting `PLAYER:` that agents write (simplex_mind
-CLAUDE.md "Player line", SIMP-D2-219), else its title with a NO PLAYER LINE badge.
+AGENTS.md / CLAUDE.md "Player line", SIMP-D2-219), else its title with a NO PLAYER LINE badge.
 
 ## Lists: sort and filter on every one (standing rule, user decision 2026-10-17)
 

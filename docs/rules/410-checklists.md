@@ -1,10 +1,10 @@
 # 410 Careful mode: user-facing changes ship with a checklist
 
-Rule file 410 of the index in CLAUDE.md. Read it whole before the work it covers.
+Rule file 410 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers.
 
 ## When this applies
 
-- Careful mode only (CLAUDE.md, Modes), in the brain and in every project. A Quick ticket is not marked
+- Careful mode only (AGENTS.md / CLAUDE.md, Modes), in the brain and in every project. A Quick ticket is not marked
   `--user-facing`, gets no checklist and closes on the user's word in chat.
 - A change is **user-facing** when it alters what the user runs, reads or sees: `simplex` commands and
   their output, the digest, hook markers, reports and checklists, ticket and memory tool behaviour. Not
@@ -40,7 +40,7 @@ The ticket tool enforces them (closure guard rule 2, rule 220).
 5. **The marked checklist comes back**, in this order:
    1. Record what the user found about this change as findings on its ticket
       (`ticket_update.py --id <ID> --finding "..." --found-by user`); an entirely new bug is its own
-      ticket (CLAUDE.md, Findings and new tickets).
+      ticket (AGENTS.md / CLAUDE.md, Findings and new tickets).
    2. `simplex checklist complete <path> --result "<one line>" --tickets <IDs>`: it adds the result to
       `testing/<date>/00-REVIEW_SUMMARY.md` and moves the checklist and `_reviewed` copy into
       `testing/<date>/completed/`. It replaces shell prompts, home paths and user and host names in

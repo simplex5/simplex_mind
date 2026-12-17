@@ -1,6 +1,6 @@
 # 210 Ticket commands
 
-Rule file 210 of the index in CLAUDE.md. Read it whole before the work it covers.
+Rule file 210 of the index in AGENTS.md / CLAUDE.md. Read it whole before the work it covers.
 
 ## Where tickets live
 
