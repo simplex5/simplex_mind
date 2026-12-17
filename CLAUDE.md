@@ -430,7 +430,8 @@ Careful mode only: it applies to a ticket that carries a size. In Quick you buil
 
 **For every agent you launch, in any mode:**
 - Model and effort are set only in the agent definition files (`.claude/agents/*.md`, synced to
-  `.agents/agents/*.md` via `.agents/model_map.json`). Never pass them at launch. Never `xhigh` or
+  `.agents/agents/*.md` via `.agents/model_map.json` and `.hermes/agents/*.md` via
+  `.hermes/model_map.json`). Never pass them at launch. Never `xhigh` or
   `max`. A headless `claude -p` run names both (a checklist pass: `--model opus --effort low`).
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
@@ -455,7 +456,8 @@ checklist, and closes on the user's word. An edit to `.claude/agents/*.md` or
 ## Conversation History
 
 **Hard rule: after `/clear`, when the user refers to a past conversation, your first action is the
-list command below. Never say "I have no prior context."** The Stop hook keeps the database current.
+list command below. Never say "I have no prior context."** The Stop hook keeps the database current
+(Antigravity CLI, Claude Code, and Hermes Agent sessions are recorded).
 
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py --action list-sessions --limit 10
@@ -578,8 +580,11 @@ These work on simplex_mind's repo only; a project repo takes native git.
 - **`master` and `develop` are the only brain branches pushed, and both stay project-free.** Never
   merge a project branch into them or let a project registration land on them.
 - **The statusline scripts** each stay in sync with their live copy: `scripts/agy_statusline.sh`
-  <-> `~/.gemini/antigravity-cli/statusline.sh` (Antigravity CLI) and `scripts/statusline.sh` <->
-  `~/.claude/statusline.sh` (Claude Code); an edit to either side is copied to the other.
+  <-> `~/.gemini/antigravity-cli/statusline.sh` (Antigravity CLI), `scripts/statusline.sh` <->
+  `~/.claude/statusline.sh` (Claude Code), and
+  `src/utils/agent_skills/hermes_bridge/tui_widgets/simplex.mjs` <->
+  `~/.hermes/tui-widgets/simplex.mjs` (Hermes Agent, wired by `scripts/hermes_setup.py --apply`);
+  an edit to either side is copied to the other (or re-linked via `--apply`).
 - **After every `git pull` that brings major changes into master:** offer to update project
   branches, and always ask the user which ones. Never merge into a project branch unprompted.
 

@@ -140,8 +140,13 @@ footer's `rules:` line names every rule file read that turn.
 | 650 | change anything under `dashboard/` (its server, web app, launcher, extension) or how `simplex checklist marks` finds the runner | `docs/rules/650-dashboard.md` |
 
 **Hooks and subagents vary by runtime.** Antigravity CLI runs the brain's lifecycle hooks through
-`.agents/hooks.json` (`antigravity_hooks.py`) and custom subagents through `.agents/agents/`. On
-hookless runtimes (Codex, Cursor, Windsurf), where a rule says a hook does something, do it yourself:
+`.agents/hooks.json` (`antigravity_hooks.py`) and custom subagents through `.agents/agents/`.
+Hermes Agent (optional) wires lifecycle hooks into `~/.hermes/config.yaml` (via
+`src/utils/agent_skills/hermes_bridge/`, installed by `scripts/hermes_setup.py --apply`),
+subagent roles in `.hermes/agents/` (synced by `simplex agents sync`), skills in `.hermes/skills/`,
+and per-session active project tracking in `database/hooks.db` (`hermes_project`, keyed on
+`HERMES_SESSION_ID`); see `docs/hermes-setup.md` and `docs/HERMES-GAPS.md`. On hookless runtimes
+(Codex, Cursor, Windsurf), where a rule says a hook does something, do it yourself:
 - run the digest at session start;
 - search memory when a request may depend on a past decision;
 - keep the ticket-before-edit rule, the push and delete rules, and never name a project's
@@ -441,8 +446,9 @@ it; the rest of this section does not apply, except Tests.
 - No piece starts until the previous one is built, reviewed, fixed and committed.
 
 **For every agent you launch, in any mode:**
-- Model and effort are set only in the agent definition files (`.agents/agents/*.md`, synced from
-  `.claude/agents/*.md` and `.agents/model_map.json`). Never pass them at launch. Never `xhigh` or
+- Model and effort are set only in the agent definition files (`.claude/agents/*.md`, synced to
+  `.agents/agents/*.md` via `.agents/model_map.json` and `.hermes/agents/*.md` via
+  `.hermes/model_map.json`). Never pass them at launch. Never `xhigh` or
   `max`. A headless `claude -p` run names both (a checklist pass: `--model opus --effort low`).
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
@@ -475,7 +481,7 @@ python3 src/utils/agent_skills/conversation/conversation_read.py --action list-s
 python3 src/utils/agent_skills/conversation/conversation_read.py --action search --query "..."
 ```
 
-Antigravity CLI and Claude Code sessions are recorded. What is decided in another agent goes to memory.db or a ticket.
+Antigravity CLI, Claude Code, and Hermes Agent sessions are recorded. What is decided in another agent goes to memory.db or a ticket.
 
 Reading one session, token stats, purging: rule 510.
 
@@ -593,8 +599,11 @@ These work on simplex_mind's repo only; a project repo takes native git.
 - **`master` and `develop` are the only brain branches pushed, and both stay project-free.** Never
   merge a project branch into them or let a project registration land on them.
 - **The statusline scripts** each stay in sync with their live copy: `scripts/agy_statusline.sh`
-  <-> `~/.gemini/antigravity-cli/statusline.sh` (Antigravity CLI) and `scripts/statusline.sh` <->
-  `~/.claude/statusline.sh` (Claude Code); an edit to either side is copied to the other.
+  <-> `~/.gemini/antigravity-cli/statusline.sh` (Antigravity CLI), `scripts/statusline.sh` <->
+  `~/.claude/statusline.sh` (Claude Code), and
+  `src/utils/agent_skills/hermes_bridge/tui_widgets/simplex.mjs` <->
+  `~/.hermes/tui-widgets/simplex.mjs` (Hermes Agent, wired by `scripts/hermes_setup.py --apply`);
+  an edit to either side is copied to the other (or re-linked via `--apply`).
 - **After every `git pull` that brings major changes into master:** offer to update project
   branches, and always ask the user which ones. Never merge into a project branch unprompted.
 

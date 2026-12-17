@@ -28,7 +28,7 @@ The SessionStart digest and `doctor.py` classify the checkout (`doctor.classify_
 
 Empty database files do **not** count as an established machine: the session hooks create
 `hooks.db`, `tickets.db` and the simplex_mind memory store `database/memory.db` the moment a hooked
-CLI (Antigravity CLI or Claude Code) opens a fresh clone
+CLI (Antigravity CLI, Claude Code, or Hermes Agent) opens a fresh clone
 (SIMP-L3-002: that used to misread a brand-new Mac as "lost config").
 
 ---
@@ -47,8 +47,12 @@ type the setup commands below in **Git Bash**.
 ```bash
 git clone <simplex_mind repo URL> ~/projects/simplex_mind
 cd ~/projects/simplex_mind
-agy               # or your AI CLI (e.g. claude) — then type: initialize
+agy               # or your AI CLI (e.g. claude, hermes) — then type: initialize
 ```
+
+If you use Hermes Agent, run `venv/bin/python scripts/hermes_setup.py --apply` after `bootstrap.sh`
+builds `venv/` (or first if another CLI already initialized the brain), then restart `hermes` in
+`~/projects/simplex_mind`. See [docs/hermes-setup.md](docs/hermes-setup.md).
 
 ### What the agent does when the user says "initialize"
 
@@ -146,8 +150,9 @@ instead of `scripts/setup_cron.sh`.
 
 ### What the repo's hook and agent settings change
 
-Both `.agents/` (Antigravity CLI) and `.claude/settings.json` (Claude Code) wire the same brain
-rules in every session started in this repo, on every platform:
+`.agents/` (Antigravity CLI), `.claude/settings.json` (Claude Code), and optional
+`scripts/hermes_setup.py --apply` (Hermes Agent) wire the same brain rules in sessions started in
+this repo, on every platform:
 
 - **Antigravity CLI (`.agents/`).** `.agents/hooks.json` runs all 14 brain hooks across
   `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop` via
@@ -157,10 +162,20 @@ rules in every session started in this repo, on every platform:
   `.agents/model_map.json` (with local per-machine overrides in gitignored
   `.agents/model_map.local.json`) and generates `.agents/rules/agents-overflow.md` (<24,000 B) so
   `AGENTS.md` is never silently truncated.
-- **Agent guard.** A PreToolUse hook (`agent_guard.py`) refuses a subagent launch that sets
-  its own model or effort, and a launch of an agent type that has no definition file
-  (`Explore` and `Plan` excepted; definition files live under `.agents/agents/` and
-  `.claude/agents/`). The refusal reads
+- **Hermes Agent (optional, `.hermes/` + `~/.hermes/`).** Running
+  `venv/bin/python scripts/hermes_setup.py --apply` wires `~/.hermes/config.yaml` hooks (through
+  `src/utils/agent_skills/hermes_bridge/` adapters), links the `simplex` delegation plugin
+  (`~/.hermes/plugins/simplex`), and links the TUI statusline widget
+  (`~/.hermes/tui-widgets/simplex.mjs`). `simplex agents sync` also keeps `.hermes/agents/*.md` in
+  sync from `.claude/agents/*.md` and `.hermes/model_map.json` (with optional gitignored
+  `.hermes/model_map.local.json` overrides), and `.hermes/skills/` holds the Hermes-tailored skill
+  copies. `simplex doctor` reports `hermes: not wired (optional)` until you run `--apply`. See
+  [docs/hermes-setup.md](docs/hermes-setup.md) and [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md).
+- **Agent guard.** A PreToolUse hook (`agent_guard.py`, or `hermes_bridge/delegate_adapter.py` on
+  Hermes) refuses a subagent launch that sets its own model or effort, and a launch of an agent
+  type that has no definition file (`Explore` and `Plan` excepted on Claude Code/Antigravity;
+  definition files live under `.agents/agents/`, `.claude/agents/`, and `.hermes/agents/`). The
+  refusal reads
   `[agent-guard: refused launch of '<type>': no-definition-file]`: use a type the refusal
   lists, or add a definition file for it.
   A launch that names a report file blocked for subagents (a `.md` name starting with `report`,
@@ -206,7 +221,8 @@ Remove the cron jobs: `scripts/setup_cron.sh --remove`. Show what would be insta
 Statusline (optional, not installed by `bootstrap.sh`):
 - **Antigravity CLI (`agy`)**: `cp scripts/agy_statusline.sh ~/.gemini/antigravity-cli/statusline.sh`, then add `"statusLine": {"command": "bash ~/.gemini/antigravity-cli/statusline.sh"}` to `~/.gemini/antigravity-cli/settings.json`. Makes no network call.
 - **Claude Code (optional)**: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`.
-After pulling a change to either script, copy it again (`simplex doctor` flags drift). PRIVACY.md says what each reads and stores.
+- **Hermes Agent (optional)**: `venv/bin/python scripts/hermes_setup.py --apply` links `src/utils/agent_skills/hermes_bridge/tui_widgets/simplex.mjs` into `~/.hermes/tui-widgets/` for `hermes --tui` (`/simplex` toggles it).
+After pulling a change to the Antigravity or Claude script, copy it again (`simplex doctor` flags drift); for Hermes, restart `hermes --tui`. PRIVACY.md says what each reads and stores.
 
 Dashboard (optional, not installed by `bootstrap.sh`): `dashboard/bin/install` once, then `simplex-dashboard` starts the local browser dashboard over the brain's tickets, memory, checklists and history (`127.0.0.1:4317`, Ctrl-C stops it). It runs on the venv `bootstrap.sh` made and installs nothing into it. [dashboard/README.md](dashboard/README.md) has the steps and settings; PRIVACY.md says what it keeps.
 
@@ -272,15 +288,17 @@ template; `ref_file` names it).
 > reads them.
 >
 > **If the project genuinely needs agent-specific workflow, fence it under a heading naming the
-> agent** (e.g. `## Antigravity CLI only — ...` or `## Claude Code only — ...`), so other agents skip it rather
+> agent** (e.g. `## Antigravity CLI only — ...`, `## Claude Code only — ...`, or
+> `## Hermes Agent only — ...`), so other agents skip it rather
 > than attempting instructions for tools they lack. Unfenced agent-specific instructions are the
 > defect: an agent that cannot follow them will either fail trying or discard the whole file.
 
 **Step 8 — Its own agents, skills, hooks or MCP servers** (only when it needs them): a `simplex.yaml` in the project
 repo declares them (docs/project-layer-spec.md section 3); `simplex project use` generates them as
-`<project>--<name>` (into both `.agents/agents/` and `.claude/agents/`, plus `.claude/skills/`
-which `.agents/skills.json` exposes automatically). Without one the project uses the brain's
-`project-implementer-<size>` (S, M or L, from the ticket).
+`<project>--<name>` (into `.agents/agents/`, `.claude/agents/`, and `.hermes/agents/`, plus
+`.claude/skills/` and `.hermes/skills/`, with `.agents/skills.json` exposing `.claude/skills/`
+automatically). Without one the project uses the brain's `project-implementer-<size>` (S, M or L,
+from the ticket).
 
 **Step 9 — Commit in the project's repo** with the line step 3 printed (native git there). Pushing follows the ref
 file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you push). The other values are
@@ -290,7 +308,9 @@ does not allow, and every force-push, delete, `--all` and push to a remote other
 
 **Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a fresh session
 (outside Claude Code and Hermes, the CLI tools follow the switch at once; in Claude Code, run
-`! venv/bin/simplex project use my-project` inside an open tab then `/clear`).
+`! venv/bin/simplex project use my-project` inside an open tab then `/clear`; inside Hermes, ask
+Hermes to run `venv/bin/simplex project use my-project` in its own terminal to switch just that
+session).
 
 **Step 11 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY` (warnings allowed); the
 new session's digest shows `Project: my-project` and `[ref-file: … injected — N lines]`.

@@ -14,6 +14,7 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 > - The installer (`scripts/bootstrap.sh`) and bash commands in these docs use bash syntax (`source venv/Scripts/activate` has no cmd or PowerShell equivalent), so **every** CLI needs Git for Windows installed.
 > - **Antigravity CLI (`agy`)** runs its `.agents/hooks.json` hooks natively on Windows via `cmd /c` + `venv/Scripts/python.exe` (and falls back to `sh -c` on macOS/Linux).
 > - **Claude Code**, if you use it, requires Git Bash for its `.claude/settings.json` hooks; without Git Bash those hooks silently fail to fire.
+> - **Hermes Agent**, if you use it, wires hooks into `$HERMES_HOME` (`%LOCALAPPDATA%\hermes` on Windows) with `venv/Scripts/python.exe scripts/hermes_setup.py --apply` in Git Bash (see [docs/hermes-setup.md](docs/hermes-setup.md)).
 >
 > Install the [SETUP-WINDOWS.md](SETUP-WINDOWS.md) prerequisites (Git for Windows, Python from
 > python.org with the py launcher), then follow the steps below in Git Bash: the installer is the
@@ -46,12 +47,23 @@ Afterwards you should have `~/projects/simplex_mind/` sitting beside `~/projects
 
 ## Step 2 — Initialize
 
-Open your AI CLI (for example Antigravity CLI `agy`, or `claude`) **in the `simplex_mind` directory** and type `initialize`:
+Open your AI CLI (`agy`, `claude`, or `hermes`) **in the `simplex_mind` directory** and type `initialize`:
 
 ```bash
 cd ~/projects/simplex_mind
-agy               # or your AI CLI — then type: initialize
+agy               # or claude / hermes — then type: initialize
 ```
+
+**Using Hermes Agent?** Wire Hermes into `~/projects/simplex_mind` in one command right after
+`bootstrap.sh` builds `venv/` (or first, if another CLI already initialized the brain):
+
+```bash
+cd ~/projects/simplex_mind
+venv/bin/python scripts/hermes_setup.py --apply
+```
+
+Everything stays on the same `develop` branch — no second branch or worktree is needed. See
+[docs/hermes-setup.md](docs/hermes-setup.md) for what `--apply` wires and how to check or undo it.
 
 The agent asks two questions — your machine ID (`L1` = laptop 1, `D1` = desktop 1; unique
 per computer) and whether to install the scheduled jobs (recommended; cron, or Task Scheduler on
@@ -90,9 +102,10 @@ can be added any time.
 
 ## Step 4 — Conversation history and weekly jobs
 
-**Antigravity CLI and Claude Code: nothing to do.** Ingestion runs automatically via the Stop hook
-(`.agents/hooks.json` / `.claude/settings.json`) after every response, capturing both Antigravity
-CLI and Claude Code transcripts.
+**Antigravity CLI, Claude Code, and Hermes Agent: nothing extra to do.** Ingestion runs
+automatically after every response or session end (via `.agents/hooks.json`, `.claude/settings.json`,
+or `~/.hermes/config.yaml`), capturing Antigravity CLI, Claude Code, and Hermes `state.db`
+transcripts.
 
 **Other CLIs (Codex, Cursor, Windsurf): the scheduled job is required** — they have no hook system,
 and hooked CLIs still benefit from it as a safety net for crashed sessions. `bootstrap.sh` installs
@@ -125,7 +138,8 @@ With the venv active, from the `simplex_mind` directory:
 simplex doctor
 ```
 
-This runs a battery of health checks — databases, config, hooks (`agy hooks` and `.claude` hooks), venv — and prints a
+This runs a battery of health checks — databases, config, hooks (`agy hooks`, `.claude` hooks,
+and `hermes` checks when wired — `hermes: not wired (optional)` otherwise), venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
 (exit 0). A fresh setup may warn `memory sweep: never run`
 (clears after the first weekly run), `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`), or (if Claude Code is installed) `claude code: verified against <version>, installed <newer>`.
@@ -159,7 +173,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only; it, or
   `simplex project use <other>`, is all leaving a project needs. `simplex project clean <name>` (or `--all`) removes
   generated files, only right before a `git checkout` of a brain branch and on your word; it refuses while a session
-  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. Outside Claude Code and Hermes, the CLI tools follow a project switch immediately (start a fresh session to pick up the new project's digest, ref file, and generated agents/skills). In Claude Code, a tab keeps its project across `/clear` (run `! simplex project use <name>` inside it, then `/clear`). In branch mode, `git checkout <branch>` switches projects as before; the way back to
+  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. Outside Claude Code and Hermes, the CLI tools follow a project switch immediately (start a fresh session to pick up the new project's digest, ref file, and generated agents/skills). In Claude Code, a tab keeps its project across `/clear` (run `! simplex project use <name>` inside it, then `/clear`). In Hermes, each session keeps its own project; tell Hermes to run `simplex project use <name>` (or `--clear`) in its own terminal to switch just that session right away. In branch mode, `git checkout <branch>` switches projects as before; the way back to
   it is `simplex project use --clear`, then on your word `simplex project clean --all`, then `git checkout <branch>`.
   `simplex project list` shows the setting and the registered projects with the active one
   starred. On `master` or `develop` with no setting, no project is active; a freshly
@@ -186,7 +200,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   checklist runner shows the marks the agent's pass left and lets you mark your own steps there
   instead of in the file (it writes the `<name>_reviewed.md` copy). `bootstrap.sh` does not
   install it; [dashboard/README.md](dashboard/README.md) has the steps.
-- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (under `.agents/agents/` or `.claude/agents/`; built-in `Explore` and `Plan` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done.
+- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (under `.agents/agents/`, `.claude/agents/`, or `.hermes/agents/`; built-in `Explore` and `Plan` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
   with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or
@@ -211,6 +225,8 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 - `AGENTS.md` and `CLAUDE.md` coexist: the same tooling and rules, read by whichever CLI you use
   (Antigravity CLI also loads `.agents/rules/agents-overflow.md` automatically so `AGENTS.md` is
   never truncated).
+- Hermes Agent setup, TUI widget, and runtime differences: [docs/hermes-setup.md](docs/hermes-setup.md)
+  and [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md).
 
 ### Semantic memory search
 

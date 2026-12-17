@@ -4,7 +4,10 @@ Windows companion to [SETUP.md](SETUP.md). Windows uses the same installer as ma
 Linux, `scripts/bootstrap.sh`, run in **Git Bash** (installed with Git for Windows): install
 the prerequisites below, then follow SETUP.md → *Initialize*. Antigravity CLI runs its hooks
 natively on Windows via `cmd /c` + `venv/Scripts/python.exe` (`.agents/hooks.json`); Claude Code
-uses Git Bash for its hooks (`.claude/settings.json`).
+uses Git Bash for its hooks (`.claude/settings.json`); Hermes Agent (optional) wires its hooks,
+delegation plugin junction, and TUI widget under `$HERMES_HOME` (`%LOCALAPPDATA%\hermes`) via
+`venv/Scripts/python.exe scripts/hermes_setup.py --apply` in Git Bash (see
+[docs/hermes-setup.md](docs/hermes-setup.md)).
 
 ---
 
@@ -107,11 +110,12 @@ verbatim — see [PRIVACY.md](PRIVACY.md) for what is collected and how to remov
 
 ### Transcript ingest
 
-`conversation_ingest.py` discovers transcripts from both **Antigravity CLI**
+`conversation_ingest.py` discovers transcripts from **Antigravity CLI**
 (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` /
-`transcript.jsonl`, plus titles from `annotations/<id>.pbtxt`) and **Claude Code**
+`transcript.jsonl`, plus titles from `annotations/<id>.pbtxt`), **Claude Code**
 (`~/.claude/projects/`, matched by reading the `cwd` field inside each file rather than guessing
-Windows path encoding). Verify it works:
+Windows path encoding), and **Hermes Agent** (`%LOCALAPPDATA%\hermes\state.db` or
+`$HERMES_HOME/state.db` via `hermes_ingest.py`). Verify it works:
 
 1. Have at least one short session in the `simplex_mind` directory.
 2. Run:
@@ -129,7 +133,8 @@ After updating a checkout from before 2026-10-13, run `venv/Scripts/python.exe s
 
 - **Antigravity CLI (`agy`)**: in Git Bash, `cp scripts/agy_statusline.sh ~/.gemini/antigravity-cli/statusline.sh`, then add `"statusLine": {"command": "bash ~/.gemini/antigravity-cli/statusline.sh"}` to `~/.gemini/antigravity-cli/settings.json`. Uses `py` (no `jq` needed), makes no network call, and keeps its state/cache files in `%LOCALAPPDATA%\Temp`.
 - **Claude Code (optional)**: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`.
-After pulling a change to either script, copy it again (`simplex doctor` checks sync).
+- **Hermes Agent (optional)**: in Git Bash, `venv/Scripts/python.exe scripts/hermes_setup.py --apply` installs `simplex.mjs` into `%LOCALAPPDATA%\hermes\tui-widgets\` (see [docs/hermes-setup.md](docs/hermes-setup.md)).
+After pulling a change to the Antigravity or Claude script, copy it again (`simplex doctor` checks sync); for Hermes, restart the TUI.
 
 ### Dashboard (optional)
 
