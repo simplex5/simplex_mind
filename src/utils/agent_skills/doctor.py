@@ -1371,6 +1371,38 @@ def check_agy_statusline(root: Path) -> dict:
                    "and is committed)")
 
 
+def check_agy_hooks(root: Path) -> dict:
+    """Antigravity CLI lifecycle hooks config .agents/hooks.json (SIMP-D2-276):
+    must parse cleanly and register all 5 lifecycle events via antigravity_hooks.py."""
+    name = "agy hooks"
+    adapter = root / "src" / "utils" / "agent_skills" / "antigravity_hooks.py"
+    hooks_file = root / ".agents" / "hooks.json"
+    if not adapter.exists() and not hooks_file.exists():
+        return _result(name, OK, "Antigravity hooks not on this branch")
+    if not hooks_file.exists():
+        return _result(name, WARN, ".agents/hooks.json missing",
+                       "restore or create .agents/hooks.json from git")
+    try:
+        data = json.loads(hooks_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("root must be a JSON object")
+    except (OSError, json.JSONDecodeError, ValueError) as e:
+        return _result(name, FAIL, f".agents/hooks.json unparseable ({e})",
+                       "restore .agents/hooks.json from git")
+    required_events = ("SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop")
+    present_events = set()
+    for val in data.values():
+        if isinstance(val, dict):
+            present_events.update(val.keys())
+    missing = [ev for ev in required_events if ev not in present_events]
+    if "antigravity_hooks.py" not in json.dumps(data):
+        missing.append("antigravity_hooks.py")
+    if missing:
+        return _result(name, FAIL, f"not registered in .agents/hooks.json: {', '.join(missing)}",
+                       "restore .agents/hooks.json from git")
+    return _result(name, OK, "SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop registered via antigravity_hooks.py")
+
+
 def _tree_upkeep_state(root: Path) -> dict:
     """The memory tree upkeep's own record (SIMP-D1-147), written by every
     real memory_tree_backfill.maintain run: {"tree_maintain": {at, summary,
@@ -1683,6 +1715,7 @@ CHECKS = [
     check_master_develop_only,
     check_pixelbrowse,
     check_agy_statusline,
+    check_agy_hooks,
 ]
 
 

@@ -141,8 +141,9 @@ footer's `rules:` line names every rule file read that turn.
 | 640 | handle `PENDING FILE CANDIDATES`, archive or keep a file, add a file nothing uses yet, or see `[file-gate degraded]` | `docs/rules/640-file-sweep.md` |
 | 650 | change anything under `dashboard/` (its server, web app, launcher, extension) or how `simplex checklist marks` finds the runner | `docs/rules/650-dashboard.md` |
 
-**No hooks, no subagents.** The rule files are shared with Claude Code and describe its hooks
-and subagents. Where a rule says a hook does something, do it yourself:
+**Hooks and subagents vary by runtime.** Antigravity CLI runs the brain's lifecycle hooks through
+`.agents/hooks.json` (`antigravity_hooks.py`) and custom subagents through `.agents/agents/`. On
+hookless runtimes (Codex, Cursor, Windsurf), where a rule says a hook does something, do it yourself:
 - run the digest at session start;
 - search memory when a request may depend on a past decision;
 - keep the ticket-before-edit rule, the push and delete rules, and never name a project's

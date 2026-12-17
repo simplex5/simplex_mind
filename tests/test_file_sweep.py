@@ -107,6 +107,27 @@ def test_each_root_kind_reaches_its_targets(tmp_path):
     assert graph_cands == {f"{SKILLS}/orphan.py": "unreached", **{p: "unreached" for p in FIXTURE_UNREACHED}}
 
 
+def test_agy_hooks_root_reaches_antigravity_hooks(tmp_path):
+    root = make_repo(tmp_path, {
+        ".agents/hooks.json": json.dumps({
+            "simplex-mind": {
+                "SessionStart": [{
+                    "type": "command",
+                    "command": (
+                        "..\\venv\\Scripts\\python.exe ..\\src\\utils\\agent_skills\\antigravity_hooks.py "
+                        "SessionStart || ../venv/bin/python ../src/utils/agent_skills/antigravity_hooks.py SessionStart"
+                    ),
+                    "timeout": 30,
+                }],
+            }
+        }),
+        f"{SKILLS}/antigravity_hooks.py": "",
+    })
+    unreached = set(_cands(root, "unreached"))
+    assert ".agents/hooks.json" not in unreached
+    assert f"{SKILLS}/antigravity_hooks.py" not in unreached
+
+
 def test_import_forms_resolve(tmp_path):
     root = make_repo(tmp_path, {
         f"{SKILLS}/tool_a.py": (

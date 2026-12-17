@@ -111,6 +111,7 @@ SKILLS_REL = "src/utils/agent_skills"
 IMPORT_DIRS = (SKILLS_REL, f"{SKILLS_REL}/memory", f"{SKILLS_REL}/tickets", f"{SKILLS_REL}/conversation")
 CLI_REL = "src/simplex_cli/cli.py"
 SETTINGS_REL = ".claude/settings.json"
+AGY_HOOKS_REL = ".agents/hooks.json"
 PYPROJECT_REL = "pyproject.toml"
 BOOTSTRAP_REL = "scripts/bootstrap.sh"
 WORKFLOWS_REL = ".github/workflows"
@@ -679,11 +680,13 @@ class Graph:
         return out
 
     def _settings_edges(self, rel: str, text: str) -> list:
-        """The script paths in .claude/settings.json hook commands."""
+        """The script paths in .claude/settings.json or .agents/hooks.json commands."""
         try:
-            hooks = json.loads(text).get("hooks") or {}
+            data = json.loads(text)
+            hooks = (data.get("hooks") if rel == SETTINGS_REL else data) or {}
         except (ValueError, AttributeError):
             return []
+        bases = [posixpath.dirname(rel), ""] if rel == AGY_HOOKS_REL else [""]
         out = []
 
         def walk(value):
@@ -691,7 +694,7 @@ class Graph:
                 for k, v in value.items():
                     if k == "command" and isinstance(v, str):
                         for word in self._words(v):
-                            out.extend(self.resolve_path(word, [""]))
+                            out.extend(self.resolve_path(word, bases))
                     else:
                         walk(v)
             elif isinstance(value, list):
@@ -777,7 +780,7 @@ class Graph:
                 text = ""
             if rel.lower().endswith(".md"):
                 found = self._doc_edges(rel, text)
-            elif rel == SETTINGS_REL:
+            elif rel in (SETTINGS_REL, AGY_HOOKS_REL):
                 found = self._settings_edges(rel, text)
             elif rel == PYPROJECT_REL:
                 found = self._pyproject_edges(rel, text)
@@ -796,7 +799,7 @@ class Graph:
     # -- roots and reach
 
     def code_roots(self) -> list:
-        roots = [SETTINGS_REL, PYPROJECT_REL, BOOTSTRAP_REL]
+        roots = [SETTINGS_REL, AGY_HOOKS_REL, PYPROJECT_REL, BOOTSTRAP_REL]
         roots += [f for f in self.files if posixpath.dirname(f) == WORKFLOWS_REL]
         return [r for r in roots if r in self.files]
 

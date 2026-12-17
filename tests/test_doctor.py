@@ -870,7 +870,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 39   # SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert len(doctor.CHECKS) == 40   # SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 
@@ -1546,6 +1546,50 @@ def test_agy_statusline_states(fake_repo, home):
     warn = doctor.check_agy_statusline(root)
     assert warn["level"] == doctor.WARN and "differs" in warn["detail"]
     assert "agy_statusline.sh" in warn["remedy"]
+
+
+def test_agy_hooks_states(fake_repo):
+    import json
+    root = fake_repo()
+    # Missing on bare repo -> OK
+    bare = doctor.check_agy_hooks(root)
+    assert bare["level"] == doctor.OK
+
+    # Adapter exists without .agents/hooks.json -> WARN
+    adapter = root / "src" / "utils" / "agent_skills" / "antigravity_hooks.py"
+    adapter.parent.mkdir(parents=True, exist_ok=True)
+    adapter.write_text("# adapter\n", encoding="utf-8")
+    missing_cfg = doctor.check_agy_hooks(root)
+    assert missing_cfg["level"] == doctor.WARN and ".agents/hooks.json" in missing_cfg["detail"]
+
+    # Invalid JSON -> FAIL
+    hooks_file = root / ".agents" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True, exist_ok=True)
+    hooks_file.write_text("{not valid json", encoding="utf-8")
+    bad_json = doctor.check_agy_hooks(root)
+    assert bad_json["level"] == doctor.FAIL
+
+    # Missing event -> FAIL
+    hooks_file.write_text(json.dumps({
+        "simplex-mind": {
+            "SessionStart": [{"type": "command", "command": "antigravity_hooks.py SessionStart"}],
+        }
+    }), encoding="utf-8")
+    missing_ev = doctor.check_agy_hooks(root)
+    assert missing_ev["level"] == doctor.FAIL and "PreInvocation" in missing_ev["detail"]
+
+    # Valid -> OK
+    hooks_file.write_text(json.dumps({
+        "simplex-mind": {
+            "SessionStart": [{"type": "command", "command": "antigravity_hooks.py SessionStart"}],
+            "PreInvocation": [{"type": "command", "command": "antigravity_hooks.py PreInvocation"}],
+            "PreToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command": "antigravity_hooks.py PreToolUse"}]}],
+            "PostToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command": "antigravity_hooks.py PostToolUse"}]}],
+            "Stop": [{"type": "command", "command": "antigravity_hooks.py Stop"}],
+        }
+    }), encoding="utf-8")
+    ok = doctor.check_agy_hooks(root)
+    assert ok["level"] == doctor.OK and "antigravity_hooks.py" in ok["detail"]
 
 
 # check_memory_tree (tree_status: memory_tree.py)
