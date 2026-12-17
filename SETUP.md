@@ -6,7 +6,7 @@ memory, ticket tracking, conversation history, and a response summary protocol.
 - **Every OS:** follow [Initialize](#initialize-macos-linux-windows) below: one script,
   `scripts/bootstrap.sh`, does the setup.
 - **Windows:** first install the [Prerequisites in SETUP-WINDOWS.md](SETUP-WINDOWS.md#prerequisites)
-  (Git for Windows, Python with the py launcher, Claude Code), then follow the same Initialize in
+  (Git for Windows, Python with the py launcher, your AI CLI), then follow the same Initialize in
   **Git Bash**. SETUP-WINDOWS.md says what differs there.
 
 ## Your Behavior
@@ -22,12 +22,13 @@ The SessionStart digest and `doctor.py` classify the checkout (`doctor.classify_
 
 | State | How it is recognised | What to do |
 |---|---|---|
-| **Onboarded** | `database/config.json` has `"onboarding_complete": true` | Normal session start (CLAUDE.md / AGENTS.md) |
+| **Onboarded** | `database/config.json` has `"onboarding_complete": true` | Normal session start (AGENTS.md / CLAUDE.md) |
 | **Fresh clone** | no config, no `projects.yaml`, no recorded tickets or memory | Digest prints `ONBOARDING INCOMPLETE` → run **Initialize** |
 | **Lost config** | no config, but `projects.yaml` or recorded tickets/memory exist | Run `python3 src/utils/agent_skills/init.py --mark-onboarded`; do **not** re-onboard |
 
 Empty database files do **not** count as an established machine: the session hooks create
-`hooks.db`, `tickets.db` and the simplex_mind memory store `database/memory.db` the moment Claude Code opens a fresh clone
+`hooks.db`, `tickets.db` and the simplex_mind memory store `database/memory.db` the moment a hooked
+CLI (Antigravity CLI or Claude Code) opens a fresh clone
 (SIMP-L3-002: that used to misread a brand-new Mac as "lost config").
 
 ---
@@ -41,12 +42,12 @@ re-run: every step checks before it acts, so a re-run repairs a half-finished se
 ### What the user does
 
 On Windows, install [SETUP-WINDOWS.md's Prerequisites](SETUP-WINDOWS.md#prerequisites) first and
-type everything below in **Git Bash** (Claude Code runs its commands and hooks in it too).
+type the setup commands below in **Git Bash**.
 
 ```bash
 git clone <simplex_mind repo URL> ~/projects/simplex_mind
 cd ~/projects/simplex_mind
-claude            # then type: initialize
+agy               # or your AI CLI (e.g. claude) — then type: initialize
 ```
 
 ### What the agent does when the user says "initialize"
@@ -79,7 +80,7 @@ scripts/bootstrap.sh --machine L1                  # scheduled jobs: yes
 scripts/bootstrap.sh --machine L1 --no-cron        # scheduled jobs: no
 ```
 
-On Windows the agent runs the same line in Git Bash (Claude Code's own shell there).
+On Windows the agent runs the same line in Git Bash (or via `bash` from PowerShell).
 
 It prints nine numbered steps:
 
@@ -95,12 +96,12 @@ It prints nine numbered steps:
 | 8 | scheduled jobs | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched. On Windows `scripts/setup_windows_tasks.ps1` registers per-user Task Scheduler tasks |
 | 9 | verify | marks onboarding complete, then runs `doctor.py` |
 
-**Success:** the output ends with `RESULT: HEALTHY with N warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. One warning (`memory sweep: never run`) is expected on a new machine. `local ci: gh not found / not logged in` appears until `gh auth login` has run (only `simplex ci` needs it). `claude code: verified against <version>, installed <newer>` appears when the installed Claude Code is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`. Each is a warning, not a failure.
+**Success:** the output ends with `RESULT: HEALTHY with N warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. One warning (`memory sweep: never run`) is expected on a new machine. `local ci: gh not found / not logged in` appears until `gh auth login` has run (only `simplex ci` needs it). If Claude Code is installed, `claude code: verified against <version>, installed <newer>` may also appear when it is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`. Each is a warning, not a failure.
 **Failure:** a `bootstrap: FAILED — …` line naming the fix; see
 [Troubleshooting](#troubleshooting). Fix it and re-run the same command.
 
-**Step 4 — Restart Claude Code.** Tell the user to quit and start `claude` again in the repo.
-The branch switch changed CLAUDE.md, and the hooks and digest must start from the new state.
+**Step 4 — Restart your AI CLI.** Tell the user to quit and start their CLI session again in the repo.
+The branch switch updated `AGENTS.md` / `CLAUDE.md`, and the hooks and digest must start from the new state.
 After the restart the digest has no `ONBOARDING INCOMPLETE` line.
 
 **Step 5 — Offer the projects.** Ask whether the user has a project to track:
@@ -133,45 +134,52 @@ instead of `scripts/setup_cron.sh`.
 ### Which Python runs the tools
 
 - **Hooks** run `venv/bin/python` when it exists and fall back to `python3`
-  (`.claude/settings.json`, SIMP-L3-003); on Windows `venv/Scripts/python.exe`, else `py`.
+  (`.agents/hooks.json` via `antigravity_hooks.py`, and `.claude/settings.json`, SIMP-L3-003);
+  on Windows `venv/Scripts/python.exe`, else `py`.
 - **Cron** runs `venv/bin/python`; the Windows scheduled tasks run `venv/Scripts/pythonw.exe`.
-- **The agent's own commands:** CLAUDE.md and AGENTS.md write tool commands as `python3 …`.
-  On macOS/Linux, run them as `venv/bin/python …`, on Windows as `venv/Scripts/python.exe …`. Claude Code's shell does not activate the
-  venv, and system `python3` lacks the requirements: on macOS it may be Apple's 3.9.
+- **The agent's own commands:** `AGENTS.md` and `CLAUDE.md` write tool commands as `python3 …`.
+  On macOS/Linux, run them as `venv/bin/python …`, on Windows as `venv/Scripts/python.exe …`.
+  Agent tool shells do not activate the venv, and system `python3` lacks the requirements: on
+  macOS it may be Apple's 3.9.
 - **You, in a terminal:** `source venv/bin/activate`, then `python` and `simplex` are the
   venv's.
 
-### What the repo's settings change in Claude Code
+### What the repo's hook and agent settings change
 
-The committed `.claude/settings.json` does three things in every Claude Code session started
-in this repo, on every platform:
+Both `.agents/` (Antigravity CLI) and `.claude/settings.json` (Claude Code) wire the same brain
+rules in every session started in this repo, on every platform:
 
+- **Antigravity CLI (`.agents/`).** `.agents/hooks.json` runs all 14 brain hooks across
+  `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop` via
+  `src/utils/agent_skills/antigravity_hooks.py` (cross-platform `cmd /c` on Windows, `sh -c` on
+  macOS/Linux). `.agents/skills.json` exposes `.claude/skills/` directly with zero duplication.
+  `simplex agents sync` generates `.agents/agents/*.md` from `.claude/agents/*.md` +
+  `.agents/model_map.json` (with local per-machine overrides in gitignored
+  `.agents/model_map.local.json`) and generates `.agents/rules/agents-overflow.md` (<24,000 B) so
+  `AGENTS.md` is never silently truncated.
 - **Agent guard.** A PreToolUse hook (`agent_guard.py`) refuses a subagent launch that sets
   its own model or effort, and a launch of an agent type that has no definition file
-  (`Explore`, `Plan` and `claude-code-guide` excepted). The refusal reads
+  (`Explore` and `Plan` excepted; definition files live under `.agents/agents/` and
+  `.claude/agents/`). The refusal reads
   `[agent-guard: refused launch of '<type>': no-definition-file]`: use a type the refusal
-  lists, or add a definition file for it under `.claude/agents/` or `~/.claude/agents/`.
-  A launch that names a report file Claude Code refuses a subagent to write (a `.md` name starting
-  with `report`, `summary`, `findings` or `analysis`, in the prompt or in a brief file it names) reads
-  `[agent-guard: refused launch of '<type>': report-name]`, and such a Write by a subagent reads
-  `[agent-guard: refused a write by '<type>' to a report name Claude Code refuses]`: rename the file
-  to the safe name the refusal gives (`out-` + the name) and launch again (SIMP-D1-196).
+  lists, or add a definition file for it.
+  A launch that names a report file blocked for subagents (a `.md` name starting with `report`,
+  `summary`, `findings` or `analysis`, in the prompt or in a brief file it names) reads
+  `[agent-guard: refused launch of '<type>': report-name]`: rename the file to the safe name the
+  refusal gives (`out-` + the name) and launch again (SIMP-D1-196).
   `venv/bin/simplex agents --refused` shows what was refused. Once several projects are
   generated (`simplex project use`), every session lists each project's `<project>--<name>`
-  agents and skills, and the guard refuses another project's: the refusal reads
-  `[agent-guard: refused skill '<project>--<name>': it belongs to project <project>, this session works in <other>]`
-  (`agent` for an agent; `this session has no project (branch mode)` in a branch-mode session,
-  which uses none). Start a session in that project (`simplex project use <project>`, then a fresh
-  `claude`; or `! simplex project use <project>` inside the open session, then `/clear`) to use it. A refused skill is not a launch, so `simplex agents` does not list it.
-- **Superpowers switched off.** The file sets `"superpowers@claude-plugins-official": false`:
-  the brain has its own delegated-work procedure, so that plugin's skills are missing in
-  sessions started here. Expected; nothing to fix.
+  agents and skills, and the guard refuses another project's: switch to that project
+  (`simplex project use <project>`, then start a fresh session; or in Claude Code,
+  `! simplex project use <project>` then `/clear`) to use it.
 - **Scratch folder.** Delegated work keeps its papers (briefs, reports, review diffs) in
   `<repo>/.work/<TICKET-ID>/`, inside the repository the ticket belongs to; `.work/` is in
   `.gitignore`, and a project needs the same line before its first folder is made (the tool
-  refuses otherwise and says so). The folder is created on first use, the settings allow
-  reads and edits under `~/projects/**/.work/`, and nothing cleans it. To put every folder
-  under one root instead, set `"work_dir": "<path>"` in `database/config.json`.
+  refuses otherwise and says so). The folder is created on first use, and nothing cleans it. To
+  put every folder under one root instead, set `"work_dir": "<path>"` in `database/config.json`.
+- **Claude Code-only plugin switch.** `.claude/settings.json` also disables
+  `"superpowers@claude-plugins-official": false` so that plugin does not collide with the brain's
+  delegated-work procedure if Claude Code is used.
 
 <a id="troubleshooting-macos--linux"></a>
 ### Troubleshooting
@@ -184,7 +192,7 @@ in this repo, on every platform:
 | `externally-managed-environment` from pip | PEP 668: system pip refuses installs | Never pip-install into system Python; use the venv (`bootstrap.sh` does) |
 | `setup_cron: 'crontab' not found` | minimal Linux without cron | Debian/Ubuntu `sudo apt install cron && sudo systemctl enable --now cron`; Fedora/Arch `cronie` + `crond`; re-run `scripts/setup_cron.sh` |
 | `WARN scheduled tasks not registered` | Windows: PowerShell or Task Scheduler refused (the lines above it say why) | fix that, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_windows_tasks.ps1` |
-| `ModuleNotFoundError: No module named 'yaml'` under a response | a hook ran system `python3` (`py` on Windows): no `venv/` yet, or an old checkout | run `scripts/bootstrap.sh`, restart Claude Code |
+| `ModuleNotFoundError: No module named 'yaml'` under a response | a hook ran system `python3` (`py` on Windows): no `venv/` yet, or an old checkout | run `scripts/bootstrap.sh`, restart your AI CLI |
 | cron jobs never write `logs/conversation_ingest.log` on macOS | the repo sits in a privacy-protected folder (`~/Documents`, `~/Desktop`, iCloud) that `cron` may not read | keep the repo outside those folders (e.g. `~/projects/`), or grant `/usr/sbin/cron` Full Disk Access |
 | `on master with uncommitted changes` | the branch switch would carry local edits | commit/stash them, or `--stay-on-branch` |
 | `projects.yaml already says machine: X` | re-run with a different ID | IDs are permanent per machine (ticket IDs depend on them); re-run with `--machine X` |
@@ -195,7 +203,10 @@ Remove the cron jobs: `scripts/setup_cron.sh --remove`. Show what would be insta
 `scripts/setup_cron.sh --print`. Windows: the remove line is in the header of
 `scripts/setup_windows_tasks.ps1`.
 
-Statusline (optional, not installed by `bootstrap.sh`): `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`. After pulling a change to the script, copy it again. PRIVACY.md says what it reads and sends. The Antigravity CLI (`agy`) has its own port, `scripts/agy_statusline.sh`: its live copy is `~/.gemini/antigravity-cli/statusline.sh`, copied again the same way after a pull.
+Statusline (optional, not installed by `bootstrap.sh`):
+- **Antigravity CLI (`agy`)**: `cp scripts/agy_statusline.sh ~/.gemini/antigravity-cli/statusline.sh`, then add `"statusLine": {"command": "bash ~/.gemini/antigravity-cli/statusline.sh"}` to `~/.gemini/antigravity-cli/settings.json`. Makes no network call.
+- **Claude Code (optional)**: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`.
+After pulling a change to either script, copy it again (`simplex doctor` flags drift). PRIVACY.md says what each reads and stores.
 
 Dashboard (optional, not installed by `bootstrap.sh`): `dashboard/bin/install` once, then `simplex-dashboard` starts the local browser dashboard over the brain's tickets, memory, checklists and history (`127.0.0.1:4317`, Ctrl-C stops it). It runs on the venv `bootstrap.sh` made and installs nothing into it. [dashboard/README.md](dashboard/README.md) has the steps and settings; PRIVACY.md says what it keeps.
 
@@ -205,7 +216,7 @@ Dashboard (optional, not installed by `bootstrap.sh`): `dashboard/bin/install` o
 
 A project is a separate repo the brain tracks, with its own ticket prefix and one ref file. Under the project layer
 (SIMP-D1-139) it has **no simplex_mind branch**: everything project-specific lives in the project's own repo, and
-`master` and `develop` stay project-free (CLAUDE.md guardrails).
+`master` and `develop` stay project-free (`AGENTS.md` / `CLAUDE.md` guardrails).
 
 **Step 0 — Ask for the project path** (e.g. `~/projects/my-project`) and read its existing
 `CLAUDE.md` / `AGENTS.md`, if any, before welcoming the user, so you know the project. A project's
@@ -253,21 +264,23 @@ Systems the project ships go in its `simplex-systems.md`, which the digest reads
 template; `ref_file` names it).
 
 > **Write it agent-agnostic.** `ref_file` is a single key, so this one file is read by *every*
-> agent: Claude Code, Codex, Cursor, Windsurf. The name is conventional, not functional; do
-> not create a second per-agent ref file, and note that nothing supports one.
+> agent: Antigravity CLI, Codex, Cursor, Windsurf, Hermes, Claude Code. The name is conventional,
+> not functional; do not create a second per-agent ref file, and note that nothing supports one.
 >
 > Put project **facts** here: paths, git rules and branch names, tech stack and versions,
 > engine/meta-file handling, ticket prefix, testing conventions. Those are true whichever agent
 > reads them.
 >
 > **If the project genuinely needs agent-specific workflow, fence it under a heading naming the
-> agent** (e.g. `## Claude Code only — subagent delegation`), so other agents skip it rather
+> agent** (e.g. `## Antigravity CLI only — ...` or `## Claude Code only — ...`), so other agents skip it rather
 > than attempting instructions for tools they lack. Unfenced agent-specific instructions are the
 > defect: an agent that cannot follow them will either fail trying or discard the whole file.
 
 **Step 8 — Its own agents, skills, hooks or MCP servers** (only when it needs them): a `simplex.yaml` in the project
 repo declares them (docs/project-layer-spec.md section 3); `simplex project use` generates them as
-`<project>--<name>`. Without one the project uses the brain's `project-implementer-<size>` (S, M or L, from the ticket).
+`<project>--<name>` (into both `.agents/agents/` and `.claude/agents/`, plus `.claude/skills/`
+which `.agents/skills.json` exposes automatically). Without one the project uses the brain's
+`project-implementer-<size>` (S, M or L, from the ticket).
 
 **Step 9 — Commit in the project's repo** with the line step 3 printed (native git there). Pushing follows the ref
 file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you push). The other values are
@@ -275,9 +288,9 @@ file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you pus
 that session) and `- Pushing: never (<reason>)` (nobody pushes it). The push guard denies an agent's push the line
 does not allow, and every force-push, delete, `--all` and push to a remote other than `origin`.
 
-**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a fresh `claude`; or, inside a
-running session, `! venv/bin/simplex project use my-project`, then `/clear` (a tab keeps its project across `/clear`,
-so the command run in another terminal changes only what new sessions start on).
+**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a fresh session
+(outside Claude Code and Hermes, the CLI tools follow the switch at once; in Claude Code, run
+`! venv/bin/simplex project use my-project` inside an open tab then `/clear`).
 
 **Step 11 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY` (warnings allowed); the
 new session's digest shows `Project: my-project` and `[ref-file: … injected — N lines]`.
@@ -318,6 +331,8 @@ Windows (Git Bash): the same lines with `py -3.12 -m venv venv` and `venv/Script
 
 ## Instruction files
 
-[`CLAUDE.md`](CLAUDE.md) (Claude Code) and [`AGENTS.md`](AGENTS.md) (Codex, Cursor, Windsurf) are the
-instruction files; the rule files in `docs/rules/` hold their detail. To use them elsewhere, copy the
-files whole. Do not paste sections of them into another document: a pasted copy drifts.
+[`AGENTS.md`](AGENTS.md) (CLI-agnostic: Antigravity CLI, Codex, Cursor, Windsurf, Hermes — with
+generated `.agents/rules/agents-overflow.md` for Antigravity) and [`CLAUDE.md`](CLAUDE.md) (Claude
+Code) are the instruction files; the rule files in `docs/rules/` hold their detail. To use them
+elsewhere, copy the files whole. Do not paste sections of them into another document: a pasted copy
+drifts.

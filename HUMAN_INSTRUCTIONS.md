@@ -9,20 +9,11 @@ This page is the quick start. See [README.md](README.md) for what it does and ho
 structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 
 > ### On Windows? Read this first.
-> **Install [Git for Windows](https://gitforwindows.org/) and use Git Bash as your shell.**
-> This is required, not a preference — it is what provides the bash environment the whole
-> system assumes:
+> **Install [Git for Windows](https://gitforwindows.org/) and use Git Bash for setup and bash commands.**
 >
-> - The hooks in `.claude/settings.json` declare `bash` as their shell and detect Windows by
->   matching `uname -s` against `MINGW*`/`MSYS*`/`CYGWIN*`. Without Git Bash they **cannot run
->   at all**, which silently disables every registered hook in Claude Code — conversation-history
->   ingest, memory recall, the session-start digest, the protocol
->   gate, the ticket-gate, the push guard, the pip guard, the rm guard, the agent guard, the private-data guard, the rule guard, evidence capture, the verify-gate,
->   the doctor line after brain work and the project relay (a project's own hooks). Nothing
->   errors — the features just never fire.
-> - Every command in these docs is bash syntax. `source venv/Scripts/activate` has no cmd or
->   PowerShell equivalent, so **any** agent (Codex, Cursor, Windsurf included) needs Git Bash
->   to follow them.
+> - The installer (`scripts/bootstrap.sh`) and bash commands in these docs use bash syntax (`source venv/Scripts/activate` has no cmd or PowerShell equivalent), so **every** CLI needs Git for Windows installed.
+> - **Antigravity CLI (`agy`)** runs its `.agents/hooks.json` hooks natively on Windows via `cmd /c` + `venv/Scripts/python.exe` (and falls back to `sh -c` on macOS/Linux).
+> - **Claude Code**, if you use it, requires Git Bash for its `.claude/settings.json` hooks; without Git Bash those hooks silently fail to fire.
 >
 > Install the [SETUP-WINDOWS.md](SETUP-WINDOWS.md) prerequisites (Git for Windows, Python from
 > python.org with the py launcher), then follow the steps below in Git Bash: the installer is the
@@ -39,7 +30,7 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
   (or the python.org installer). **Debian/Ubuntu:** also `sudo apt install python3-venv`
 - Git — **on Windows this must be [Git for Windows](https://gitforwindows.org/)**, and you
   should work in Git Bash (see the callout above for why)
-- An AI coding assistant (Claude Code, Codex, Cursor, Windsurf, or similar)
+- An AI coding CLI (Antigravity CLI, Codex, Cursor, Windsurf, Hermes, Claude Code, or similar)
 - cron (optional; Linux/macOS scheduled jobs — Step 4; Windows uses Task Scheduler)
 
 ## Step 1 — Clone simplex_mind
@@ -55,11 +46,11 @@ Afterwards you should have `~/projects/simplex_mind/` sitting beside `~/projects
 
 ## Step 2 — Initialize
 
-Open Claude Code **in the `simplex_mind` directory** and type `initialize`:
+Open your AI CLI (for example Antigravity CLI `agy`, or `claude`) **in the `simplex_mind` directory** and type `initialize`:
 
 ```bash
 cd ~/projects/simplex_mind
-claude            # then type: initialize
+agy               # or your AI CLI — then type: initialize
 ```
 
 The agent asks two questions — your machine ID (`L1` = laptop 1, `D1` = desktop 1; unique
@@ -70,11 +61,11 @@ CLI), writes `projects.yaml`, creates the databases, downloads the embedding mod
 scheduled jobs and runs the health check. Success ends with `RESULT: HEALTHY with N warning(s)` (Step 5 lists the warnings a new machine shows)
 and `simplex_mind is initialized on machine L1`.
 
-**Then quit Claude Code and start `claude` again in the repo.** The hooks and the session
+**Then restart your AI CLI in the repo.** The hooks and the session
 digest must start from the new state; after the restart the digest no longer says
 `ONBOARDING INCOMPLETE`.
 
-**Codex / Cursor / Windsurf, or no agent:** run the installer yourself (pick one line; in Git Bash
+**Hookless CLIs (Codex / Cursor / Windsurf), or manual install:** run the installer yourself (pick one line; in Git Bash
 on Windows) — it is idempotent, so re-running it repairs a half-finished setup:
 
 ```bash
@@ -99,13 +90,13 @@ can be added any time.
 
 ## Step 4 — Conversation history and weekly jobs
 
-**Claude Code: nothing to do.** Ingestion runs automatically via a Stop hook in
-`.claude/settings.json` after every response.
+**Antigravity CLI and Claude Code: nothing to do.** Ingestion runs automatically via the Stop hook
+(`.agents/hooks.json` / `.claude/settings.json`) after every response, capturing both Antigravity
+CLI and Claude Code transcripts.
 
-**Other agents: the cron job is required, not optional** — they have no hook system, so this is
-the only thing keeping your conversation history. Claude Code users may still want it as a
-safety net for crashed sessions. `bootstrap.sh` installs it unless you passed `--no-cron`; to
-add or change it later:
+**Other CLIs (Codex, Cursor, Windsurf): the scheduled job is required** — they have no hook system,
+and hooked CLIs still benefit from it as a safety net for crashed sessions. `bootstrap.sh` installs
+it unless you passed `--no-cron`; to add or change it later:
 
 ```bash
 # pick one:
@@ -134,10 +125,10 @@ With the venv active, from the `simplex_mind` directory:
 simplex doctor
 ```
 
-This runs a battery of health checks — databases, config, hooks, venv — and prints a
+This runs a battery of health checks — databases, config, hooks (`agy hooks` and `.claude` hooks), venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
 (exit 0). A fresh setup may warn `memory sweep: never run`
-(clears after the first weekly run), `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`) and `claude code: verified against <version>, installed <newer>` (your Claude Code is newer than the version the hooks and the ingester were last checked against).
+(clears after the first weekly run), `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`), or (if Claude Code is installed) `claude code: verified against <version>, installed <newer>`.
 
 Then see the digest your agent gets at session start:
 
@@ -168,10 +159,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only; it, or
   `simplex project use <other>`, is all leaving a project needs. `simplex project clean <name>` (or `--all`) removes
   generated files, only right before a `git checkout` of a brain branch and on your word; it refuses while a session
-  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. A tab (one running Claude Code) keeps its
-  project across `/clear`: to switch a tab, run the command inside it (`! simplex project use <name>`, or ask the
-  agent), then `/clear`. The same command in a separate terminal changes only what new sessions start on; a fresh
-  `claude` starts on the last project switched to, and a session with no project keeps none. In branch mode, `git checkout <branch>` switches projects as before; the way back to
+  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. Outside Claude Code and Hermes, the CLI tools follow a project switch immediately (start a fresh session to pick up the new project's digest, ref file, and generated agents/skills). In Claude Code, a tab keeps its project across `/clear` (run `! simplex project use <name>` inside it, then `/clear`). In branch mode, `git checkout <branch>` switches projects as before; the way back to
   it is `simplex project use --clear`, then on your word `simplex project clean --all`, then `git checkout <branch>`.
   `simplex project list` shows the setting and the registered projects with the active one
   starred. On `master` or `develop` with no setting, no project is active; a freshly
@@ -186,7 +174,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 - **Every task runs in one of four modes.** Quick is the default: the agent builds it, you try
   it, and your word in chat closes the ticket. Start a message with `careful:`, `debug:` or
   `talk:` (the word, then a colon) to change it; the footer of every reply names the mode in
-  use. CLAUDE.md, section Modes, has the rules.
+  use. `AGENTS.md` (and `CLAUDE.md`), section Modes, has the rules.
 - **In careful mode, when the agent changes something you use** (a command, the digest, a report), it hands
   you a checklist under `testing/<date>/` with `[ ]` boxes, exact commands and expected
   output. The agent runs the steps it can first; you do the rest, mark the boxes, paste what you saw, and send it back as
@@ -198,7 +186,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   checklist runner shows the marks the agent's pass left and lets you mark your own steps there
   instead of in the file (it writes the `<name>_reviewed.md` copy). `bootstrap.sh` does not
   install it; [dashboard/README.md](dashboard/README.md) has the steps.
-- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (the built-in `Explore`, `Plan` and `claude-code-guide` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done. The Superpowers plugin, if you have it, is switched off for sessions in this repo by `.claude/settings.json`.
+- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (under `.agents/agents/` or `.claude/agents/`; built-in `Explore` and `Plan` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
   with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or
@@ -220,8 +208,9 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   `venv/bin/python src/...` (or `python` with the venv active); on Windows run them as
   `venv/Scripts/python.exe src/...` (see [SETUP-WINDOWS.md](SETUP-WINDOWS.md))
 - simplex_mind is a **sibling** of your project repos — it does not go inside them
-- `CLAUDE.md` and `AGENTS.md` can coexist: the same tooling, worded for different agents.
-  Your agent reads whichever applies to it.
+- `AGENTS.md` and `CLAUDE.md` coexist: the same tooling and rules, read by whichever CLI you use
+  (Antigravity CLI also loads `.agents/rules/agents-overflow.md` automatically so `AGENTS.md` is
+  never truncated).
 
 ### Semantic memory search
 

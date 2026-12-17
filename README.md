@@ -16,7 +16,7 @@ Where the details live:
 
 | You want | Read |
 |---|---|
-| How the agent must work (the binding rules) | [CLAUDE.md](CLAUDE.md) (Claude Code), [AGENTS.md](AGENTS.md) (other agents), and the rule files they index in [docs/rules/](docs/rules/) |
+| How the agent must work (the binding rules) | [AGENTS.md](AGENTS.md) (Antigravity CLI, Codex, Cursor, Windsurf, Hermes), [CLAUDE.md](CLAUDE.md) (Claude Code), and the rule files they index in [docs/rules/](docs/rules/) |
 | Every tool, its file and its flags | [src/utils/agent_skills/manifest.md](src/utils/agent_skills/manifest.md) (look a tool up with `grep -F 'simplex backup' src/utils/agent_skills/manifest.md`) |
 | Install, onboarding, troubleshooting | [SETUP.md](SETUP.md), [SETUP-WINDOWS.md](SETUP-WINDOWS.md) |
 | The project layer (manifests, generated agents, switching) | [docs/project-layer-spec.md](docs/project-layer-spec.md) |
@@ -47,20 +47,19 @@ morning before saying hello. Inside are:
   mood. (hooks and guards)
 
 The AI is the helper, simplex_mind is the backpack, and the backpack is the part that
-remembers. You keep the backpack; you can swap helpers (Claude Code, Codex, Cursor, Hermes)
-and the next one puts on the same backpack.
+remembers. You keep the backpack; you can swap helpers (Antigravity CLI, Codex, Cursor, Windsurf,
+Hermes, Claude Code) and the next one puts on the same backpack.
 
 ## Architecture
 
 ```
 ~/projects/
 ├── simplex_mind/                 ← brain repo (your agent launches here, never inside a project)
-│   ├── CLAUDE.md / AGENTS.md     ← instructions for Claude Code / for every other agent
+│   ├── AGENTS.md / CLAUDE.md     ← binding agent instructions (CLI-agnostic / Claude Code)
 │   ├── docs/rules/               ← rule files with the detail, read before the work each one covers
 │   ├── projects.yaml             ← maps project names to paths (local, gitignored)
-│   ├── .claude/settings.json     ← hook registrations
-│   ├── .claude/agents/           ← subagent definitions: the only place a model or an effort is set
-│   ├── .claude/skills/           ← delegated-work, checklist-authoring, checklist-pass, pixelbrowse
+│   ├── .agents/                  ← Antigravity CLI wiring: hooks.json, skills.json, model_map.json, synced agents/ and rules/agents-overflow.md
+│   ├── .claude/                  ← shared role sources (agents/), skills (skills/), and Claude Code hook registrations (settings.json)
 │   ├── dashboard/                ← the browser dashboard (`simplex-dashboard`): server, built web app, capture extension
 │   ├── database/                 ← the brain's own data (tickets, memory, history, hook state)
 │   ├── src/utils/agent_skills/   ← the tools: one file per command or hook
@@ -84,11 +83,14 @@ touches the brain.
 
 ## Compatible agents
 
-| Agent | Instruction file | Hooks |
+`simplex_mind` is CLI-agnostic: the brain's tools, memory, tickets, and rules work with any AI coding CLI, and the harnesses below wire hooks and subagents automatically.
+
+| Agent | Instruction file | Hooks & subagents |
 |---|---|---|
-| Claude Code | `CLAUDE.md` | all of them, from `.claude/settings.json` |
-| Hermes | `AGENTS.md` | through adapters that live on the `develop-hermesTUI` branch |
-| Codex, Cursor, Windsurf, Copilot Workspace | `AGENTS.md` | none: the agent runs the tools itself |
+| Antigravity CLI (`agy`) | `AGENTS.md` + `.agents/rules/agents-overflow.md` | all 14 hooks via `.agents/hooks.json` (`antigravity_hooks.py`); skills via `.agents/skills.json`; subagents synced to `.agents/agents/` (`simplex agents sync`) |
+| Claude Code (`claude`) | `CLAUDE.md` | all hooks via `.claude/settings.json`; subagents in `.claude/agents/` |
+| Hermes | `AGENTS.md` | through adapters on the `develop-hermesTUI` branch |
+| Codex, Cursor, Windsurf, Copilot Workspace | `AGENTS.md` | none: the agent runs the `simplex` tools itself |
 
 ## How work runs: four modes
 
@@ -105,7 +107,7 @@ in use.
 
 The agent raises Quick to Careful on its own for four kinds of work only: a schema or
 migration change, a change to a hook or a guard, a merge to `master`, and deleting data or
-files that are not its own scratch. CLAUDE.md, section Modes, has the full rules.
+files that are not its own scratch. `AGENTS.md` (and `CLAUDE.md`), section Modes, has the full rules.
 
 ## What's included
 
@@ -128,22 +130,25 @@ files that are not its own scratch. CLAUDE.md, section Modes, has the full rules
   replays a decision, `simplex memory miss` logs a memory that should have been shown, and
   `simplex memory battery` / `simplex memory eval` compare recall settings on copies of the
   database (`memory eval judge` spends money).
-- **Conversation history**: every Claude Code transcript stored whole, with compact tool-call
-  rows and per-response token usage, ingested by a Stop hook and a 5-minute cron job; search,
-  session outlines and windows with `conversation_read.py`; `simplex cost` shows tokens per
-  session, agent and ticket.
+- **Conversation history**: every Antigravity CLI (`~/.gemini/antigravity-cli/brain/`) and
+  Claude Code (`~/.claude/projects/`) transcript stored whole, with compact tool-call rows and
+  per-response + subagent token usage, ingested by a Stop hook and a 5-minute scheduled job;
+  search, session outlines and windows with `conversation_read.py`; `simplex cost` shows tokens
+  per session, agent and ticket.
 - **Session digest**: at session start the agent gets the newest tickets, what waits on you,
   open findings, recent decisions, recent commits, a `RESUME:` line from the newest hand-over
-  note, and the active project's ref file. It fits Claude Code's 10,000-character hook limit;
-  `simplex digest` prints all of it.
+  note, and the active project's ref file. Sized to stay within CLI hook output caps (e.g.
+  10,000 characters); `simplex digest` prints all of it.
 - **Project layer**: `simplex project add` registers a project, `simplex project use <name>`
-  switches to it and generates its agents, skills and MCP servers from its `simplex.yaml`.
-  Each Claude Code tab keeps its own project across `/clear`; each Hermes session keeps its own
-  project too, and a switch inside it moves only that session. Projects can keep their
-  databases in their own git repo (`commit_db: true`, `simplex project db setup|pull|status`).
+  switches to it and generates its agents (for both `.agents/agents/` and `.claude/agents/`),
+  skills and MCP servers from its `simplex.yaml`. Outside Claude Code and Hermes, tools follow a
+  project switch at once; Claude Code tabs keep their own project across `/clear`; Hermes
+  sessions keep their own project and a switch inside one moves only that session. Projects can
+  keep their databases in their own git repo (`commit_db: true`, `simplex project db setup|pull|status`).
 - **Delegated work** (Careful mode): tickets sized S, M or L pick the implementer and reviewer
   variants; briefs, reports and diffs are files in `<repo>/.work/<TICKET-ID>/`;
-  `simplex review-package` writes the diff for a review; `simplex agents` lists every launch.
+  `simplex review-package` writes the diff for a review; `simplex agents sync` keeps Antigravity
+  `.agents/agents/` and `.agents/rules/agents-overflow.md` in sync; `simplex agents` lists every launch.
 - **Checklists** (Careful mode): `simplex checklist new` scaffolds a manual-test checklist, the
   agent runs every step it can and puts its marks in the dashboard runner
   (`simplex checklist marks`), you do the rest, `simplex checklist complete` closes the round.
@@ -177,17 +182,18 @@ files that are not its own scratch. CLAUDE.md, section Modes, has the full rules
 
 ## Hooks
 
-All registered in `.claude/settings.json`; nothing to run by hand.
+Registered for Antigravity CLI in `.agents/hooks.json` (via `src/utils/agent_skills/antigravity_hooks.py`)
+and for Claude Code in `.claude/settings.json`; nothing to run by hand.
 
-| Event | Hook | What it does |
+| Event (Antigravity / Claude Code) | Hook | What it does |
 |---|---|---|
 | SessionStart | `memory/session_digest.py` | the digest, the project's ref file, the greeting in the terminal |
-| UserPromptSubmit | `memory/protocol_gate.py` | mode switches (`[mode: careful - you typed it]`), and demands: memory writes, ref-file reads, branch and setting drift, hand-over notes; outside Talk mode it also puts the reading step in front of the agent on every prompt (`<reading-step>`: note the reading taken, and any other reading, on the ticket before the first change) |
-| UserPromptSubmit | `memory/memory_recall.py` | injects matching memories |
+| PreInvocation / UserPromptSubmit | `memory/protocol_gate.py` | mode switches (`[mode: careful - you typed it]`), and demands: memory writes, ref-file reads, branch and setting drift, hand-over notes; outside Talk mode it also puts the reading step in front of the agent on every prompt (`<reading-step>`: note the reading taken, and any other reading, on the ticket before the first change) |
+| PreInvocation / UserPromptSubmit | `memory/memory_recall.py` | injects matching memories |
 | PreToolUse | `tickets/pretooluse_gate.py` | warns once when an edit starts with no ticket touched this session (`[ticket-gate: ...]`) |
 | PreToolUse | `push_guard.py` | refuses pushes of brain branches other than `master`/`develop`, and risky pushes in project repos |
 | PreToolUse | `pip_guard.py` | refuses package installs into the brain's venv or outside any venv |
-| PreToolUse, PermissionRequest | `rm_guard.py` | refuses a delete Claude Code would stop to ask about; in bypass mode, any shell permission prompt |
+| PreToolUse (and PermissionRequest in Claude Code) | `rm_guard.py` | refuses destructive deletes without confirmation (and in Claude Code bypass mode, shell permission prompts) |
 | PreToolUse | `private_data_guard.py` | refuses a read, search, edit or shell command that names a project's private folder (`private_paths` in projects.yaml) |
 | PreToolUse | `rule_guard.py` | refuses a command, agent launch or checklist write a rule file in `docs/rules/` covers until that file is read whole (`[rule-guard: read <file> first]`) |
 | PreToolUse | `agent_guard.py` | refuses a subagent launch that sets its own model or effort, has no definition file, has the wrong size for its ticket, or belongs to another project; logs every launch |
@@ -195,23 +201,23 @@ All registered in `.claude/settings.json`; nothing to run by hand.
 | Stop | `verification_stop.py` | `[verify-gate: ...]` when code was edited and no test passed since |
 | Stop | `conversation/conversation_ingest.py` | stores the transcript |
 | Stop | `doctor_stop.py` | the doctor line after brain work |
-| six events | `project_relay/claude_code.py` | runs the active project's own hooks from its manifest; does nothing without one |
+| project hooks | `project_relay/` (`antigravity_hooks.py` / `claude_code.py`) | runs the active project's own hooks from its manifest; does nothing without one |
 
 ## Installation
 
 Full procedure and troubleshooting: [SETUP.md](SETUP.md). Native Windows: [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 
-Clone, open Claude Code in the repo, and type `initialize` (on Windows: in Git Bash, after the
-SETUP-WINDOWS.md prerequisites):
+Clone, open your AI CLI (for example `agy` or `claude`) in the repo, and type `initialize` (on
+Windows: in Git Bash, after the SETUP-WINDOWS.md prerequisites):
 
 ```bash
 git clone <repo-url> ~/projects/simplex_mind
 cd ~/projects/simplex_mind
-claude            # then type: initialize
+agy               # or your AI CLI — then type: initialize
 ```
 
-The agent asks two questions (machine id, cron jobs), runs `scripts/bootstrap.sh`, and asks you
-to restart Claude Code. Without an agent, run the installer yourself (pick one line):
+The agent asks two questions (machine id, scheduled jobs), runs `scripts/bootstrap.sh`, and asks you
+to restart your CLI session. Without an agent, run the installer yourself (pick one line):
 
 ```bash
 scripts/bootstrap.sh --machine L1                  # with cron jobs
@@ -240,9 +246,9 @@ Full agent-guided flow: [SETUP.md#add-a-project](SETUP.md#add-a-project).
    in the project's folder when missing. It makes no brain branch and no commit.
 2. Fill in the ref file with the project's facts. Add a `simplex.yaml` only when the project
    needs its own agents, skills, hooks or MCP servers (spec, section 3).
-3. Switch it on: `simplex project use <name>`, then start a fresh `claude`. In an open tab, run
-   `! simplex project use <name>` inside it, then `/clear`; run in another terminal, the
-   command changes only what new sessions start on.
+3. Switch it on: `simplex project use <name>`, then start a fresh session (outside Claude Code and
+   Hermes, the CLI tools follow the switch immediately; in an open Claude Code tab, run
+   `! simplex project use <name>` then `/clear`).
 4. Commit the new files in the project's own repo (`project add` prints the line).
 
 An existing project on a new machine: clone its repo, then run the same `project add` with its
@@ -252,8 +258,8 @@ To leave a project: `simplex project use --clear` or `simplex project use <other
 
 **Ref files are agent-agnostic.** A project has exactly one instruction file, its ref file, and
 every agent reads it. It holds project **facts** (paths, git rules, tech stack, testing
-conventions). Anything only one agent can follow is fenced under a heading that names the agent,
-such as `## Claude Code only: subagent delegation`, so other agents skip it.
+conventions). Anything only one CLI can follow is fenced under a heading that names that CLI,
+such as `## Antigravity CLI only: ...` or `## Claude Code only: ...`, so other agents skip it.
 
 ## Configuration
 
@@ -292,6 +298,7 @@ its git repo), `private_paths:` (folders, relative to `path`, that no agent tool
 src/simplex_cli/cli.py           # the `simplex` command: a thin dispatcher over the tools
 src/utils/agent_skills/
 ├── manifest.md                  # the inventory of every tool: look it up here
+├── antigravity_hooks.py, antigravity_agents.py # Antigravity CLI hook adapter; agent & overflow-rule sync (`simplex agents sync`)
 ├── doctor.py, doctor_stop.py    # health checks; the Stop-hook doctor line
 ├── local_ci.py                  # simplex ci
 ├── git_commit.py                # brain commits (refuses a new file nothing uses); merge-master (develop to master, strips testing/)

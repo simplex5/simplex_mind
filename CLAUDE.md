@@ -1,5 +1,7 @@
 # CLAUDE.md — simplex_mind Brain
 
+> Claude Code copy of the CLI-agnostic rules in `AGENTS.md`. Keep both files in sync.
+
 > Run every tool with the venv: `venv/Scripts/python.exe` and `venv/Scripts/simplex.exe` on
 > Windows, `venv/bin/python` and `venv/bin/simplex` elsewhere. Examples below say `python3` and
 > `simplex`; read them as the venv's. System Python lacks the requirements. No `venv/` means the
@@ -427,8 +429,9 @@ Careful mode only: it applies to a ticket that carries a size. In Quick you buil
 - No piece starts until the previous one is built, reviewed, fixed and committed.
 
 **For every agent you launch, in any mode:**
-- Model and effort are set only in `.claude/agents/*.md`. Never pass them at launch. Never `xhigh`
-  or `max`. A headless `claude -p` run names both (a checklist pass: `--model opus --effort low`).
+- Model and effort are set only in the agent definition files (`.claude/agents/*.md`, synced to
+  `.agents/agents/*.md` via `.agents/model_map.json`). Never pass them at launch. Never `xhigh` or
+  `max`. A headless `claude -p` run names both (a checklist pass: `--model opus --effort low`).
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
   the ticket; a deferred finding is a finding; a ruling made for the user is a memory (`--type
@@ -574,9 +577,9 @@ These work on simplex_mind's repo only; a project repo takes native git.
   its `simplex.yaml`, its PRD.
 - **`master` and `develop` are the only brain branches pushed, and both stay project-free.** Never
   merge a project branch into them or let a project registration land on them.
-- **The statusline script** has two copies, `scripts/statusline.sh` and `~/.claude/statusline.sh`;
-  an edit to either is copied to the other. The Antigravity CLI port is `scripts/agy_statusline.sh`
-  (live copy `~/.gemini/antigravity-cli/statusline.sh`).
+- **The statusline scripts** each stay in sync with their live copy: `scripts/agy_statusline.sh`
+  <-> `~/.gemini/antigravity-cli/statusline.sh` (Antigravity CLI) and `scripts/statusline.sh` <->
+  `~/.claude/statusline.sh` (Claude Code); an edit to either side is copied to the other.
 - **After every `git pull` that brings major changes into master:** offer to update project
   branches, and always ask the user which ones. Never merge into a project branch unprompted.
 

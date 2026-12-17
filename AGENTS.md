@@ -1,7 +1,7 @@
 # AGENTS.md — simplex_mind Brain (Agent Instructions)
 
-> For Codex, Cursor, Windsurf and similar agents. The same rules as CLAUDE.md, in
-> agent-agnostic words.
+> CLI-agnostic agent instructions for Antigravity CLI, Codex, Cursor, Windsurf, Hermes, and
+> similar agents (mirrored in CLAUDE.md for Claude Code).
 
 > Run every tool with the venv: `venv/Scripts/python.exe` and `venv/Scripts/simplex.exe` on
 > Windows, `venv/bin/python` and `venv/bin/simplex` elsewhere. Examples below say `python3` and
@@ -50,12 +50,10 @@ time. Per step: what it does in plain language, the exact command, what success 
 like. Wait for the user to confirm the result before the next step.
 
 Work left running when a turn ends: wait on the job's process id or on a done-marker the job
-writes, never on a name search (`pgrep -f` matches the waiting command itself). Unattended work
-always has a second, timed wake-up that depends on no job (in Claude Code: a background shell command
-`sleep <seconds>; echo "<what to check>"` started with the job and stopped when the job reports;
-ScheduleWakeup is for `/loop` only). A job that reports done is checked by what it left (the files,
-the records), never by its word: an agent can end cleanly with its work refused by a guard and
-parked somewhere else.
+writes, never on a name search (`pgrep -f` matches the waiting command itself). Unattended work always has a second, timed wake-up that depends on no job (use the runtime's
+timer/schedule tool, or a background shell timer stopped when the job reports). A job that reports
+done is checked by what it left (the files, the records), never by its word: an agent can end
+cleanly with its work refused by a guard and parked somewhere else.
 
 The user refers to a past conversation that is not in context: search conversation history first
 (Conversation History). Never search the repo to guess what they meant. No record there is a
@@ -443,8 +441,9 @@ it; the rest of this section does not apply, except Tests.
 - No piece starts until the previous one is built, reviewed, fixed and committed.
 
 **For every agent you launch, in any mode:**
-- Model and effort are set only in `.claude/agents/*.md`. Never pass them at launch. Never `xhigh`
-  or `max`. A headless `claude -p` run names both (a checklist pass: `--model opus --effort low`).
+- Model and effort are set only in the agent definition files (`.agents/agents/*.md`, synced from
+  `.claude/agents/*.md` and `.agents/model_map.json`). Never pass them at launch. Never `xhigh` or
+  `max`. A headless `claude -p` run names both (a checklist pass: `--model opus --effort low`).
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
   the ticket; a deferred finding is a finding; a ruling made for the user is a memory (`--type
@@ -476,7 +475,7 @@ python3 src/utils/agent_skills/conversation/conversation_read.py --action list-s
 python3 src/utils/agent_skills/conversation/conversation_read.py --action search --query "..."
 ```
 
-Claude Code and Antigravity CLI sessions are recorded. What is decided in another agent goes to memory.db or a ticket.
+Antigravity CLI and Claude Code sessions are recorded. What is decided in another agent goes to memory.db or a ticket.
 
 Reading one session, token stats, purging: rule 510.
 
@@ -593,9 +592,9 @@ These work on simplex_mind's repo only; a project repo takes native git.
   its `simplex.yaml`, its PRD.
 - **`master` and `develop` are the only brain branches pushed, and both stay project-free.** Never
   merge a project branch into them or let a project registration land on them.
-- **The statusline script** has two copies, `scripts/statusline.sh` and `~/.claude/statusline.sh`;
-  an edit to either is copied to the other. The Antigravity CLI port is `scripts/agy_statusline.sh`
-  (live copy `~/.gemini/antigravity-cli/statusline.sh`).
+- **The statusline scripts** each stay in sync with their live copy: `scripts/agy_statusline.sh`
+  <-> `~/.gemini/antigravity-cli/statusline.sh` (Antigravity CLI) and `scripts/statusline.sh` <->
+  `~/.claude/statusline.sh` (Claude Code); an edit to either side is copied to the other.
 - **After every `git pull` that brings major changes into master:** offer to update project
   branches, and always ask the user which ones. Never merge into a project branch unprompted.
 
