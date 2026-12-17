@@ -22,6 +22,7 @@
     {"path": ".env.example", "reason": "template for the optional .env that _common.load_dotenv_if_available reads", "review_by": "2027-05-31"},
     {"path": "src/utils/agent_skills/agent_office/bundle_info.py", "reason": "the office bundle's staleness check; tests/test_agent_office_server.py runs it in simplex ci", "review_by": "2027-11-30"},
     {"path": "scripts/agy_statusline.sh", "reason": "reference copy of the user's Antigravity CLI statusline (~/.gemini/antigravity-cli/statusline.sh); tested by tests/test_agy_statusline.py in CI", "review_by": "2027-12-31"},
+    {"path": ".agents/skills.json", "reason": "Antigravity CLI skill discovery config pointing at .claude/skills (SIMP-D2-278)", "review_by": "2028-12-31"},
     {"path": "docs/handover/2026-12-07-memory-refile-other-machines.md", "reason": "hand-over from the Mac to the other machines: how each re-sorts its own memory tree (SIMP-L3-090); archive once every machine has done it", "review_by": "2027-03-31"}
   ]
 }

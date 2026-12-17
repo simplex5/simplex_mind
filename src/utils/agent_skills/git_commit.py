@@ -93,6 +93,7 @@ FRAMEWORK_FILES = [
     "pyproject.toml",
     ".claude/settings.json",
     ".agents/model_map.json",
+    ".agents/skills.json",
     ".gitignore",
     "README.md",
     "database/ARCHITECTURE.md",

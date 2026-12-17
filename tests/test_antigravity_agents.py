@@ -306,3 +306,15 @@ def test_repo_agents_overflow_rules_in_sync_and_cover_tail():
         combined += text
     for required in ("## Conversation History", "## Response Summary", "## Git Maintenance", "## Guardrails"):
         assert required in combined, f"overflow rules missing {required!r}"
+
+
+def test_repo_antigravity_skills_config_points_to_claude_skills():
+    """CI guard (SIMP-D2-278): .agents/skills.json exposes .claude/skills to Antigravity CLI."""
+    cfg_path = REPO / ".agents" / "skills.json"
+    assert cfg_path.is_file(), ".agents/skills.json missing"
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    entries = data.get("entries")
+    assert isinstance(entries, list) and any(
+        isinstance(e, dict) and e.get("path") == ".claude/skills" for e in entries
+    ), ".agents/skills.json must declare entry path '.claude/skills'"
+    assert (REPO / ".claude" / "skills").is_dir()
