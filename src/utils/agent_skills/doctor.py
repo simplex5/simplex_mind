@@ -1347,6 +1347,30 @@ def check_statusline(root: Path) -> dict:
                    "(an edit made in the live copy goes the other way and is committed)")
 
 
+def check_agy_statusline(root: Path) -> dict:
+    """The live Antigravity CLI statusline ~/.gemini/antigravity-cli/statusline.sh
+    against scripts/agy_statusline.sh (SIMP-D2-275), CRLF normalized to LF.
+    Optional, so never FAIL and OK when not installed."""
+    name = "agy statusline"
+    repo = root / "scripts" / "agy_statusline.sh"
+    live = Path.home() / ".gemini" / "antigravity-cli" / "statusline.sh"
+    if not live.is_file():
+        return _result(name, OK, "not installed (optional)")
+    if not repo.is_file():
+        return _result(name, OK, "scripts/agy_statusline.sh not on this branch: nothing to compare")
+    try:
+        same = live.read_bytes().replace(b"\r\n", b"\n") == repo.read_bytes().replace(b"\r\n", b"\n")
+    except OSError as e:
+        return _result(name, WARN, f"cannot read the agy statusline copies ({type(e).__name__}: {e})",
+                       "check the permissions of ~/.gemini/antigravity-cli/statusline.sh and scripts/agy_statusline.sh")
+    if same:
+        return _result(name, OK, "~/.gemini/antigravity-cli/statusline.sh matches scripts/agy_statusline.sh")
+    return _result(name, WARN, "~/.gemini/antigravity-cli/statusline.sh differs from scripts/agy_statusline.sh",
+                   "copy the one you want over the other: cp scripts/agy_statusline.sh "
+                   "~/.gemini/antigravity-cli/statusline.sh (an edit made in the live copy goes the other way "
+                   "and is committed)")
+
+
 def _tree_upkeep_state(root: Path) -> dict:
     """The memory tree upkeep's own record (SIMP-D1-147), written by every
     real memory_tree_backfill.maintain run: {"tree_maintain": {at, summary,
@@ -1658,6 +1682,7 @@ CHECKS = [
     check_project_db_git,
     check_master_develop_only,
     check_pixelbrowse,
+    check_agy_statusline,
 ]
 
 

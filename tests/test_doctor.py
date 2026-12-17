@@ -870,7 +870,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 38   # SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert len(doctor.CHECKS) == 39   # SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 
@@ -1525,6 +1525,27 @@ def test_statusline_unreadable_copy_warns_and_never_fails(fake_repo, home, monke
     res = doctor.check_statusline(root)
     assert (res["level"], res["detail"]) == (
         doctor.WARN, "cannot read the statusline copies (PermissionError: denied)")
+
+
+def test_agy_statusline_states(fake_repo, home):
+    root = fake_repo()
+    assert doctor.check_agy_statusline(root)["level"] == doctor.OK
+
+    live = home / ".gemini" / "antigravity-cli" / "statusline.sh"
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_bytes(b"#!/bin/sh\necho agy\n")
+    assert doctor.check_agy_statusline(root)["level"] == doctor.OK
+
+    repo = root / "scripts" / "agy_statusline.sh"
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    repo.write_bytes(b"#!/bin/sh\r\necho agy\r\n")  # CRLF normalized to LF
+    ok = doctor.check_agy_statusline(root)
+    assert ok["level"] == doctor.OK and "matches" in ok["detail"]
+
+    live.write_bytes(b"#!/bin/sh\necho drifted\n")
+    warn = doctor.check_agy_statusline(root)
+    assert warn["level"] == doctor.WARN and "differs" in warn["detail"]
+    assert "agy_statusline.sh" in warn["remedy"]
 
 
 # check_memory_tree (tree_status: memory_tree.py)

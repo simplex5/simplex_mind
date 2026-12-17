@@ -309,7 +309,7 @@ KEYWORD_NOISE = frozenset((
     'command', 'commands', 'args', 'stdout', 'stderr', 'caveat', 'local',
     'message', 'messages', 'name', 'user', 'tool', 'output', 'input',
 ))
-EDIT_TOOL_RE = re.compile(r'^\[tool_use: (?:Edit|Write|MultiEdit|NotebookEdit)\] '
+EDIT_TOOL_RE = re.compile(r'^\[tool_use: (?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file)\] '
                           r'(?:file_path|notebook_path): (\S+)')
 HEADER_PROMPT_CHARS = 200
 HEADER_MAX_TICKETS = 12

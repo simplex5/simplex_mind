@@ -40,12 +40,12 @@ simplex cost [--session <ID> | --ticket <ID>]                                   
 ## Ingest and purge
 
 ```bash
-python3 src/utils/agent_skills/conversation/conversation_ingest.py   # by hand; reads ~/.claude/projects/*/ for every registered project
+python3 src/utils/agent_skills/conversation/conversation_ingest.py   # by hand; reads ~/.claude/projects/*/ for every registered project plus ~/.gemini/antigravity-cli/brain/
 python3 src/utils/agent_skills/conversation/conversation_purge.py --older-than 90 --dry-run   # preview; --yes deletes; token figures are kept by default
 ```
 
 - A forced ingest re-reads every transcript still on disk, so a purged session comes back unless its
   JSONL file was deleted first (PRIVACY.md).
 - Take a backup (`simplex backup`) before any purge: without one a purge cannot be undone.
-- Only Claude Code transcripts are ingested. What a session in another agent decides reaches memory.db
+- Claude Code and Antigravity CLI transcripts are ingested (SIMP-D2-275). What a session in another agent decides reaches memory.db
   and tickets only by being written there.

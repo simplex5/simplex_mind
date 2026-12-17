@@ -473,7 +473,7 @@ python3 src/utils/agent_skills/conversation/conversation_read.py --action list-s
 python3 src/utils/agent_skills/conversation/conversation_read.py --action search --query "..."
 ```
 
-Only Claude Code sessions are recorded. What is decided in yours goes to memory.db or a ticket.
+Claude Code and Antigravity CLI sessions are recorded. What is decided in another agent goes to memory.db or a ticket.
 
 Reading one session, token stats, purging: rule 510.
 
