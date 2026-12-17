@@ -54,7 +54,7 @@ code (a different branch runs different code; verify after the merge, not before
           ".agents/agents/implementer-m.md": "flash",
           ".agents/agents/implementer-s.md": "flash_lite",
           ".agents/agents/scribe.md": "flash_lite",
-          ".agents/agents/neo.md": "inherit",
+          ".agents/agents/<host>.md": "inherit",
       }
       for rel, want in checks.items():
           head = pathlib.Path(rel).read_text(encoding="utf-8").split("\n---\n", 1)[0].removeprefix("---\n")
@@ -64,7 +64,7 @@ code (a different branch runs different code; verify after the merge, not before
       print("ALL_MATCH")
       PY
       ```
-      Pass: prints each role with its expected tier (`implementer-l` `inherit`, `implementer-m` `flash`, `implementer-s` `flash_lite`, `scribe` `flash_lite`, `neo` `inherit`) followed by `ALL_MATCH`. <!-- src: .agents/model_map.json -->
+      Pass: prints each role with its expected tier (`implementer-l` `inherit`, `implementer-m` `flash`, `implementer-s` `flash_lite`, `scribe` `flash_lite`, `<host>` `inherit`) followed by `ALL_MATCH`. <!-- src: .agents/model_map.json -->
       Fail: `AssertionError` or wrong tier printed.
 
 - [ ] **A5. Doctor confirms all 8 generated path patterns (including `.agents/agents/*--*.md` and `.agents/model_map.local.json`) are ignored by `.gitignore`.**
