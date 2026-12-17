@@ -33,6 +33,8 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     # A Hermes terminal sets HERMES_SESSION_ID; the resolver then answers from that
     # session's record alone (SIMP-D1-260). Tests that need it set it themselves.
     monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    # Isolate HERMES_HOME so no test ever reads ~/.hermes (SIMP-D1-319).
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated-hermes"))
     # The active-project setting, its shell export and the session pin (SIMP-D1-121):
     # a machine with active_project set in its live database/config.json, or a shell
     # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does. Every other
@@ -129,6 +131,21 @@ def _no_fsmonitor_daemons():
     mp.setenv(f"GIT_CONFIG_KEY_{n}", "core.fsmonitor")
     mp.setenv(f"GIT_CONFIG_VALUE_{n}", "false")
     mp.setenv("GIT_CONFIG_COUNT", str(n + 1))
+    yield
+    mp.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_session_env(tmp_path_factory):
+    """Module/session-scoped fixtures (e.g. test_agent_bench.template) run before
+    function-scoped _isolate_live_dbs, so strip live session/project env vars and
+    isolate HERMES_HOME for the whole pytest session too (SIMP-D1-319)."""
+    mp = pytest.MonkeyPatch()
+    for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "HERMES_SESSION_ID", "CLAUDE_ENV_FILE"):
+        mp.delenv(key, raising=False)
+    for name in [n for n in os.environ if n.startswith("SIMPLEX_")]:
+        mp.delenv(name, raising=False)
+    mp.setenv("HERMES_HOME", str(tmp_path_factory.mktemp("isolated-hermes-session")))
     yield
     mp.undo()
 

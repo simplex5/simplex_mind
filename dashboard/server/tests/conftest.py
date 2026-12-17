@@ -163,12 +163,18 @@ def tmp_brain(tmp_path, monkeypatch) -> TmpBrain:
     projects_yaml.write_text("machine: T9\nprojects: {}\n")
 
     pr = modules["project_resolver"]
+    for key in ("HERMES_SESSION_ID", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "SIMPLEX_PROJECT"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(pr, "_PROJECTS_YAML", projects_yaml)
     monkeypatch.setattr(pr, "_REPO_ROOT", root)
     monkeypatch.setattr(pr, "_SIMPLEX_MIND_ENTRY", {**pr._SIMPLEX_MIND_ENTRY, "path": str(root)})
     monkeypatch.setattr(pr, "_projects_cache", None)
     monkeypatch.setattr(pr, "_machine_cache", ...)
     monkeypatch.setattr(pr, "_branch_cache", ...)
+    monkeypatch.setattr(pr, "_session_id", None)
+    monkeypatch.setattr(pr, "_stamp_cache", ...)
+    monkeypatch.setattr(pr, "_no_stamp_logged", False)
+    monkeypatch.setattr(pr, "_no_hermes_logged", False)
     # every loaded copy of a module holding a database path, whatever name it was loaded by
     for mod in list(sys.modules.values()):
         source = (getattr(mod, "__file__", None) or "").replace("\\", "/")

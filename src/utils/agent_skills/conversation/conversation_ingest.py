@@ -1448,7 +1448,10 @@ def main():
                              'and never exit nonzero; replaces shell redirection so hook commands '
                              'stay portable across Linux and Windows (SIMP-D1-051)')
 
+    hermes = __import__("hermes_cli").Seam(sys.modules[__name__], parser)  # hermes-seam (SIMP-D1-246)
     args = parser.parse_args()
+    if hermes.handled(args):  # hermes-seam (SIMP-D1-246)
+        return  # hermes-seam (SIMP-D1-246)
 
     if args.log:
         import datetime
@@ -1466,8 +1469,10 @@ def main():
             for warn in (unresolved_warning(result), subagent_warning(result)):
                 if warn:
                     line += f" {warn}"
+            line = hermes.claude_log_line(args, line, stamp, result)  # hermes-seam (SIMP-D1-246)
         except Exception:
             line = f"{stamp} EXCEPTION:\n{traceback.format_exc()}"
+        line = hermes.log_line(args, line)  # hermes-seam (SIMP-D1-246)
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(log_path, 'a', encoding='utf-8') as f:
@@ -1498,6 +1503,8 @@ def main():
         if warn:
             print(warn, file=sys.stderr)
 
+    if hermes.finished(args, result):  # hermes-seam (SIMP-D1-246)
+        return  # hermes-seam (SIMP-D1-246)
     if 'error' in result:
         print(f"ERROR: {result['error']}", file=sys.stderr)
         sys.exit(1)
@@ -1515,6 +1522,7 @@ def main():
     if not args.dry_run and result['files_processed'] > 0:
         print("\nPost-ingest stats:")
         show_stats()
+    hermes.run(args)  # hermes-seam (SIMP-D1-246)
 
 
 if __name__ == "__main__":

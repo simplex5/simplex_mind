@@ -71,6 +71,8 @@ FRAMEWORK_DIRS = [
     ".claude/skills/",
     ".agents/agents/",
     ".agents/rules/",
+    ".hermes/skills/",
+    ".hermes/agents/",
     # Manual-test checklists (SIMP-D2-080): committed on develop, stripped
     # from master by `merge-master` — see cmd_merge_master.
     "testing/",
@@ -95,6 +97,7 @@ FRAMEWORK_FILES = [
     ".agents/model_map.json",
     ".agents/skills.json",
     ".agents/hooks.json",
+    ".hermes/model_map.json",
     ".gitignore",
     "README.md",
     "database/ARCHITECTURE.md",
@@ -106,7 +109,7 @@ FRAMEWORK_FILES = [
 
 
 # Files `simplex project use` generates (docs/project-layer-spec.md section 7):
-# git-ignored, never staged by this tool, refused by the commit guard. The seven
+# git-ignored, never staged by this tool, refused by the commit guard. The ten
 # .gitignore patterns, with .gitignore's meaning (`.mcp.json` has no slash, so it
 # matches at any depth; `*` never crosses a `/`); _is_generated() matches them.
 # Not as `:(exclude)` pathspecs on `git add`: git rejects those when they name an
@@ -119,6 +122,9 @@ GENERATED_PATTERNS = [
     ".agents/agents/*--*.md",
     ".agents/model_map.local.json",
     ".claude/skills/*--*/",
+    ".hermes/agents/*--*.md",
+    ".hermes/skills/*--*/",
+    ".hermes/model_map.local.json",
     "database/generated.json",
 ]
 
@@ -249,20 +255,21 @@ def _collect_framework_paths() -> list[str]:
 
 def _is_generated(path: str) -> bool:
     """True when `path` (repo-relative, file or directory) matches one of the
-    seven GENERATED_PATTERNS. Case-insensitive: on Windows and macOS a
+    ten GENERATED_PATTERNS. Case-insensitive: on Windows and macOS a
     differently cased spelling names the same file."""
     p = path.replace("\\", "/").lower()
     while p.startswith("./"):
         p = p[2:]
     p = p.rstrip("/")
     parts = p.split("/")
-    if p in (".claude/settings.local.json", ".agents/model_map.local.json", "database/generated.json"):
+    if p in (".claude/settings.local.json", ".agents/model_map.local.json",
+             ".hermes/model_map.local.json", "database/generated.json"):
         return True
     if parts[-1] == ".mcp.json":
         return True
-    if len(parts) == 3 and parts[:2] in ([".claude", "agents"], [".agents", "agents"]):
+    if len(parts) == 3 and parts[:2] in ([".claude", "agents"], [".agents", "agents"], [".hermes", "agents"]):
         return fnmatchcase(parts[2], "*--*.md")
-    if len(parts) >= 3 and parts[:2] == [".claude", "skills"]:
+    if len(parts) >= 3 and parts[:2] in ([".claude", "skills"], [".hermes", "skills"]):
         return fnmatchcase(parts[2], "*--*")
     return False
 

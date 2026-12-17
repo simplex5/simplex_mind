@@ -1675,6 +1675,16 @@ def check_pixelbrowse(root: Path) -> dict:
     return _result("pixelbrowse", OK if ready else INFO, detail)
 
 
+def check_hermes(root: Path) -> list:
+    """Optional Hermes CLI runtime wiring (SIMP-D1-319): OK when not wired, else
+    hermes hooks, hermes relay, hermes settings, hermes plugin, hermes widget."""
+    try:
+        from .hermes_bridge import doctor_checks
+    except ImportError:
+        from hermes_bridge import doctor_checks
+    return doctor_checks.check_hermes(sys.modules[__name__], root)
+
+
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
@@ -1716,6 +1726,7 @@ CHECKS = [
     check_pixelbrowse,
     check_agy_statusline,
     check_agy_hooks,
+    check_hermes,
 ]
 
 

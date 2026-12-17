@@ -843,6 +843,9 @@ class Graph:
         return reached, parent, doc_named
 
 
+Graph = __import__("hermes_bridge.sweep_roots", globals(), None, ["*"], 1 if __package__ else 0).hermes_graph(Graph)  # hermes-seam (SIMP-D1-246): the Hermes roots (SIMP-D1-271)
+
+
 def _classify(graph: Graph, keep: dict, only: set = None) -> list:
     """unreached / doc-only / test-only for every tracked file (or for the
     files in `only`), before keeps."""

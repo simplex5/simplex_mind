@@ -7,12 +7,14 @@
     {"path": "testing/", "reason": "manual-test checklists, owned by checklist_new/complete/audit; develop only"},
     {"path": "scripts/stress/", "reason": "the stress-test kit, run by hand, SIMP-D2-227"},
     {"path": ".agents/agents/", "reason": "generated Antigravity CLI subagent definitions, synced from .claude/agents/ by simplex agents sync (SIMP-D2-272)"},
-    {"path": ".agents/rules/", "reason": "generated Antigravity CLI rule overflow chunks from AGENTS.md, synced by simplex agents sync (SIMP-D2-277)"}
+    {"path": ".agents/rules/", "reason": "generated Antigravity CLI rule overflow chunks from AGENTS.md, synced by simplex agents sync (SIMP-D2-277)"},
+    {"path": ".hermes/agents/", "reason": "Hermes subagent role definitions, synced from .claude/agents/ (SIMP-D1-319)"}
   ],
   "runtime": [
     "venv/", ".pytest_cache/", ".ruff_cache/", ".tmp/", ".work/", "logs/", "database/", "projects.yaml",
     ".mcp.json", ".claude/settings.local.json", ".claude/scheduled_tasks.lock", "**/__pycache__/",
     ".claude/agents/*--*", ".agents/agents/*--*", ".agents/model_map.local.json", ".claude/skills/*--*",
+    ".hermes/agents/*--*", ".hermes/skills/*--*", ".hermes/model_map.local.json",
     ".venv/", "env/", "ENV/", "**/.env", "**/.env.local", "**/.env.*.local", ".coverage",
     ".idea/", ".vscode/", "office/node_modules/", "dashboard/web/node_modules", "dashboard/data/", "dashboard/database/", "testing/**/evidence/",
     "**/*.egg-info/", "**/.DS_Store", "**/Thumbs.db", "**/*.swp", "**/*.swo", "**/*~", "**/*.py[cod]"

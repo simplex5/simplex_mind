@@ -1,0 +1,5 @@
+name: simplex
+version: 1.0.0
+description: "simplex_mind brain roles for delegate_task: a task names its role in the task parameter agent (.hermes/agents/<role>.md) and runs on that role's model, provider and reasoning effort over the delegation default route; a task with no agent takes the default route, an unknown role is refused (SIMP-D1-249)."
+author: simplex_mind
+kind: backend

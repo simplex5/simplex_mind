@@ -480,10 +480,10 @@ def test_generated_file_swept_in_on_a_repo_without_commits_is_unstaged(tmp_path,
 
 
 def test_gitignore_carries_every_generated_pattern():
-    """The repo's own .gitignore and the tool's list stay the same seven lines."""
+    """The repo's own .gitignore and the tool's list stay the same ten lines."""
     lines = (git_commit._PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert all(pattern in lines for pattern in git_commit.GENERATED_PATTERNS)
-    assert len(git_commit.GENERATED_PATTERNS) == 7
+    assert len(git_commit.GENERATED_PATTERNS) == 10
 
 
 # ── piece 3 (finding F10, ruling R10): a project's own branch ────────────────

@@ -52,8 +52,14 @@ logs/
 # Note: database/memory/* above keeps every queue, cache and state file there machine-local
 # (distiller and sweep queues, memory tree state) — never shared.
 
-# Hermes CLI-driven simplex_mind variant: separate project scope, never on master/develop
-.hermes/
+# Hermes CLI runtime files: skills, agents and model_map are tracked; generated/local state stays ignored
+.hermes/*
+!.hermes/skills/
+!.hermes/agents/
+!.hermes/model_map.json
+.hermes/agents/*--*.md
+.hermes/skills/*--*/
+.hermes/model_map.local.json
 
 # Manual-test checklists live in testing/ on develop only (stripped from master by
 # git_commit.py merge-master). Screenshot evidence never leaves the machine.
