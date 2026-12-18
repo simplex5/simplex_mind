@@ -103,7 +103,7 @@ export const AGENT_CONFIGS: Record<string, AgentConfig> = {
   'verifier':              { color: '#ffa726', emoji: '✅', title: 'Verifier' },
   'researcher':            { color: '#7e57c2', emoji: '🔬', title: 'Researcher' },
   'scribe':                { color: '#9ccc65', emoji: '🪶', title: 'Scribe' },
-  'assistant':             { color: '#cc785c', emoji: '🤖', title: 'Claude' },
+  'assistant':             { color: '#cc785c', emoji: '🤖', title: 'Assistant' },
   'default':               { color: '#95a5a6', emoji: '👤', title: 'Worker' },
 }
 

@@ -175,7 +175,7 @@ function clip(text: string, limit: number): string {
 
 interface CharacterLabelProps {
   agent: Agent
-  /** The permanent boss and Claude show their name only. */
+  /** The permanent boss and lead assistant show their name only. */
   nameOnly?: boolean
   /** Draw the label above the head instead of under the feet (see AgentSpot.labelAbove). */
   above?: boolean

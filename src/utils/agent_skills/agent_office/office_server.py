@@ -175,9 +175,10 @@ class Office:
     def health(self) -> dict:
         """Lock-free on purpose: `up`, `down` and `status` must get an answer
         while a slow reader pass holds the lock."""
+        watching = getattr(self.watcher, "watch_count", len(self.watcher.dirs))
         return {"app": APP_NAME, "status": "ok", "pid": os.getpid(),
                 "agents": self._agent_count, "clients": len(self._clients),
-                "watching": len(self.watcher.dirs), "reader_errors": self._reader_errors}
+                "watching": watching, "reader_errors": self._reader_errors}
 
     def close(self) -> None:
         self.stopping.set()
@@ -397,10 +398,10 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT,
                         help=f"Port on 127.0.0.1 (default {DEFAULT_PORT})")
     parser.add_argument("--dir", action="append", default=[], metavar="FOLDER",
-                        help="Extra Claude Code transcript folder to watch (repeatable)")
+                        help="Extra transcript folder to watch (Claude Code or Antigravity; repeatable)")
     parser.add_argument("--all", action="store_true",
-                        help="Watch every folder under ~/.claude/projects, not only the brain's and "
-                             "the registered projects'")
+                        help="Watch every transcript folder under ~/.claude/projects alongside "
+                             "Antigravity and Hermes sessions")
     parser.add_argument("--only", action="store_true",
                         help="Watch the --dir folders and nothing else")
     parser.add_argument("--office-dir", type=Path, default=OFFICE_DIR,
@@ -409,9 +410,12 @@ def main() -> int:
 
     if args.only:
         dirs = [Path(d).expanduser().resolve() for d in args.dir]
+        hermes_db = None
     else:
         dirs = agent_watch.default_watch_dirs(scan_all=args.all, extra_dirs=args.dir)
-    office = Office(agent_watch.AgentWatcher(dirs), office_dir=args.office_dir,
+        hermes_db = agent_watch.default_hermes_db()
+    watcher = agent_watch.AgentWatcher(dirs, hermes_db=hermes_db)
+    office = Office(watcher, office_dir=args.office_dir,
                     instance_id=os.environ.get(INSTANCE_ENV) or None)
     try:
         httpd = build_server(office, args.port)
@@ -419,7 +423,7 @@ def main() -> int:
         print(f"ERROR cannot listen on {HOST}:{args.port}: {e}", file=sys.stderr, flush=True)
         return 1
     _log(f"office listening on http://{HOST}:{httpd.server_address[1]} "
-         f"(pid {os.getpid()}, watching {len(dirs)} folder(s))")
+         f"(pid {os.getpid()}, watching {watcher.watch_count} source(s))")
     threading.Thread(target=run_ticker, args=(office,), daemon=True).start()
     try:
         serve(httpd)

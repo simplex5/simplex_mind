@@ -1,7 +1,7 @@
 {
   "name": "agent-office",
   "version": "1.0.0",
-  "description": "Pixel art office page showing running Claude Code agents",
+  "description": "Pixel art office page showing running AI agents",
   "license": "MIT",
   "private": true,
   "type": "module",

@@ -168,9 +168,9 @@ def _watching_note(health: dict) -> str:
     """Zero watched folders means an empty room for good — say so, do not report success alone."""
     if health.get("watching", 1):
         return ""
-    return ("WARN the office is watching 0 folders: no Claude Code transcript folder resolves for "
-            "this checkout yet. Restart it with `simplex office up --all` to watch every folder "
-            "under ~/.claude/projects.")
+    return ("WARN the office is watching 0 folders: no transcript source resolves for "
+            "this checkout yet (Claude Code, Antigravity CLI, or Hermes Agent). Restart it with "
+            "`simplex office up --all` to watch every folder under ~/.claude/projects too.")
 
 
 def _rotate_log() -> None:
@@ -317,10 +317,10 @@ def main() -> int:
     up.add_argument("--foreground", action="store_true",
                     help="Run in this terminal instead of the background (Ctrl+C stops it)")
     up.add_argument("--all", action="store_true",
-                    help="Watch every folder under ~/.claude/projects, not only the brain's and "
-                         "the registered projects'")
+                    help="Watch every folder under ~/.claude/projects alongside Antigravity and "
+                         "Hermes sessions, not only the brain's and the registered projects'")
     up.add_argument("--dir", action="append", default=[], metavar="FOLDER",
-                    help="Extra Claude Code transcript folder to watch (repeatable)")
+                    help="Extra transcript folder to watch (Claude Code or Antigravity; repeatable)")
     up.add_argument("--only", action="store_true", help="Watch the --dir folders and nothing else")
     up.add_argument("--office-dir", type=Path, default=None,
                     help="Folder holding dist/ and public/ (default: office/ in the repo)")

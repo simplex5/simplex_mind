@@ -15,7 +15,7 @@ export const BOSS_EMOJI = '👑'
 // Map agent roles to character sprite base names (in /sprites/characters/)
 export const ROLE_TO_CHAR: Record<string, string> = {
   'boss':                  BOSS_CHAR,
-  'assistant':             'Claude-1',
+  'assistant':             'assistant-1',
   'debugger':              'dev-1',
   'code-reviewer':         'employee-1',
   'frontend-developer':    'Frontend-dev-1',
@@ -32,7 +32,7 @@ export const ROLE_TO_CHAR: Record<string, string> = {
   'general-purpose':       'employee-3',
   'Explore':               'explore-1',
   'Plan':                  'employee-1',
-  'claude-code-guide':     'Claude-1',
+  'claude-code-guide':     'assistant-1',
   'implementer':           'dev-2',
   'project-implementer':   'dev-1',
   'rechecker':             'employee-1',
@@ -46,7 +46,7 @@ export const ROLE_TO_CHAR: Record<string, string> = {
 // two different agent types look different and one type always looks the same.
 // ---------------------------------------------------------------------------
 
-// Every generic sprite set except Claude-1 (reserved for Claude itself)
+// Every generic sprite set except assistant-1 (reserved for the lead assistant)
 export const FALLBACK_CHARS = [
   'dev-1', 'dev-2', 'employee-1', 'employee-2', 'employee-3',
   'Frontend-dev-1', 'explore-1', 'security-audit-1',

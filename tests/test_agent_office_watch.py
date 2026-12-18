@@ -422,3 +422,92 @@ def test_default_watch_dirs_reuses_ingest_discovery(monkeypatch):
     monkeypatch.setattr(conversation_ingest, "_discover_source_dirs", fake)
     assert agent_watch.default_watch_dirs(scan_all=True, extra_dirs=["x"]) == ["/some/folder"]
     assert seen == {"scan_all": True, "extra_dirs": ["x"]}
+
+
+# ── multi-CLI watching: Antigravity CLI and Hermes Agent (SIMP-D1-332) ──────
+
+def test_antigravity_subagent_lifecycle(tmp_path):
+    brain = tmp_path / "agy-brain"
+    sub_logs = brain / "agy-sub-1" / ".system_generated" / "logs"
+    sub_logs.mkdir(parents=True)
+    main_logs = brain / "agy-main-1" / ".system_generated" / "logs"
+    main_logs.mkdir(parents=True)
+    # Main session (USER_INPUT first, not a subagent SYSTEM_MESSAGE) is ignored
+    (main_logs / "transcript.jsonl").write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "hello"}) + "\n",
+        encoding="utf-8",
+    )
+    clock = SimpleNamespace(now=T0)
+    watcher = AgentWatcher([brain], clock=lambda: clock.now, rescan=0)
+    assert watcher.poll() == []
+
+    tpath = sub_logs / "transcript.jsonl"
+    tpath.write_text(
+        json.dumps({"step_index": 0, "type": "SYSTEM_MESSAGE",
+                    "content": "[Subagent] sender=parent-12345678 role=code-reviewer"}) + "\n"
+        + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE",
+                      "tool_calls": [{"name": "read_file", "args": {"Path": '"/repo/src/app.py"'}}]}) + "\n",
+        encoding="utf-8",
+    )
+    os.utime(tpath, (clock.now, clock.now))
+    clock.now += 1
+    ev1 = watcher.poll()
+    assert [e["type"] for e in ev1] == ["agent_spawned", "agent_working"]
+    assert ev1[0]["agent"]["id"] == "antigravity-agy-sub-1"
+    assert ev1[0]["agent"]["role"] == "code-reviewer"
+    assert ev1[1]["status"] == "reading app.py"
+
+    with open(tpath, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Done."}) + "\n")
+    clock.now += 1
+    os.utime(tpath, (clock.now, clock.now))
+    watcher.poll()
+    clock.now += agent_watch.DONE_QUIET_S
+    ev2 = watcher.poll()
+    assert [e["type"] for e in ev2] == ["agent_completed"]
+    assert ev2[0]["agentId"] == "antigravity-agy-sub-1"
+
+
+def test_hermes_state_db_subagent_lifecycle(tmp_path):
+    import sqlite3
+    db = tmp_path / "state.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE sessions (id TEXT, source TEXT, title TEXT, model_config TEXT, "
+                "started_at REAL, ended_at REAL, end_reason TEXT, last_activity_at REAL)")
+    con.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, "
+                "content TEXT, tool_calls TEXT)")
+    con.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
+        "20261218_sub1", "subagent", "Build SIMP-D1-330",
+        json.dumps({"_role": "implementer-m"}), T0, None, None, T0,
+    ))
+    con.execute("INSERT INTO messages VALUES (?, ?, ?, ?, ?)", (
+        1, "20261218_sub1", "assistant", "",
+        json.dumps([{"function": {"name": "terminal", "arguments": json.dumps({"command": "pytest -q"})}}]),
+    ))
+    con.commit()
+
+    clock = SimpleNamespace(now=T0 + 1)
+    watcher = AgentWatcher([], clock=lambda: clock.now, rescan=0, hermes_db=db)
+    assert watcher.watch_count == 1
+    ev1 = watcher.poll()
+    assert [e["type"] for e in ev1] == ["agent_spawned", "agent_working"]
+    assert ev1[0]["agent"]["id"] == "hermes-20261218_sub1"
+    assert ev1[0]["agent"]["role"] == "implementer-m"
+    assert ev1[1]["status"] == "running: pytest -q"
+
+    con.execute("UPDATE sessions SET ended_at = ?, end_reason = 'agent_close' WHERE id = ?",
+                (T0 + 5, "20261218_sub1"))
+    con.commit()
+    con.close()
+    clock.now = T0 + 6
+    ev2 = watcher.poll()
+    assert [e["type"] for e in ev2] == ["agent_completed"]
+    assert ev2[0]["agentId"] == "hermes-20261218_sub1"
+    assert ev2[0]["result"] == "agent_close"
+
+
+def test_describe_tool_use_multi_cli_tools():
+    assert describe_tool_use("read_file", {"Path": "/a/b/foo.py"}) == "reading foo.py"
+    assert describe_tool_use("run_command", {"CommandLine": "git status"}) == "running: git status"
+    assert describe_tool_use("search_web", {"query": "x"}) == "searching the web"
+    assert describe_tool_use("invoke_subagent", {"Role": "reviewer"}) == "starting a helper"

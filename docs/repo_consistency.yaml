@@ -255,9 +255,9 @@ rules:
       - "line_for_claude"
 
   - id: office-ui-cli-agnostic
-    description: "Agent Office UI still carries legacy Claude-only strings (ratchet warning)"
-    severity: warn
-    pattern: "\\bClaude\\b"
+    description: "Agent Office UI must stay CLI-agnostic (ratcheted to fail in SIMP-D1-332)"
+    severity: fail
+    pattern: "\\bClaude\\b|CLAUDE CODE"
     ignore_case: false
     skip_comments: true
     roles:

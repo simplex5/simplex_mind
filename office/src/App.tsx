@@ -136,21 +136,21 @@ function createBoss(): Agent {
   }
 }
 
-// Claude — the assistant, always in the office at spot-2
-const CLAUDE_ID = 'assistant-claude'
-const CLAUDE_ROLE = 'assistant'
-const CLAUDE_SPOT = MAIN_ROOM.agentSpots.find(s => s.id === 'spot-2') ?? null
+// Lead assistant — always in the office at spot-2
+const ASSISTANT_ID = 'assistant-lead'
+const ASSISTANT_ROLE = 'assistant'
+const ASSISTANT_SPOT = MAIN_ROOM.agentSpots.find(s => s.id === 'spot-2') ?? null
 
-function createClaude(): Agent {
-  const cfg = getAgentConfig(CLAUDE_ROLE)
-  const spot = CLAUDE_SPOT ?? { id: 'spot-2', type: 'desk' as const, x: 37.9, y: 68.2, spriteFacing: 'rear-right' as const }
+function createAssistant(): Agent {
+  const cfg = getAgentConfig(ASSISTANT_ROLE)
+  const spot = ASSISTANT_SPOT ?? { id: 'spot-2', type: 'desk' as const, x: 37.9, y: 68.2, spriteFacing: 'rear-right' as const }
   const entry = MAIN_ROOM.entryPoint
   const target = { x: spot.x, y: spot.y }
   return {
-    id: CLAUDE_ID,
+    id: ASSISTANT_ID,
     name: cfg.title,
     type: 'subagent',
-    role: CLAUDE_ROLE,
+    role: ASSISTANT_ROLE,
     state: 'new-hire',
     position: { x: entry.x, y: entry.y },
     targetPosition: target,
@@ -278,11 +278,11 @@ const SIM_CHATTER = [
   { sender: 'Reviewer', role: 'code-reviewer', msg: 'lgtm on the PR, just one nit on the error handling' },
   { sender: 'DBA', role: 'database-architect', msg: 'added an index on user_id, queries are 10x faster now' },
   { sender: 'DevOps', role: 'devops-engineer', msg: 'staging deploy is green, promoting to prod' },
-  { sender: 'Claude', role: 'assistant', msg: 'the printer jammed again. third time today.' },
+  { sender: 'Assistant', role: 'assistant', msg: 'the printer jammed again. third time today.' },
   { sender: 'Tester', role: 'test-engineer', msg: 'coverage is at 94%, just need the edge cases' },
   { sender: 'PerfEng', role: 'performance-engineer', msg: 'shaved 200ms off the initial load, LCP is under 2s' },
   { sender: 'Frontend', role: 'frontend-developer', msg: 'responsive layout done, looks great on mobile' },
-  { sender: 'Claude', role: 'assistant', msg: 'someone get the coffee machine, its making that sound again' },
+  { sender: 'Assistant', role: 'assistant', msg: 'someone get the coffee machine, its making that sound again' },
   { sender: 'Architect', role: 'architect-reviewer', msg: 'the new module boundary looks solid, good separation' },
   { sender: 'AI Eng', role: 'ai-engineer', msg: 'embeddings are indexed, RAG pipeline is live' },
   { sender: 'TS Pro', role: 'typescript-pro', msg: 'fixed the generic inference, no more any casts' },
@@ -300,7 +300,7 @@ const App: React.FC = () => {
   // with absolute setState from the animation loop, so an event that landed
   // between a render and the next frame was overwritten by the frame's stale copy
   // — a spawn or a completion could vanish.)
-  const [initialAgents] = useState<Agent[]>(() => [createBoss(), createClaude()])
+  const [initialAgents] = useState<Agent[]>(() => [createBoss(), createAssistant()])
   const agentsRef = useRef<Agent[]>(initialAgents)
   const [agents, setAgentsState] = useState<Agent[]>(initialAgents)
   const updateAgents = useCallback((fn: (prev: Agent[]) => Agent[]) => {
@@ -325,7 +325,7 @@ const App: React.FC = () => {
   const pendingExitRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const agentMetaRef = useRef<Map<string, AgentMeta>>(new Map([
     [BOSS_ID, { spawnedAt: Date.now(), arrivedAtDeskAt: Date.now(), idleSince: null, onBreak: false, breakStartedAt: null }],
-    [CLAUDE_ID, { spawnedAt: Date.now(), arrivedAtDeskAt: Date.now(), idleSince: null, onBreak: false, breakStartedAt: null }],
+    [ASSISTANT_ID, { spawnedAt: Date.now(), arrivedAtDeskAt: Date.now(), idleSince: null, onBreak: false, breakStartedAt: null }],
   ]))
 
   const [appScale, setAppScale] = useState(fitScale)
@@ -591,7 +591,7 @@ const App: React.FC = () => {
     // three characters of the id. `arriving` = agents the same event brings in.
     const senderFor = (prev: Agent[], who: { id: string; name: string; role: string }, arriving: WaitingAgent[] = []): string => {
       const twin =
-        prev.some(a => a.id !== who.id && a.role === who.role && a.state !== 'completed' && a.id !== BOSS_ID && a.id !== CLAUDE_ID) ||
+        prev.some(a => a.id !== who.id && a.role === who.role && a.state !== 'completed' && a.id !== BOSS_ID && a.id !== ASSISTANT_ID) ||
         waitingRef.current.some(w => w.id !== who.id && w.role === who.role) ||
         arriving.some(w => w.id !== who.id && w.role === who.role)
       return twin ? `${who.name} #${who.id.slice(-3)}` : who.name
@@ -643,7 +643,7 @@ const App: React.FC = () => {
 
       const target = prev.find(a => a.id === id)
       // Unknown id, a permanent character, or already on its way out
-      if (!target || target.id === BOSS_ID || target.id === CLAUDE_ID || target.state === 'completed') return prev
+      if (!target || target.id === BOSS_ID || target.id === ASSISTANT_ID || target.state === 'completed') return prev
 
       // Delay departure if agent hasn't been visible long enough
       const completeMeta = agentMetaRef.current.get(id)
@@ -712,9 +712,9 @@ const App: React.FC = () => {
           const alive = new Set(listed.map(a => a.id))
 
           let next = prev
-          // On screen but no longer listed → walks out (boss and Claude are never touched)
+          // On screen but no longer listed → walks out (boss and lead assistant are never touched)
           for (const a of prev) {
-            if (a.id === BOSS_ID || a.id === CLAUDE_ID) continue
+            if (a.id === BOSS_ID || a.id === ASSISTANT_ID) continue
             if (!alive.has(a.id)) next = beginExit(next, a.id, undefined, true)
           }
           // Waiting but no longer listed → dropped without ever appearing
@@ -1328,7 +1328,7 @@ const App: React.FC = () => {
 
       // Prune completed agents at the door (never prune the boss)
       const pruned = next.filter(a => {
-        if (a.id === BOSS_ID || a.id === CLAUDE_ID) return true
+        if (a.id === BOSS_ID || a.id === ASSISTANT_ID) return true
         if (a.state === 'completed') {
           const atDoor = (
             Math.abs(a.position.x - DOOR_TARGET.x) < ARRIVAL_THRESHOLD * 2 &&
@@ -1558,7 +1558,7 @@ const App: React.FC = () => {
         <div className="title-bar-dot" style={{ background: '#ff5f57' }} />
         <div className="title-bar-dot" style={{ background: '#febc2e' }} />
         <div className="title-bar-dot" style={{ background: '#28c840' }} />
-        <span className="title-bar-text">CLAUDE CODE — AGENT OFFICE</span>
+        <span className="title-bar-text">SIMPLEX — AGENT OFFICE</span>
         {waitingCount > 0 && (
           <span className="title-bar-waiting" title="Agents waiting for a free desk">+{waitingCount} waiting</span>
         )}
@@ -1655,7 +1655,7 @@ const App: React.FC = () => {
               <CharacterLabel
                 key={`label-${agent.id}`}
                 agent={agent}
-                nameOnly={agent.id === BOSS_ID || agent.id === CLAUDE_ID}
+                nameOnly={agent.id === BOSS_ID || agent.id === ASSISTANT_ID}
                 above={atDesk && spot?.labelAbove === true}
               />
             )
