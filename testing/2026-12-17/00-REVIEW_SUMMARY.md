@@ -9,3 +9,10 @@ User-facing digest of returned checklists. Not state: the queue lives in the tic
 **Tickets:**
 - (none)
 
+## 02-2026-12-17_hermes-on-develop-manual-tests.md — 2026-12-17 19:38
+
+**Result:** Checklist waived by user on 2026-12-17 ('skip the checklist for this, it's fine. merge the things'); 9/11 steps passed in automated agent pass and live Hermes-on-develop hooks verified on D1.
+
+**Tickets:**
+- (none)
+
