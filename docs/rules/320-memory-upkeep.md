@@ -60,6 +60,41 @@ Reply with ids to flip, or "run it".
   `default_why`, then override after reading the entry; `why` explains the override.
 - Rows: `keep` first, then by rule (closed-ticket, duplicate-of, stale-event), then by id.
 
+## Memory audit toggle
+
+- **Toggle & scope:** per-session toggle in `hooks.db` (`MEMORY_AUDIT_HOOK`), resets on `/clear`,
+  works inside any work mode (`quick`, `careful`, `debug`, `talk`). Chat command: `memory audit on`
+  / `memory audit off` on line 1 (optional `: <prompt>`, case-insensitive except ALL CAPS ignored).
+  CLI: `simplex memory audit on|off|status|tally|next|review|last`.
+- **Zero-recall turns:** reply body stays quiet (no table); only the Response Summary footer carries
+  `memory audit: ON (<scope_unreviewed>/<scope_active> <scope>, <total_unreviewed>/<total_active> total unreviewed)`
+  (or `memory audit: ON (tally unavailable)` on failure). Use `simplex memory audit last` or ask for
+  a miss check to diagnose a silent miss on demand.
+- **Recalled turns & backlog draining (`next 10`):** on turns that recall memories while ON (or when
+  the user asks for `next 10` -> `simplex memory audit next 10 --json`), append a weekly-sweep-style
+  proposal table:
+  - Columns: `| id | group | imp | fit | summary | rec | why |`
+  - `fit`: `good` | `weak` | `noise`
+  - `summary`: `<= 12` words from the full entry
+  - `rec`: `keep`, `retire`, `move -> <group>`, `imp <N>`, or `arch-bug`
+  - `why`: `<= 8` words
+  - Include the live unreviewed tally and concrete `Run:` commands (no mutation runs until the user
+    confirms).
+- **Architecture-flaw discovery (primary goal):** read the `recall_log #<id>` evidence
+  (`situation_terms`, `lit_nodes`, tier/score/strength/text/bm25/cov/cos, scope, importance) to spot
+  structural flaws rather than only applying entry-level bandaids:
+  - `over-broad node keywords`, `generic situation_terms`, `unsorted catch-all`, `importance override`,
+    `cross-scope bleed`, `write-time bugs`.
+  - When a structural flaw appears, file a `SIMP` bug ticket
+    (`simplex ticket create --type bug --origin agent_found ...`) citing `recall_log #<id>`.
+- **Actions & permanent review tracking:**
+  - Retire: `simplex memory retire <ID> --reason "..."`
+  - Move group: `simplex memory tree link <ID> <new-group>` then `simplex memory tree unlink <ID> <old-group>`
+  - Adjust importance: `simplex memory set-importance <ID> <1-10> [--reason "..."]`
+  - Log recall miss: search for what should have surfaced + `simplex memory miss <ID>`
+  - Mark reviewed in `hooks.db` (`memory_audit_reviews`, never pruned, no `memory.db` schema change):
+    `simplex memory audit review <ID...> --action <keep|retire|move|set-importance|miss|ticket> [--note "..."]`.
+
 ## Projects that commit their databases
 
 - A projects.yaml entry with `commit_db: true` keeps its `database/tickets.db` and `database/memory.db`

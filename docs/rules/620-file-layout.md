@@ -53,7 +53,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── config.json                    ← local onboarding and config state (never committed)
 │   ├── tickets.db                     ← the brain's SIMP tickets (a project's are in <project>/database/tickets.db)
 │   ├── conversation_history.db        ← conversation transcripts and token usage
-│   ├── hooks.db                       ← hook state, event log, verification evidence, agent launch log (runtime, git-ignored)
+│   ├── hooks.db                       ← hook state, event log, verification evidence, agent launch log, recall log/misses, memory audit toggle & reviews (runtime, git-ignored)
 │   ├── file_keep.json                 ← the file sweep's folder rules, runtime paths and keep entries (committed; rule 640)
 │   ├── file_sweep_state.json          ← the file sweep's queue, last run and machine-local keeps (git-ignored)
 │   ├── backups/                       ← `simplex backup` snapshots (git-ignored)
@@ -61,7 +61,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 ├── src/simplex_cli/                   ← the installable `simplex` command
 └── src/utils/agent_skills/            ← the tools: one file per `simplex` command or hook
     ├── manifest.md                    ← the inventory of every file here
-    ├── memory/                        ← memory tools; session_digest.py (SessionStart hook), protocol_gate.py and memory_recall.py (UserPromptSubmit hooks); hook_state.py → hooks.db
+    ├── memory/                        ← memory tools (`memory_audit.py`, `memory_set_importance.py`, …); session_digest.py (SessionStart hook), protocol_gate.py and memory_recall.py (UserPromptSubmit hooks); hook_state.py → hooks.db
     ├── tickets/                       ← ticket tools; pretooluse_gate.py is the ticket-gate hook; closure guard, findings and merge in ticket_db.py
     ├── conversation/                  ← history tools; conversation_ingest.py (with hermes_ingest.py and hermes_cli.py) is the Stop/session-end hook and the cron job
     ├── project_relay/                 ← the project hook relay: claude_code.py is the hook entry, generated.py reads database/generated.json

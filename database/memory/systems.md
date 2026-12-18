@@ -62,6 +62,23 @@ from which the session renders the MANDATORY proposal table locked in CLAUDE.md/
 `id | type | date | rule | summary | rec | why`, keep rows first, one `Run:` line — the user's
 2026-09-06 decision after rejecting the first-60-characters snippet (SIMP-D2-109).
 
+**Memory audit toggle** (`memory/memory_audit.py`, `memory/memory_set_importance.py`, `memory/hook_state.py`,
+`memory/protocol_gate.py`, `memory/memory_recall.py`, `SIMP-D2-285`, 2026-12-18, user decisions SIMP-M-D2-362/363):
+opt-in per-session live recall diagnosis toggle stored in `database/hooks.db` (`MEMORY_AUDIT_HOOK`, resets on
+`/clear`, works inside any work mode including Talk; no `memory.db` schema change). Toggled via line-1
+`memory audit on` / `memory audit off` (optional `: <prompt>`, case-insensitive except ALL CAPS ignored; markers
+`[memory-audit: ON]` / `[memory-audit: OFF]`) or `simplex memory audit on|off|status` (cross-CLI session detection:
+`CLAUDE_CODE_SESSION_ID` > `ANTIGRAVITY_CONVERSATION_ID` > `HERMES_SESSION_ID`). While ON, `protocol_gate.py`
+injects `<memory-audit-status>` carrying the live unreviewed footer line (`memory audit: ON (<scope_unreviewed>/<scope_active> <scope>, <total_unreviewed>/<total_active> total unreviewed)`); `memory_recall.py` strips toggle prefixes, keeps
+zero-recall turns quiet in the reply body (Option 2A; inspectable on demand via `simplex memory audit last`), and on
+recalled turns swaps to `PREAMBLE_AUDIT` + `<memory-audit>` with `recall_log #<id>`, `situation_terms`, `lit_nodes`,
+per-entry scores, reviewed flags, and a weekly-sweep-style proposal table (`id | group | imp | fit | summary | rec | why`)
+focused on surfacing structural memory-architecture flaws (`over-broad node keywords`, `generic situation_terms`,
+`unsorted catch-all`, `importance override`, `cross-scope bleed`, `write-time bugs`) for `SIMP` bug ticketing.
+Permanent review tracking lives in `hooks.db` `memory_audit_reviews` (never pruned; `simplex memory audit tally|next|review`),
+and `simplex memory set-importance <ID> <1-10> [--reason "..."]` adjusts active entry importance in place without
+rewriting content or embeddings. Rules: `docs/rules/310-memory-tools.md`, `docs/rules/320-memory-upkeep.md`.
+
 **File sweep** (`file_sweep.py`, `simplex files`, SIMP-D2-233, 2026-11-30, user decision: a file
 leaves the brain only through the archive, nothing is deleted): a reachability scan answers "is
 this file used?" from the roots (hook commands, `simplex` commands, bootstrap and setup scripts, CI,

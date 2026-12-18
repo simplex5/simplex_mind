@@ -209,6 +209,11 @@ line. Never ask which mode to use; the footer names it.
   ...]`: run `simplex doctor`. After changing a brain file by shell command in a project session,
   run `simplex doctor` and put its `RESULT:` line in the footer's notes. `simplex ci` runs before
   every brain push, never per change.
+- **Memory Audit toggle:** `memory audit on` / `memory audit off` on line 1 (optional `: <prompt>`,
+  ALL CAPS ignored; or `simplex memory audit on|off|status`) toggles live recall diagnosis per
+  session in `hooks.db` (resets on `/clear`, works inside any mode including Talk). While ON, turns
+  that recall memories append the Memory Audit proposal table; zero-recall turns keep the body quiet
+  and show only the footer line (rules 310, 320).
 
 ---
 
@@ -520,6 +525,7 @@ status:
   reading: <what you took the request to mean>; other readings: none / <each one> (asked / not asked)
   rules: read 220, 310
   checklist: <path> awaiting your marks
+  memory audit: ON (42/120 simplex_mind, 180/573 total unreviewed)
   notes: <warnings, deferred items>
 ```
 
@@ -537,7 +543,8 @@ status:
   only when it changes what you do; your word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: agent finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
 - **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
-  followed only by an indented `rules` line when one is due, never by `notes`.
+  followed only by an indented `rules` line when one is due and `memory audit` when ON, never by
+  `notes`.
   Otherwise `branch`, `commit`, `ticket` and `db` always appear, each in its "no ... - <reason>"
   form when that part did nothing.
 - **db:** a turn with a user decision, correction or preference, or a new or changed system, cites
@@ -548,6 +555,8 @@ status:
   with no `rules` line that session is a skipped read.
 - `checklist` appears only when one was written or is pending this turn; `notes` only for
   something actionable or surprising.
+- `memory audit` appears only when Memory Audit is ON for this session, using the exact line
+  injected by `<memory-audit-status>` (`memory audit: ON (<scope_unreviewed>/<scope_active> <scope>, <total_unreviewed>/<total_active> total unreviewed)`, or `memory audit: ON (tally unavailable)`).
 - One sentence per line.
 
 ---

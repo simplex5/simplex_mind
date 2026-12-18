@@ -33,6 +33,16 @@ works inside is in `src/utils/agent_skills/manifest.md` (look it up, do not read
 - `simplex memory explain "<prompt>"` replays what recall would choose, read-only.
 - A memory that should have been shown and was not is a miss: `simplex memory miss <ID>`.
   `simplex memory explain --eval` replays every logged miss.
+- **Memory Audit toggle:** `memory audit on` / `memory audit off` on line 1 (optional `: <prompt>`,
+  ALL CAPS ignored) or `simplex memory audit on|off|status` toggles per-session recall diagnosis in
+  `hooks.db` (resets on `/clear`, works inside any mode including Talk; markers `[memory-audit: ON]`
+  / `[memory-audit: OFF]`).
+- While Memory Audit is ON, `protocol_gate.py` injects `<memory-audit-status>` with the live
+  unreviewed footer line; `memory_recall.py` overrides silent recall and appends `<memory-audit>`
+  (with `recall_log #<id>`, `situation_terms`, `lit_nodes`, scores, and reviewed flags) only when
+  memories are admitted, keeping 0-recall turns quiet in the reply body.
+- `simplex memory audit last` inspects the session's newest `recall_log` row(s) and `hook_events`
+  verdict (hit or zero-recall). Full proposal table and workflow: rule 320.
 
 ## Write
 
@@ -77,6 +87,9 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
 - A fact that stopped being true: `simplex memory retire <ID> --reason "..."`.
   `simplex memory restore <ID> --reason "..."` reverses a retire or a supersede. Nothing is deleted;
   `memory_read.py --id <ID>` shows the chain.
+- Adjusting an active entry's importance: `simplex memory set-importance <ID> <1-10> [--reason "..."] [--json]`
+  updates `importance` in place without rewriting `content`, `content_hash`, or `embedding` (optional
+  `--reason` appends to `context`), and logs `update` in `memory_access_log`.
 - Every plain write is checked against active entries it can see: 0.85 coverage or more is REFUSED, and
   the message names the only exits (`--supersedes <ID>`, `--supersedes <ID> --scope you`,
   `--allow-duplicate`); 0.6 to 0.85 warns and writes.

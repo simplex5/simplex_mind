@@ -6,6 +6,70 @@ description: Continuation of AGENTS.md past Antigravity CLI's 24,000-byte per-fi
 
 # AGENTS.md (continued for Antigravity CLI)
 
+## Memory Protocol
+
+**Two memory systems, not interchangeable.**
+- Your runtime's own memory or notes feature: agent-workflow notes only (tool quirks, how to
+  operate).
+- memory.db, through `memory_write.py`: every project fact, decision, user correction, preference
+  and shipped system, **at the moment it happens**, before any report is written.
+- Reports, checklists and summaries are outputs, never state. Never re-read one to learn what was
+  decided or owed; that lives in memory.db and tickets.db.
+
+```bash
+python3 src/utils/agent_skills/memory/memory_write.py \
+    --content "..." --type <fact|preference|event|insight|task|relationship|decision> \
+    --importance <1-10> --path <group> [--ticket PROJ-L1-042] [--scope you|<project>] [--supersedes <ID>]
+python3 src/utils/agent_skills/memory/hybrid_search.py --query "..."
+python3 src/utils/agent_skills/memory/memory_read.py --id <ID>      # confirms a write landed
+```
+
+- `--type note` is never stored in memory.db. Use a real type.
+- A write takes the session's scope (the active project, else `simplex_mind`). `--scope you` is for
+  rules about how the user works.
+- A refused near-duplicate names its exits; use `--supersedes <ID>` when the new fact replaces the old.
+- `--path` names the memory's group. A write without it is refused and lists the scope's groups: pick
+  the one the memory is about; when none fits, `<scope>/unsorted`, and tell the user which new group
+  you would propose.
+- Something that stays true (a shipped system, where a thing lives) is a `fact`, never an `event`.
+
+**Write a memory immediately when:**
+1. The user corrects your approach or states a preference.
+2. A non-obvious decision is made (architecture, UX, tool choice).
+3. You learn something about the user's role, workflow or priorities.
+4. A system or significant feature ships (also update `database/memory/systems.md`).
+5. A recurring problem is identified.
+6. External tooling or infrastructure is set up.
+
+A correction about how you work, not about one project's facts, is also held against this file as
+you write it: when no line here would have prevented it, propose the line in that reply; when a
+line here says otherwise, tell the user the two conflict (Instruction precedence). The memory keeps
+the history; the standing line is what reaches the next task.
+
+**How to write it:**
+- A declarative fact, never an order to yourself: "User prefers concise responses", not "Always
+  respond concisely".
+- Nothing stale in a week: no commit SHAs, PR numbers or "phase N done".
+- Finished actions carry their date: "Sent the proposal on 2026-07-29", never "send the proposal".
+- Never store an environment failure as a lasting "X is broken". Record the fix or nothing.
+- Search first; update or supersede an existing entry over writing a near-duplicate.
+- Prefer what reduces future steering by the user. "Nothing to save" is allowed, not the default.
+
+**Cadence:** every 5 completed tickets, write a short progress summary to memory.db. At wrap-up (the
+user says "wrap up", "done for now", or before an end-of-session push), write one of the key
+decisions, preferences learned and systems changed.
+
+**No hook does this for you:**
+- Nothing injects memories. Run `hybrid_search.py` whenever a request may depend on a recorded
+  decision, preference or fact.
+- Keep the cadence above yourself.
+- Pending memory candidates and retire candidates are proposed to the user, never approved on your
+  own (rule 320).
+- `simplex distill`, `simplex bench` and `simplex memory eval judge` spend money: only when the
+  user asks.
+
+---
+
 ## Ticket Protocol
 
 - **Where:** each project's `<project>/database/tickets.db`; the brain's own is `database/tickets.db`,
@@ -213,6 +277,7 @@ status:
   reading: <what you took the request to mean>; other readings: none / <each one> (asked / not asked)
   rules: read 220, 310
   checklist: <path> awaiting your marks
+  memory audit: ON (42/120 simplex_mind, 180/573 total unreviewed)
   notes: <warnings, deferred items>
 ```
 
@@ -230,7 +295,8 @@ status:
   only when it changes what you do; your word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: agent finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
 - **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
-  followed only by an indented `rules` line when one is due, never by `notes`.
+  followed only by an indented `rules` line when one is due and `memory audit` when ON, never by
+  `notes`.
   Otherwise `branch`, `commit`, `ticket` and `db` always appear, each in its "no ... - <reason>"
   form when that part did nothing.
 - **db:** a turn with a user decision, correction or preference, or a new or changed system, cites
@@ -241,6 +307,8 @@ status:
   with no `rules` line that session is a skipped read.
 - `checklist` appears only when one was written or is pending this turn; `notes` only for
   something actionable or surprising.
+- `memory audit` appears only when Memory Audit is ON for this session, using the exact line
+  injected by `<memory-audit-status>` (`memory audit: ON (<scope_unreviewed>/<scope_active> <scope>, <total_unreviewed>/<total_active> total unreviewed)`, or `memory audit: ON (tally unavailable)`).
 - One sentence per line.
 
 ---
