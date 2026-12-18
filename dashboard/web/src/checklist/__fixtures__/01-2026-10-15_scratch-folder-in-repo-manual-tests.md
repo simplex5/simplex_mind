@@ -1,8 +1,8 @@
-# Manual tests: agent papers live inside the repository (SIMP-D1-088, SHOP-D1-363)
+# Manual tests: agent papers live inside the repository (SIMP-D1-088, DEMO-D1-363)
 
-**Verified against:** brain `718535c` on `app_test2` (the same change is `4b68b7a` on `develop`) for A and B; brain `334ebbc` on `develop` for C; project `49aaf41` on `feature/SHOP-D1-274-pantry-rebuild`
-**Covers:** `src/utils/agent_skills/review_package.py`, `.claude/skills/delegated-work/SKILL.md`, `src/utils/agent_skills/agent_guard.py`, `.gitignore`, `.claude/settings.json`; in app_test2: `.gitignore`, `.eslintignore`, `jest.config.js`, `tsconfig.json`, `metro.config.js`, `CLAUDE.md.ref`
-**Branch under test:** brain `app_test2` (the hooks of a Shop Smart session run from it) and app_test2 `feature/SHOP-D1-274-pantry-rebuild`. These checks are valid only on checkouts carrying those commits; `master` was left as it is, at your word.
+**Verified against:** brain `718535c` on `demo_app` (the same change is `4b68b7a` on `develop`) for A and B; brain `334ebbc` on `develop` for C; project `49aaf41` on `feature/DEMO-D1-274-pantry-rebuild`
+**Covers:** `src/utils/agent_skills/review_package.py`, `.claude/skills/delegated-work/SKILL.md`, `src/utils/agent_skills/agent_guard.py`, `.gitignore`, `.claude/settings.json`; in demo_app: `.gitignore`, `.eslintignore`, `jest.config.js`, `tsconfig.json`, `metro.config.js`, `CLAUDE.md.ref`
+**Branch under test:** brain `demo_app` (the hooks of a Demo App session run from it) and demo_app `feature/DEMO-D1-274-pantry-rebuild`. These checks are valid only on checkouts carrying those commits; `master` was left as it is, at your word.
 
 What changed, in one line: briefs, reports and review diffs for a ticket now go to `.work/<TICKET-ID>/` inside the repository the ticket belongs to (git ignores the folder) instead of `~/.simplex-work/`.
 
@@ -13,9 +13,9 @@ Run every command in a terminal (macOS/Linux). Inside a Claude session, prefix a
 ```bash
 cd ~/projects/simplex_mind && source venv/bin/activate && git branch --show-current
 ```
-**Pass:** prints `app_test2`. **Fail:** any other branch: run `git checkout app_test2` first.
+**Pass:** prints `demo_app`. **Fail:** any other branch: run `git checkout demo_app` first.
 
-Sections A and B need no pull: `app_test2` is local. Section C has its own pull step on `develop`.
+Sections A and B need no pull: `demo_app` is local. Section C has its own pull step on `develop`.
 
 ## A. The change
 
@@ -31,31 +31,31 @@ Sections A and B need no pull: `app_test2` is local. Section C has its own pull 
   ```
   **Pass:** `ls: cannot access '/home/<you>/.simplex-work': No such file or directory`. **Fail:** a listing.
 
-- [ ] A3. The Shop Smart papers are inside the project, and git does not see them.
+- [ ] A3. The Demo App papers are inside the project, and git does not see them.
   ```bash
-  ls ~/projects/app_test2/.work && git -C ~/projects/app_test2 check-ignore -v .work/SHOP-D1-289 && git -C ~/projects/app_test2 status --short .work | wc -l
+  ls ~/projects/demo_app/.work && git -C ~/projects/demo_app check-ignore -v .work/DEMO-D1-289 && git -C ~/projects/demo_app status --short .work | wc -l
   ```
-  **Pass:** the listing shows `SHOP-D1-289 SHOP-D1-290 SHOP-D1-337 SHOP-D1-346 SHOP-D1-347 SHOP-D1-348 SHOP-D1-349`, then `.gitignore:101:/.work/	.work/SHOP-D1-289`, then `0`. **Fail:** no listing, no `.gitignore` line, or a number above 0.
-  <!-- src: app_test2 .gitignore line 101 -->
+  **Pass:** the listing shows `DEMO-D1-289 DEMO-D1-290 DEMO-D1-337 DEMO-D1-346 DEMO-D1-347 DEMO-D1-348 DEMO-D1-349`, then `.gitignore:101:/.work/	.work/DEMO-D1-289`, then `0`. **Fail:** no listing, no `.gitignore` line, or a number above 0.
+  <!-- src: demo_app .gitignore line 101 -->
 
 - [ ] A4. The review tool makes a ticket's folder in its own project.
   ```bash
-  cd ~/projects/simplex_mind && simplex review-package --ticket SHOP-D1-290 --init --repo ~/projects/app_test2
+  cd ~/projects/simplex_mind && simplex review-package --ticket DEMO-D1-290 --init --repo ~/projects/demo_app
   ```
-  **Pass:** the first line is `scratch: /home/<you>/projects/app_test2/.work/SHOP-D1-290`; the second starts `base:`. **Fail:** a path under `.simplex-work`, or an `ERROR` line.
+  **Pass:** the first line is `scratch: /home/<you>/projects/demo_app/.work/DEMO-D1-290`; the second starts `base:`. **Fail:** a path under `.simplex-work`, or an `ERROR` line.
   <!-- src: review_package.py main, ticket_dir -->
 
 - [ ] A5. The tool refuses to write a paper where git would track it.
   ```bash
-  cd ~/projects/simplex_mind && simplex review-package --ticket SHOP-D1-290 --repo ~/projects/app_test2 --base HEAD~1 --head HEAD --out ~/projects/app_test2/docs/check-review.diff || echo "refused, exit=$?"; ls ~/projects/app_test2/docs/check-review.diff
+  cd ~/projects/simplex_mind && simplex review-package --ticket DEMO-D1-290 --repo ~/projects/demo_app --base HEAD~1 --head HEAD --out ~/projects/demo_app/docs/check-review.diff || echo "refused, exit=$?"; ls ~/projects/demo_app/docs/check-review.diff
   ```
-  **Pass:** `ERROR refusing to write where git would track it: /home/<you>/projects/app_test2/docs/check-review.diff (papers are never committed; add `.work/` to /home/<you>/projects/app_test2/.gitignore)`, then `refused, exit=2`, then `ls: cannot access … No such file or directory`. **Fail:** a `wrote …` line, or the file exists.
+  **Pass:** `ERROR refusing to write where git would track it: /home/<you>/projects/demo_app/docs/check-review.diff (papers are never committed; add `.work/` to /home/<you>/projects/demo_app/.gitignore)`, then `refused, exit=2`, then `ls: cannot access … No such file or directory`. **Fail:** a `wrote …` line, or the file exists.
   <!-- src: review_package.py _refuse_tracked -->
   Expected, do not report: the message suggests adding `.work/` to `.gitignore` even though the file was aimed at `docs/`. The suggestion is the general fix; the point of the step is the refusal.
 
 - [ ] A6. Jest and TypeScript leave the papers out (phase 3's papers alone hold 134 copies of test files).
   ```bash
-  cd ~/projects/app_test2 && npx jest --listTests | grep -c "/.work/"; npx tsc --listFilesOnly | grep -c "/.work/"
+  cd ~/projects/demo_app && npx jest --listTests | grep -c "/.work/"; npx tsc --listFilesOnly | grep -c "/.work/"
   ```
   **Pass:** `0` twice. **Fail:** any number above 0.
 
@@ -69,7 +69,7 @@ Sections A and B need no pull: `app_test2` is local. Section C has its own pull 
 
 ## C. The fix of 2026-10-15 evening (findings F1 to F5): run on develop
 
-These steps check code that is on `develop` only (pushed to origin the same evening). Run them on a checkout of `develop`, for example the other computer after a pull. The steps in A and B above stay valid on `app_test2`.
+These steps check code that is on `develop` only (pushed to origin the same evening). Run them on a checkout of `develop`, for example the other computer after a pull. The steps in A and B above stay valid on `demo_app`.
 
 ```bash
 cd ~/projects/simplex_mind && git checkout develop && git pull && source venv/bin/activate && git log --oneline -1 --grep "SIMP-D1-088 F1"
@@ -122,11 +122,11 @@ cd ~/projects/simplex_mind && git checkout develop && git pull && source venv/bi
 
 ## Known limits
 
-- The fix in section C is on `develop` only; `app_test2` gets it only when develop is merged into it (you decide).
+- The fix in section C is on `develop` only; `demo_app` gets it only when develop is merged into it (you decide).
 - A guarded write lists the worktrees of every registered project (one git call each, at most 5 s); with many projects that adds a little time to each subagent write.
 - `master` of simplex_mind still names `~/.simplex-work` (your instruction: master left as it is).
 - The settings allow reading and editing without a prompt under `~/projects/**/.work/` only; a project kept elsewhere is asked about once per path.
 - The running bundler picks up the Metro change at its next start.
-- Ticket notes written before today still name `~/.simplex-work/...` paths; those papers are now under `~/projects/app_test2/.work/` (Shop Smart) and `~/projects/simplex_mind/.work/` (brain tickets).
+- Ticket notes written before today still name `~/.simplex-work/...` paths; those papers are now under `~/projects/demo_app/.work/` (Demo App) and `~/projects/simplex_mind/.work/` (brain tickets).
 - Nothing cleans `.work/`; delete a ticket's folder by hand when its work is done.
-- A project that has no `.work/` line in its `.gitignore` gets the refusal of A5 until the line is added (only app_test2 and the brain have it today).
+- A project that has no `.work/` line in its `.gitignore` gets the refusal of A5 until the line is added (only demo_app and the brain have it today).

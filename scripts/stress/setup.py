@@ -1,8 +1,8 @@
 """Build the two copies for the old-versus-new stress test (SIMP-D2-227).
 
-    venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress
-    venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress --reset new
-    venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress_careful --round careful
+    venv/Scripts/python.exe scripts/stress/setup.py ~/projects/simplex_stress
+    venv/Scripts/python.exe scripts/stress/setup.py ~/projects/simplex_stress --reset new
+    venv/Scripts/python.exe scripts/stress/setup.py ~/projects/simplex_stress_careful --round careful
 
 <root>/old   the brain at OLD_REF (before the CLAUDE.md rewrite), own venv, own databases
 <root>/new   the brain at this checkout's HEAD, own venv, own databases

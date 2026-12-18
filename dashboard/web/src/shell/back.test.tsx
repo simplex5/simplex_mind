@@ -10,7 +10,7 @@ describe("parentOf", () => {
   it("a ticket panel, a memory entry and the checklist runner have a parent with the filters kept", () => {
     expect(parentOf("/board", "?project=alpha&q=recall&priority=critical,high&ticket=SIMP-D1-001")).toBe("/board?project=alpha&q=recall&priority=critical,high");
     expect(parentOf("/memory", "?q=x&type=fact,decision&imp=7-8&id=12")).toBe("/memory?q=x&type=fact,decision&imp=7-8");
-    expect(parentOf("/checklists/app_test2/2026-10-16/01-2026-10-16_x-manual-tests.md", "")).toBe("/checklists?project=app_test2");
+    expect(parentOf("/checklists/demo_app/2026-10-16/01-2026-10-16_x-manual-tests.md", "")).toBe("/checklists?project=demo_app");
     expect(parentOf("/checklists/simplex%20x/2026-10-16/a.md", "")).toBe("/checklists?project=simplex+x");
   });
 

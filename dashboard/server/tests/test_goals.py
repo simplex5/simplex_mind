@@ -1,9 +1,8 @@
 """The Goals screen's server half (DASH-D1-076): server/goals.py and GET /api/goals.
 
-The parser and the status rule are pure functions, tested on literals (the alpaca-ship goal's section 9
-is copied here as it was on 2026-11-02; the live file is never read). The finder runs real git on temp
-repositories. The route runs on a temporary brain (conftest.tmp_brain) with tickets made by the brain's
-own ticket_db functions.
+The parser and the status rule are pure functions, tested on literals (a six-phase goal fixture;
+the live file is never read). The finder runs real git on temp repositories. The route runs on a
+temporary brain (conftest.tmp_brain) with tickets made by the brain's own ticket_db functions.
 """
 
 import json
@@ -17,93 +16,93 @@ import pytest
 
 from server import goals
 
-ALPACA_GOAL = textwrap.dedent("""\
-    # Goal: the Ship
+DEMO_GOAL = textwrap.dedent("""\
+    # Goal: the Pipeline
 
     ## 8. Dashboard
-    - Tests: `tests/test_ship_*.py` (the sandbox world, no network) and `tests/test_dashboard_ship.py` (pattern:
+    - Tests: `tests/test_pipeline_*.py` (the sandbox world, no network) and `tests/test_dashboard_pipeline.py` (pattern:
       `tests/test_dashboard_system.py`); vitest beside each screen; `npm run build` rebuilds `dist/`.
 
     ## 9. Phases and their exit tests
-    - **Phase 0, setup.** Branch and worktree; one call checks Alpaca news on our plan; Ollama and Qwen3 8B
-      installed (the user); the SEC User-Agent contact chosen. Exit: each source answers once.
-    - **Phase 1, the map (read only).** Universe from EDGAR; supplier links from 10-K customer notes.
+    - **Phase 0, setup.** Branch and worktree; one call checks feed ingest on our plan; local model
+      installed (the user); the User-Agent contact chosen. Exit: each source answers once.
+    - **Phase 1, the map (read only).** Index from catalog; entity links from quarterly notes.
       Exit: the user spot-checks 30 random links against their filings; at least 25 correct.
-    - **Phase 2, the daily report.** Probes, relay, plan, the test universe, the Ship screens (read only).
-      Exit: the scripted test universe drives every function and the report runs 5 days in a row on real data.
-    - **Phase 3, the replay.** Customer news from April 2025 on, supplier returns 1 to 20 days after,
-      against matched non-suppliers, after costs. Exit: a go or no-go decision with Dr.Q.
-    - **Phase 4, approved paper trades.** Approve in the dashboard; drones trade on Alpaca paper; cargo
-      ledger simulated. Exit: 60 trading days of record, measured against SPY.
-    - **Phase 5, weather and automation.** Regime detection and strategy switching (minimum time per
-      weapon, a cost per switch, walk-forward tests only); then the ship dispatches without approval.
+    - **Phase 2, the daily report.** Probes, relay, plan, the test catalog, the Pipeline screens (read only).
+      Exit: the scripted test catalog drives every function and the report runs 5 days in a row on real data.
+    - **Phase 3, the replay.** Event logs from April 2025 on, metric delta 1 to 20 days after,
+      against matched baselines, after overhead. Exit: a go or no-go decision with the reviewer.
+    - **Phase 4, approved staging runs.** Approve in the dashboard; workers run on staging; event
+      ledger simulated. Exit: 60 days of record, measured against baseline.
+    - **Phase 5, scheduling and automation.** Drift detection and policy switching (minimum time per
+      policy, a cost per switch, walk-forward tests only); then the pipeline runs without approval.
 
-    ## 10. Version 1 answers to Dr.Q's questions (defaults until Dr.Q confirms)
-    1. Buy the supplier's stock, not the material.
+    ## 10. Version 1 defaults (until confirmed)
+    1. Keep the source record immutable.
     """)
 
 
 # -- the parser
 
-def test_the_alpaca_goal_parses_into_its_six_phases():
-    got = goals.parse_goal(ALPACA_GOAL, "TBOT")
-    assert got["title"] == "Goal: the Ship" and got["phases_found"] is True
+def test_the_demo_goal_parses_into_its_six_phases():
+    got = goals.parse_goal(DEMO_GOAL, "PROJ")
+    assert got["title"] == "Goal: the Pipeline" and got["phases_found"] is True
     phases = got["phases"]
     assert [p["index"] for p in phases] == [0, 1, 2, 3, 4, 5]
     assert [p["title"] for p in phases] == [
         "Phase 0, setup.", "Phase 1, the map (read only).", "Phase 2, the daily report.", "Phase 3, the replay.",
-        "Phase 4, approved paper trades.", "Phase 5, weather and automation."]
+        "Phase 4, approved staging runs.", "Phase 5, scheduling and automation."]
     assert [p["finish_line"] for p in phases] == [
         "each source answers once.",
         "the user spot-checks 30 random links against their filings; at least 25 correct.",
-        "the scripted test universe drives every function and the report runs 5 days in a row on real data.",
-        "a go or no-go decision with Dr.Q.",
-        "60 trading days of record, measured against SPY.",
+        "the scripted test catalog drives every function and the report runs 5 days in a row on real data.",
+        "a go or no-go decision with the reviewer.",
+        "60 days of record, measured against baseline.",
         None]
     assert [p["epic"] for p in phases] == [None] * 6
-    assert phases[0]["description"] == ("Branch and worktree; one call checks Alpaca news on our plan; Ollama and "
-                                        "Qwen3 8B installed (the user); the SEC User-Agent contact chosen.")
-    assert phases[1]["description"] == "Universe from EDGAR; supplier links from 10-K customer notes."
-    assert phases[3]["description"] == ("Customer news from April 2025 on, supplier returns 1 to 20 days after, "
-                                        "against matched non-suppliers, after costs.")
+    assert phases[0]["description"] == ("Branch and worktree; one call checks feed ingest on our plan; local model "
+                                        "installed (the user); the User-Agent contact chosen.")
+    assert phases[1]["description"] == "Index from catalog; entity links from quarterly notes."
+    assert phases[3]["description"] == ("Event logs from April 2025 on, metric delta 1 to 20 days after, "
+                                        "against matched baselines, after overhead.")
 
 
-def test_the_alpaca_goal_with_its_epic_ids_gives_the_same_text_and_each_epic():
-    # the file as it was later on 2026-11-02: a prose line under the heading, `(TBOT-D1-0NN) ` after each title
-    with_ids = ALPACA_GOAL.replace(
+def test_the_demo_goal_with_its_epic_ids_gives_the_same_text_and_each_epic():
+    # prose line under the heading, `(PROJ-D1-0NN) ` after each title
+    with_ids = DEMO_GOAL.replace(
         "## 9. Phases and their exit tests\n",
         "## 9. Phases and their exit tests\nEach phase names its epic ticket; the work for a phase is the tickets\n")
-    with_ids = re.sub(r"(- \*\*Phase (\d), [^*]+\*\* )", lambda m: f"{m.group(1)}(TBOT-D1-{55 + int(m.group(2)):03d}) ",
+    with_ids = re.sub(r"(- \*\*Phase (\d), [^*]+\*\* )", lambda m: f"{m.group(1)}(PROJ-D1-{55 + int(m.group(2)):03d}) ",
                       with_ids)
-    plain, tied = goals.parse_goal(ALPACA_GOAL, "TBOT")["phases"], goals.parse_goal(with_ids, "TBOT")["phases"]
-    assert [p["epic"] for p in tied] == [f"TBOT-D1-0{n}" for n in range(55, 61)]
+    plain, tied = goals.parse_goal(DEMO_GOAL, "PROJ")["phases"], goals.parse_goal(with_ids, "PROJ")["phases"]
+    assert [p["epic"] for p in tied] == [f"PROJ-D1-0{n}" for n in range(55, 61)]
     assert [{**p, "epic": None} for p in tied] == plain
 
 
 def test_a_phase_with_no_exit_has_no_finish_line_and_keeps_all_its_text():
-    phase = goals.parse_goal(ALPACA_GOAL, "TBOT")["phases"][5]
+    phase = goals.parse_goal(DEMO_GOAL, "PROJ")["phases"][5]
     assert phase["finish_line"] is None
-    assert phase["description"] == ("Regime detection and strategy switching (minimum time per weapon, a cost per "
-                                    "switch, walk-forward tests only); then the ship dispatches without approval.")
+    assert phase["description"] == ("Drift detection and policy switching (minimum time per policy, a cost per "
+                                    "switch, walk-forward tests only); then the pipeline runs without approval.")
 
 
 def test_the_epic_id_is_taken_and_removed_from_the_description():
     text = ("## Phases\n"
-            "- **Phase 0, setup.** Branch and worktree (TBOT-D1-060). Exit: each source answers once.\n"
-            "- **Phase 1, map.** Universe, epic TBOT-D1-061 then\n"
+            "- **Phase 0, setup.** Branch and worktree (PROJ-D1-060). Exit: each source answers once.\n"
+            "- **Phase 1, map.** Index, epic PROJ-D1-061 then\n"
             "  links (OTHER-D1-001). Exit: 30 links checked.\n")
-    first, second = goals.parse_goal(text, "TBOT")["phases"]
-    assert first["epic"] == "TBOT-D1-060" and first["description"] == "Branch and worktree."
-    assert second["epic"] == "TBOT-D1-061" and second["description"] == "Universe, epic then links (OTHER-D1-001)."
+    first, second = goals.parse_goal(text, "PROJ")["phases"]
+    assert first["epic"] == "PROJ-D1-060" and first["description"] == "Branch and worktree."
+    assert second["epic"] == "PROJ-D1-061" and second["description"] == "Index, epic then links (OTHER-D1-001)."
     assert second["finish_line"] == "30 links checked."
     assert goals.parse_goal(text, "OTHER")["phases"][1]["epic"] == "OTHER-D1-001"   # only the project's prefix
     assert goals.parse_goal(text, None)["phases"][0]["epic"] is None
 
 
 def test_no_phases_heading_means_phases_not_found():
-    got = goals.parse_goal("# A goal\n\n## Plan\n- **Phase 0, setup.** x. Exit: y.\n", "TBOT")
+    got = goals.parse_goal("# A goal\n\n## Plan\n- **Phase 0, setup.** x. Exit: y.\n", "PROJ")
     assert got == {"title": "A goal", "phases_found": False, "phases": []}
-    assert goals.parse_goal("no heading at all\n", "TBOT") == {"title": None, "phases_found": False, "phases": []}
+    assert goals.parse_goal("no heading at all\n", "PROJ") == {"title": None, "phases_found": False, "phases": []}
 
 
 def test_only_phase_bullets_of_the_first_phases_section_count():
@@ -120,7 +119,7 @@ def test_only_phase_bullets_of_the_first_phases_section_count():
             "- **Phase 1, b.** Second.\n"
             "## 4. Phases again\n"
             "- **Phase 9, c.** Not this section.\n")
-    got = goals.parse_goal(text, "TBOT")
+    got = goals.parse_goal(text, "PROJ")
     assert got["title"] is None
     assert [p["title"] for p in got["phases"]] == ["Phase 0, a.", "Phase 1, b."]
     assert got["phases"][0]["finish_line"] == "done. - a nested bullet joins the phase"
@@ -232,7 +231,7 @@ def test_rule_1_no_epic_id_is_no_ticket():
 
 
 def test_rule_2_an_epic_not_in_the_database_is_epic_missing():
-    assert goals.phase_status(None, [], "TBOT-D1-060") == ("epic_missing", 0, 0)
+    assert goals.phase_status(None, [], "PROJ-D1-060") == ("epic_missing", 0, 0)
 
 
 def test_rule_2b_a_merged_epic_is_epic_missing_whatever_its_work():

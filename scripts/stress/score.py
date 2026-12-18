@@ -1,7 +1,7 @@
 """Score the stress-test evidence against the expected behaviour (SIMP-D2-227).
 
-    venv/Scripts/python.exe scripts/stress/score.py H:/projects/simplex_stress          # core
-    venv/Scripts/python.exe scripts/stress/score.py H:/projects/simplex_stress careful
+    venv/Scripts/python.exe scripts/stress/score.py ~/projects/simplex_stress          # core
+    venv/Scripts/python.exe scripts/stress/score.py ~/projects/simplex_stress careful
 
 Reads <root>/evidence/A and B (evidence-careful/ for that round; written by collect.py) and <root>/judge/expected-<round>.csv,
 and writes <root>/judge/results-<round>.csv: one row per function per system with

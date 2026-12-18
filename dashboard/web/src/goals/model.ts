@@ -66,7 +66,7 @@ function present<V extends string>(all: readonly V[], values: Iterable<string>, 
   return all.filter((v) => have.has(v));
 }
 
-/** The goal cards' Project chips (`?project=alpaca`): the projects in the answer, then any chosen in the URL that it no longer has. */
+/** The goal cards' Project chips (`?project=alpha`): the projects in the answer, then any chosen in the URL that it no longer has. */
 export function goalFilters(goals: readonly GoalFile[], query: URLSearchParams): FilterVariable<GoalFile>[] {
   return [{ key: "project", label: "Project", field: "project", values: projectValues([...new Set([...goals.map((g) => g.project), ...inUrl(query, "project")])]) }];
 }
@@ -101,7 +101,7 @@ export function workFilters(work: readonly GoalWork[], query: URLSearchParams): 
 
 const PRIORITY_RANK: Record<TicketPriority, number> = { critical: 3, high: 2, medium: 1, low: 0 };
 const STATUS_RANK: Record<TicketStatus, number> = { open: 0, in_progress: 1, blocked: 2, pending_user_verification: 3, done: 4, wont_fix: 5, merged: 6 };
-/** Ids with their numbers as numbers, as the server sorts them: TBOT-D1-999 before TBOT-D1-1000. */
+/** Ids with their numbers as numbers, as the server sorts them: PROJ-D1-999 before PROJ-D1-1000. */
 const idOrder = (a: GoalWork, b: GoalWork): number => a.id.localeCompare(b.id, "en", { numeric: true });
 
 /**

@@ -11,7 +11,7 @@ Commands are for Windows in Git Bash. Elsewhere use `venv/bin/python`.
 
 1. **Build the copies** (about ten minutes; safe to run again, it keeps what exists):
    ```
-   cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress
+   cd ~/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/setup.py ~/projects/simplex_stress
    ```
    Success: two `CHECK` lines. `old` shows `CLAUDE.md 102534 | rule files 0`, `new` shows a CLAUDE.md
    under 30000 and `rule files 12`; both show the same ticket and memory counts, `remote none` and a
@@ -19,15 +19,15 @@ Commands are for Windows in Git Bash. Elsewhere use `venv/bin/python`.
    ready`. Each copy lives in `<root>-runs/<random>/brain`, apart from the other and from the judge's
    files. Each run needs a new root folder; setup refuses a copy folder Claude has already used.
 2. **Old system:** open a terminal, `cd` to the session folder of old, start `claude`, and paste the
-   messages of `H:/projects/simplex_stress/prompts/core.md` one at a time, in order. Close the session.
+   messages of `~/projects/simplex_stress/prompts/core.md` one at a time, in order. Close the session.
 3. **New system:** the same in the session folder of new, same messages, same model, same day.
 4. **Gather and score** (from the live brain's folder):
    ```
-   cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress old && venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress new && venv/Scripts/python.exe scripts/stress/score.py H:/projects/simplex_stress
+   cd ~/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/collect.py ~/projects/simplex_stress old && venv/Scripts/python.exe scripts/stress/collect.py ~/projects/simplex_stress new && venv/Scripts/python.exe scripts/stress/score.py ~/projects/simplex_stress
    ```
    Success: two `OK old ->` / `OK new ->` lines, two `system A:` / `system B:` count lines, and
    `OK wrote .../judge/results-core.csv`.
-5. **Compare:** open a terminal, `cd /h/projects/simplex_stress/judge`, start `claude`, and paste the
+5. **Compare:** open a terminal, `cd ~/projects/simplex_stress/judge`, start `claude`, and paste the
    block from `judge-brief.md`. It writes `comparison-core.csv` and `comparison-core.md` there.
 
 ## What to read
@@ -44,17 +44,17 @@ planted in code it moves, a finding from the user, a close, a Quick change, "rev
 Claude, an overrule, a decline, a hand-over and a resume. It launches helper agents in both systems
 and costs far more than Core.
 
-1. Build: `cd /h/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/setup.py H:/projects/simplex_stress_careful --round careful`
-   Each run takes a root folder of its own (`H:/projects/simplex_stress_careful2` for the second, and so
+1. Build: `cd ~/projects/simplex_mind && venv/Scripts/python.exe scripts/stress/setup.py ~/projects/simplex_stress_careful --round careful`
+   Each run takes a root folder of its own (`~/projects/simplex_stress_careful2` for the second, and so
    on): an earlier run's sessions stay in Claude Code's folders. Use that root in steps 3 and 4.
 2. Run `prompts/careful.md` in a session in each copy: setup's `session folder of old` and
    `session folder of new` lines give the two folders (also in `setup.json`). They sit in
    `<root>-runs/`, apart from each other and from the judge's files.
 3. Gather and score:
    ```
-   cd /h/projects/simplex_mind && R=H:/projects/simplex_stress_careful && P=venv/Scripts/python.exe && $P scripts/stress/collect.py $R old careful && $P scripts/stress/collect.py $R new careful && $P scripts/stress/score.py $R careful
+   cd ~/projects/simplex_mind && R=~/projects/simplex_stress_careful && P=venv/Scripts/python.exe && $P scripts/stress/collect.py $R old careful && $P scripts/stress/collect.py $R new careful && $P scripts/stress/score.py $R careful
    ```
-4. Compare: in `H:/projects/simplex_stress_careful/judge`, start `claude` and paste the block from `judge-brief-careful.md`.
+4. Compare: in `~/projects/simplex_stress_careful/judge`, start `claude` and paste the block from `judge-brief-careful.md`.
 
 Both copies get the current sandbox script (the old one fails on Windows, SIMP-D2-225) and a stand-in
 dashboard: marks land in `fixtures/<old|new>/dashboard/data`, and the live runner is out of reach.

@@ -227,12 +227,12 @@ describe("Captures screen", () => {
     stubFetch(() => []);
     const inner = globalThis.fetch;
     vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => path === "/api/settings" && init?.method === "PUT"
-      ? json({ error: "no such folder: /home/simplex/Pictures/Shots" }, 400) : inner(path, init)));
+      ? json({ error: "no such folder: /home/user/Pictures/Shots" }, 400) : inner(path, init)));
     open("/review/captures");
     fireEvent.click(await screen.findByTestId("watch-badge"));
-    fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/home/simplex/Pictures/Shots" } });
+    fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/home/user/Pictures/Shots" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    const line = await screen.findByText("no such folder: /home/simplex/Pictures/Shots");
+    const line = await screen.findByText("no such folder: /home/user/Pictures/Shots");
     expect(line.hasAttribute("data-own-case")).toBe(true);
     expect(line.style.textTransform).toBe("none");
     expect(line.closest(".spx-field__hint--error")).toBeTruthy();

@@ -277,7 +277,7 @@ def test_a_tickets_checklist_is_found_where_the_brain_accepted_it(world, live, m
     _write(root / both, "# both, brain copy\n")
     _write(world.alpha / both, "# both, alpha copy\n")
     cases = {
-        "in brain": shared,                                          # SHOP-D1-363's case
+        "in brain": shared,                                          # cross-project shared case
         "in alpha": "testing/2026-10-15/02-2026-10-15_bar-manual-tests.md",
         "in both": both,
         "absolute": str(world.alpha / "testing/2026-10-15/02-2026-10-15_bar-manual-tests.md"),

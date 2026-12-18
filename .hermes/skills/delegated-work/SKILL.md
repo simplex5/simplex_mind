@@ -198,7 +198,7 @@ pixelbrowse runner (SIMP-L3-083).
    findings never do; they are recorded as findings on the ticket and the final review is pointed at
    them. Tell the user the rulings in the reply, not the reviewer's list. (The case: a fix round was sent
    for a clash with another computer's overrides file that a ten-second check showed was tracked in git
-   and held no clash, alpaca TBOT-D1-212.)
+   and held no clash.)
 8. **Never tell a reviewer what not to flag.** If a prompt says "do not flag", "at most Minor" or "the
    plan chose this", stop and remove it. A finding the plan itself mandates is yours to rule on, in the
    record, before anything is changed or dismissed.
@@ -223,7 +223,7 @@ pixelbrowse runner (SIMP-L3-083).
     reply to the user names that action, who does it, and the date it must happen by; "on the next
     run" is not enough when nothing schedules that run. The implementer's report lists it under
     **Live state**, and the checklist makes it a dated step, never an "expected, do not report"
-    line. (alpaca TBOT-D1-191: five live drones' sell dates waited on a dispatch nothing ran.)
+    line. (Example: a batch of scheduled actions waited on a dispatch job that nothing ran.)
 
 ## 6. After the last piece of an L ticket
 

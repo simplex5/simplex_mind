@@ -7,9 +7,9 @@ only on your marks; section J holds four questions only you can answer.
 **Verified against:** 556fc4a497fb12a4c9885a027f468f76d1ba0e7c
 **Covers:** src/utils/agent_skills/tickets/ticket_db.py, src/utils/agent_skills/tickets/ticket_update.py, src/utils/agent_skills/tickets/ticket_create.py, src/utils/agent_skills/tickets/ticket_read.py, src/utils/agent_skills/tickets/ticket_list.py, src/utils/agent_skills/tickets/ticket_merge.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/checklist_new.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py
 **Branch under test:** animal-town — this check is only valid on a checkout that carries the
-code (a different branch runs different code). That checkout is `H:/projects/simplex_mind`
-while it is on `animal-town`; `develop` and `master` carry the same code, the `dlss5`,
-`gta4-debug` and `florida-property-tax` branches do not.
+code (a different branch runs different code). That checkout is `~/projects/simplex_mind`
+while it is on `animal-town`; `develop` and `master` carry the same code, the `demo-gamma`,
+`demo-beta` and `demo-delta` branches do not.
 
 **What this round does and does not touch.** Sections A to G create, change, merge and close
 tickets — in a throwaway sandbox, never in your real ticket databases. The sandbox is a copy
@@ -25,10 +25,10 @@ Claude session. Every block starts with `. /tmp/sx155/env.sh`, which puts the ve
 `simplex` on PATH, defines `sx` and reloads the ticket ids earlier steps saved, so a new
 window is fine at any point.
 
-- [ ] **P1.** Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with
+- [ ] **P1.** Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with
       `(venv)`), on the branch that carries the code:
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       git branch --show-current
       git cat-file -e HEAD:src/utils/agent_skills/tickets/ticket_merge.py && echo "merge tool present"
       ```
@@ -40,11 +40,11 @@ window is fine at any point.
       (then begin again at A1).
       ```
       rm -rf /tmp/sx155 && mkdir -p /tmp/sx155
-      git -C /h/projects/simplex_mind archive HEAD src | tar -x -C /tmp/sx155
+      git -C ~/projects/simplex_mind archive HEAD src | tar -x -C /tmp/sx155
       git init -q -b demo /tmp/sx155 && git -C /tmp/sx155 config core.fsmonitor false
       printf '%s\n' 'machine: D2' 'projects:' '  demo:' "    path: $(cygpath -m /tmp/sx155)" '    ticket_prefix: DEMO' '    branch: demo' > /tmp/sx155/projects.yaml
-      printf '%s\n' 'SB=/tmp/sx155' 'PY=/h/projects/simplex_mind/venv/Scripts/python.exe' 'export PATH="/h/projects/simplex_mind/venv/Scripts:$PATH"' 'sx() { "$PY" "$SB/src/simplex_cli/__main__.py" "$@"; }' 'touch "$SB/ids"; . "$SB/ids"' > /tmp/sx155/env.sh
-      printf '%s\n' 'import sqlite3' 'for name, root in (("SIMP", "H:/projects/simplex_mind"), ("ANML", "H:/projects/PROJECT_ANIMAL_TOWN"), ("GTA", "H:/projects/gta4_debug"), ("DLSS", "H:/projects/DLSS5"), ("FPT", "H:/projects/florida_property_tax")):' '    d = sqlite3.connect("file:" + root + "/database/tickets.db?mode=ro", uri=True)' '    print(name, "tickets", d.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], "| next number", d.execute("SELECT next_num FROM ticket_counter").fetchone()[0], "| DEMO rows", d.execute("SELECT COUNT(*) FROM tickets WHERE id LIKE ?", ("DEMO-%",)).fetchone()[0])' > /tmp/sx155/livecount.py
+      printf '%s\n' 'SB=/tmp/sx155' 'PY=~/projects/simplex_mind/venv/Scripts/python.exe' 'export PATH="~/projects/simplex_mind/venv/Scripts:$PATH"' 'sx() { "$PY" "$SB/src/simplex_cli/__main__.py" "$@"; }' 'touch "$SB/ids"; . "$SB/ids"' > /tmp/sx155/env.sh
+      printf '%s\n' 'import sqlite3' 'for name, root in (("SIMP", "~/projects/simplex_mind"), ("ALPH", "~/projects/demo_alpha"), ("BETA", "~/projects/demo_beta"), ("GAMMA", "~/projects/demo_gamma"), ("DELTA", "~/projects/demo_delta")):' '    d = sqlite3.connect("file:" + root + "/database/tickets.db?mode=ro", uri=True)' '    print(name, "tickets", d.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], "| next number", d.execute("SELECT next_num FROM ticket_counter").fetchone()[0], "| DEMO rows", d.execute("SELECT COUNT(*) FROM tickets WHERE id LIKE ?", ("DEMO-%",)).fetchone()[0])' > /tmp/sx155/livecount.py
       . /tmp/sx155/env.sh
       sx project list
       "$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); import project_resolver as p; print('sx keeps tickets in', p.get_ticket_db_path())" "$SB/src/utils/agent_skills"
@@ -52,7 +52,7 @@ window is fine at any point.
       Pass: three lines —
       `* demo  (branch demo, prefix DEMO)`
       `  simplex_mind  (branch master, prefix SIMP)`
-      `sx keeps tickets in C:\Users\TETR4_\AppData\Local\Temp\sx155\database\tickets.db`
+      `sx keeps tickets in C:\Users\<user>\AppData\Local\Temp\sx155\database\tickets.db`
       <!-- src: cli.py _project_list; project_resolver.py get_ticket_db_path -->
       Fail: a project other than `demo` and `simplex_mind` in the list, or a tickets path
       outside `Temp\sx155`. Paste it and stop — do not run section A.
@@ -445,7 +445,7 @@ window is fine at any point.
       grep -h "Accepted limit" "$SB"/testing/*/*demo-limits-manual-tests.md
       sx ticket update --id "$W" --status pending_user_verification | grep -E "^(OK|ERROR)"
       sx ticket read --id "$W" | grep -E "^(  DEMO|Checklist:)"
-      ls /h/projects/simplex_mind/testing/*/*demo-limits* 2>/dev/null | wc -l
+      ls ~/projects/simplex_mind/testing/*/*demo-limits* 2>/dev/null | wc -l
       ```
       Pass (the date in the path is today's):
       `OK testing/2026-10-07/01-2026-10-07_demo-limits-manual-tests.md created and recorded on DEMO-D2-011`
@@ -523,7 +523,7 @@ Every command in this section is the real `simplex` and only reads. The numbers 
       simplex doctor | grep -A1 "closure-guard"
       ```
       Pass:
-      `[WARN] closure-guard: v4 schema (origin, user_facing/checklist, findings/groups/merged): brain, animal-town; awaiting migration: gta4-debug, dlss5, florida-property-tax`
+      `[WARN] closure-guard: v4 schema (origin, user_facing/checklist, findings/groups/merged): brain, animal-town; awaiting migration: demo-beta, demo-gamma, demo-delta`
       `       -> any ticket operation on that project migrates it (runs on connect)`
       <!-- src: doctor.py check_closure_guard -->
       Fail: `animal-town` or `brain` after `awaiting migration:`, or a `[FAIL]`. Paste the lines.
@@ -572,7 +572,7 @@ Every command in this section is the real `simplex` and only reads. The numbers 
       one reversible with `--undo`, as in E4). Show me the list of pairs first.
 - [ ] **J3b.** Leave the existing tickets as they are; the rule applies from now on only.
 - [ ] **J4.** The code is on `develop`, `master` and `animal-town`. Also merge it into these
-      project branches (`dlss5`, `gta4-debug`, `florida-property-tax`): ____
+      project branches (`demo-gamma`, `demo-beta`, `demo-delta`): ____
 
 ---
 
@@ -610,7 +610,7 @@ No command in this round spends money, pushes, commits, or writes to a real tick
 - **A branch without this code ignores the new rule.** The ticket databases are shared by
   every branch. Old code reading an upgraded database works, but it does not see findings,
   lets a ticket with an open finding be parked or closed, and lists merged tickets as
-  ordinary rows. `dlss5`, `gta4-debug` and `florida-property-tax` are such branches (J4).
+  ordinary rows. `demo-gamma`, `demo-beta` and `demo-delta` are such branches (J4).
 - **`AGENT_PROTOCOL.md` and `README.md` still describe the old rule** (every side discovery
   becomes its own ticket). `CLAUDE.md`, `AGENTS.md` and the four agent definitions that
   handle tickets (implementer, verifier, reviewer, scribe) carry the new rule.

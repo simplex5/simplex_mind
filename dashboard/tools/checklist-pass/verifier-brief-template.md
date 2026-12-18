@@ -61,7 +61,7 @@ Hard rules, because a slip here changes the user's real data:
 Use Playwright (Node) with headless Chrome:
 
 ```js
-import { chromium } from '/home/simplex/.hermes/hermes-agent/node_modules/playwright/index.mjs';
+import { chromium } from '/home/<user>/.hermes/hermes-agent/node_modules/playwright/index.mjs';
 const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', headless: true });
 const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
 await p.goto(`${process.env.BASE}/#token=${process.env.TOK}`); await p.waitForTimeout(2000);
@@ -73,7 +73,7 @@ await b.close();
 
 Keep your scripts in `$SB/` (not in `.work/`). Batch several steps into one script where you can.
 For the Chrome extension (it needs a Chrome that loads unpacked extensions) use
-`/home/simplex/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome` with
+`/home/<user>/.cache/ms-playwright/chromium-1228/chrome-linux64/chrome` with
 `chromium.launchPersistentContext(dir, {executablePath, headless: false or true, args: ['--load-extension=<sandbox copy of extension>', '--disable-extensions-except=<same>']})`;
 the extension's link must point at `$BASE`, never 4317. If you cannot make it post to the
 sandbox port, leave those steps for the user.

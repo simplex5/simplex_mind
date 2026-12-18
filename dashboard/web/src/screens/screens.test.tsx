@@ -248,7 +248,7 @@ const TICKETS: Ticket[] = [
   ticket("SIMP-D1-003", "blocked", { priority: "low" }),
   ticket("SIMP-D1-004", "pending_user_verification", { checklist: CHECKLIST, project: "alpha", checklist_project: "simplex_mind", checklist_path_rel: CHECKLIST }),
   ticket("ALPH-D1-005", "pending_user_verification", { checklist: "testing/x-manual-tests.md", project: "simplex_mind", checklist_project: "alpha", checklist_path_rel: "testing/x-manual-tests.md" }),
-  // a project ticket whose checklist the brain accepted under its own root (SHOP-D1-363's case, R-D15)
+  // a project ticket whose checklist the brain accepted under its own root (cross-project case, R-D15)
   ticket("ALPH-D1-011", "pending_user_verification", { checklist: SHARED, project: "alpha", checklist_project: "simplex_mind", checklist_path_rel: SHARED }),
   // a recorded checklist the server found in no testing tree
   ticket("ALPH-D1-012", "pending_user_verification", { checklist: "testing/2026-10-15/02-2026-10-15_gone-manual-tests.md" }),

@@ -17,13 +17,13 @@ function concept(project: string, pathRel: string, title: string, updated: strin
 }
 
 const CONCEPTS: Doc[] = [
-  concept("start_business", "concepts/business-structure.md", "Business structure", "2026-11-17T10:00:00Z"),
+  concept("acme", "concepts/business-structure.md", "Business structure", "2026-11-17T10:00:00Z"),
   concept("alpha", "concepts/pricing.md", "Pricing idea", "2026-11-10T10:00:00Z"),
   concept("alpha", "concepts/zz-old.md", "An older idea", "2026-10-01T10:00:00Z"),
 ];
 const DIAGRAM = "+-------+\n|  YOU  |      a long line that must not wrap ----------------------------------------\n+---+---+";
 const TEXTS: Record<string, string> = {
-  "start_business:concepts/business-structure.md": "# Business structure\n\n- **Owner:** you\n\n```\n" + DIAGRAM + "\n```\n",
+  "acme:concepts/business-structure.md": "# Business structure\n\n- **Owner:** you\n\n```\n" + DIAGRAM + "\n```\n",
 };
 
 function stub(concepts: Doc[]): string[] {
@@ -61,7 +61,7 @@ describe("Concepts", () => {
     stub(CONCEPTS);
     open("/concepts");
     await waitFor(() => expect(rowIds()).toHaveLength(3));
-    expect(rowIds()).toEqual(["start_business:concepts/business-structure.md", "alpha:concepts/pricing.md", "alpha:concepts/zz-old.md"]);
+    expect(rowIds()).toEqual(["acme:concepts/business-structure.md", "alpha:concepts/pricing.md", "alpha:concepts/zz-old.md"]);
     expect(screen.getByText("Concepts", { selector: "h1" })).toBeTruthy();
     expect(screen.getAllByText("Concepts").length).toBeGreaterThan(1);   // the heading and the side bar item
     expect(screen.getByTestId("no-concept").textContent).toContain(PICK_CONCEPT);
@@ -81,15 +81,15 @@ describe("Concepts", () => {
     stub(CONCEPTS);
     open("/concepts?sort=title&dir=asc");
     await waitFor(() => expect(rowIds()).toHaveLength(3));
-    expect(rowIds()).toEqual(["alpha:concepts/zz-old.md", "start_business:concepts/business-structure.md", "alpha:concepts/pricing.md"]);
+    expect(rowIds()).toEqual(["alpha:concepts/zz-old.md", "acme:concepts/business-structure.md", "alpha:concepts/pricing.md"]);
   });
 
   it("opens a concept into the URL and shows its diagram unwrapped", async () => {
     const calls = stub(CONCEPTS);
     open("/concepts");
     await waitFor(() => expect(rowIds()).toHaveLength(3));
-    fireEvent.click(screen.getByTestId("concept-row-start_business:concepts/business-structure.md"));
-    expect(new URLSearchParams(window.location.search).get("concept")).toBe("start_business:concepts/business-structure.md");
+    fireEvent.click(screen.getByTestId("concept-row-acme:concepts/business-structure.md"));
+    expect(new URLSearchParams(window.location.search).get("concept")).toBe("acme:concepts/business-structure.md");
     const reader = await screen.findByTestId("concept-reader");
     const pre = await waitFor(() => {
       const el = reader.querySelector("pre");
@@ -99,7 +99,7 @@ describe("Concepts", () => {
     expect(pre.textContent).toBe(DIAGRAM);
     expect(pre.style.whiteSpace).toBe("pre");
     expect(within(reader).getByText("Business structure", { selector: "h2" })).toBeTruthy();
-    expect(calls.some((c) => c.startsWith(conceptReadPath("start_business", "concepts/business-structure.md")))).toBe(true);
+    expect(calls.some((c) => c.startsWith(conceptReadPath("acme", "concepts/business-structure.md")))).toBe(true);
   });
 
   it("says where concepts come from when there are none", async () => {

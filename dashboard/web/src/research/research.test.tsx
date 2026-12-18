@@ -18,16 +18,16 @@ function doc(project: string, pathRel: string, title: string, updated: string): 
 }
 
 const FILES: Doc[] = [
-  doc("start_business", "research/money.md", "Money", "2026-11-19T04:09:00Z"),
-  doc("start_business", "research/entity-options.html", "LLC, S-corp and the other options", "2026-11-18T23:23:00Z"),
-  doc("florida_property_tax", "research/background/ballot.md", "Ballot history", "2026-10-01T10:00:00Z"),
+  doc("acme", "research/money.md", "Money", "2026-11-19T04:09:00Z"),
+  doc("acme", "research/entity-options.html", "LLC, S-corp and the other options", "2026-11-18T23:23:00Z"),
+  doc("civic_data", "research/background/ballot.md", "Ballot history", "2026-10-01T10:00:00Z"),
 ];
 const PAGE = "<!DOCTYPE html><html><head><title>LLC</title><script>alert(1)</script></head><body><h1>Options</h1></body></html>";
 const TEXTS: Record<string, string> = {
-  "start_business:research/money.md": "# Money\n\nBanks and cards.\n",
-  "start_business:research/entity-options.html": PAGE,
+  "acme:research/money.md": "# Money\n\nBanks and cards.\n",
+  "acme:research/entity-options.html": PAGE,
 };
-const CONCEPTS: Doc[] = [doc("start_business", "concepts/roles.md", "Company roles", "2026-11-19T04:00:00Z")];
+const CONCEPTS: Doc[] = [doc("acme", "concepts/roles.md", "Company roles", "2026-11-19T04:00:00Z")];
 
 function stub(files: Doc[]): string[] {
   const calls: string[] = [];
@@ -69,7 +69,7 @@ describe("Research", () => {
     stub(FILES);
     open("/research");
     await waitFor(() => expect(rowIds()).toHaveLength(3));
-    expect(rowIds()).toEqual(["start_business:research/money.md", "start_business:research/entity-options.html", "florida_property_tax:research/background/ballot.md"]);
+    expect(rowIds()).toEqual(["acme:research/money.md", "acme:research/entity-options.html", "civic_data:research/background/ballot.md"]);
     expect(screen.getByText("Research", { selector: "h1" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Research/ })).toBeTruthy();   // the side bar item
     expect(screen.getByTestId("no-research").textContent).toContain(PICK_FILE);
@@ -78,35 +78,35 @@ describe("Research", () => {
 
   it("filters projects out from the URL, and the chips count each project's files", async () => {
     stub(FILES);
-    open("/research?project=florida_property_tax");
-    await waitFor(() => expect(rowIds()).toEqual(["florida_property_tax:research/background/ballot.md"]));
+    open("/research?project=civic_data");
+    await waitFor(() => expect(rowIds()).toEqual(["civic_data:research/background/ballot.md"]));
     expect(screen.getByTestId("research-count").textContent).toBe("1 of 3 files");
     expect(screen.getAllByTestId("research-path").map((p) => p.textContent?.startsWith("research/background/ballot.md"))).toEqual([true]);
-    expect(screen.getByRole("button", { name: /Project start_business/ }).textContent).toContain("2");
+    expect(screen.getByRole("button", { name: /Project acme/ }).textContent).toContain("2");
   });
 
   it("filters by format and sorts by project from the URL", async () => {
     stub(FILES);
     open("/research?format=md&sort=project&dir=asc");
     await waitFor(() => expect(rowIds()).toHaveLength(2));
-    expect(rowIds()).toEqual(["florida_property_tax:research/background/ballot.md", "start_business:research/money.md"]);
+    expect(rowIds()).toEqual(["acme:research/money.md", "civic_data:research/background/ballot.md"]);
   });
 
   it("opens a Markdown file into the URL and reads it", async () => {
     const calls = stub(FILES);
     open("/research");
     await waitFor(() => expect(rowIds()).toHaveLength(3));
-    fireEvent.click(screen.getByTestId("research-row-start_business:research/money.md"));
-    expect(new URLSearchParams(window.location.search).get("file")).toBe("start_business:research/money.md");
+    fireEvent.click(screen.getByTestId("research-row-acme:research/money.md"));
+    expect(new URLSearchParams(window.location.search).get("file")).toBe("acme:research/money.md");
     const reader = await screen.findByTestId("research-reader");
     await waitFor(() => expect(within(reader).getByText("Banks and cards.")).toBeTruthy());
     expect(reader.style.maxWidth).toBe(READER_MAX_WIDTH + "px");
-    expect(calls.some((c) => c.startsWith(researchReadPath("start_business", "research/money.md")))).toBe(true);
+    expect(calls.some((c) => c.startsWith(researchReadPath("acme", "research/money.md")))).toBe(true);
   });
 
   it("shows a web page in a sandboxed frame with no scripts, a policy that fetches nothing, and links to new tabs", async () => {
     stub(FILES);
-    open("/research?file=" + encodeURIComponent("start_business:research/entity-options.html"));
+    open("/research?file=" + encodeURIComponent("acme:research/entity-options.html"));
     const frame = await screen.findByTestId("research-frame");
     expect(frame.getAttribute("sandbox")).toBe("allow-popups allow-popups-to-escape-sandbox");
     expect(frame.getAttribute("sandbox")).not.toMatch(/allow-scripts|allow-same-origin|allow-forms|allow-top-navigation/);
@@ -155,7 +155,7 @@ describe("the collapsible list (Research and Concepts)", () => {
   it("starts collapsed after a reload, and the open reader then takes the full width", async () => {
     window.localStorage.setItem(CONCEPT_LIST_COLLAPSED_KEY, "1");
     stub(FILES);
-    open("/concepts?concept=" + encodeURIComponent("start_business:concepts/roles.md"));
+    open("/concepts?concept=" + encodeURIComponent("acme:concepts/roles.md"));
     const reader = await screen.findByTestId("concept-reader");
     expect(screen.getByTestId("concept-list").hidden).toBe(true);
     expect(screen.getByTestId("concept-list-panel").getAttribute("data-collapsed")).toBe("true");

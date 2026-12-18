@@ -31,7 +31,7 @@ Spend: none. Nothing is written.
 
 - [ ] **P1. A terminal in the repo:**
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/simplex_mind
       ```
 - [ ] **P2.** `git branch --show-current` prints `develop`.
 

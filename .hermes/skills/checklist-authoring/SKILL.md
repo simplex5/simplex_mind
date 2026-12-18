@@ -14,7 +14,7 @@ One copy for every agent: CLAUDE.md and AGENTS.md point here. The rule numbers a
 is ever renumbered. After the last step is written, the agent pass follows (the `checklist-pass`
 skill, `.hermes/skills/checklist-pass/SKILL.md` on this branch).
 
-Adapted from PROJECT_ANIMAL_TOWN's protocol (born from an audit where ~80% of checklist
+Adapted from an earlier project's protocol (born from an audit where ~80% of checklist
 defects were wrong at authoring time) plus the brain's own lessons from 2026-09-05. A
 checklist is built from the **repo's current state**, never from ticket notes or design
 intent, and names the exact command for every step. Every claim needs a source.
@@ -49,8 +49,8 @@ intent, and names the exact command for every step. Every claim needs a source.
 5. **Expected-but-looks-like-a-bug callouts**: correct behaviour that resembles a failure
    gets an explicit "expected — do not report" line with one sentence of why. Never for a state
    that lasts only until a later timer run or user action: that is a step with the date it must
-   happen by, and the hand-over says the same (SIMP-D1-214; alpaca TBOT-D1-191, where five live
-   drones kept "no sell date: expected" until two days before their sale was due).
+   happen by, and the hand-over says the same (SIMP-D1-214: a scheduled step kept
+   "not set yet: expected" until two days before its deadline).
 6. **Corrections are held to the same standard** and re-stamp Verified against.
 7. **Dev-command appendix**: every command used, one line each, spend called out (a model
    call, a push) — the tester must never have to discover a command.

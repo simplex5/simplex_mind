@@ -702,7 +702,7 @@ def checklists_enabled_for_ticket(ticket_id: str) -> bool:
 
 def infer_project_from_prefix(ticket_id: str) -> Optional[str]:
     """
-    Given a ticket ID like 'SHOP-122', extract the prefix and find the
+    Given a ticket ID like 'PROJ-122', extract the prefix and find the
     matching project in projects.yaml.
 
     Returns:

@@ -34,7 +34,7 @@ WORK_FIELDS = ("id", "title", "status", "priority", "ticket_type", "created_at",
 
 
 def _id_key(ticket_id: str) -> list:
-    """An id's sort key with its numbers as numbers, so TBOT-D1-999 comes before TBOT-D1-1000."""
+    """An id's sort key with its numbers as numbers, so PROJ-D1-999 comes before PROJ-D1-1000."""
     return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", ticket_id or "")]
 
 

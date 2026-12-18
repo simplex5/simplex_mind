@@ -1,8 +1,8 @@
 """Gather what one stress-test session did (SIMP-D2-227).
 
-    venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress old
-    venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress new
-    venv/Scripts/python.exe scripts/stress/collect.py H:/projects/simplex_stress_careful old careful
+    venv/Scripts/python.exe scripts/stress/collect.py ~/projects/simplex_stress old
+    venv/Scripts/python.exe scripts/stress/collect.py ~/projects/simplex_stress new
+    venv/Scripts/python.exe scripts/stress/collect.py ~/projects/simplex_stress_careful old careful
 
 Reads the copy's Claude Code transcripts, its databases and its git log, and writes
 <root>/evidence/<A|B>/ (evidence-careful/ for that round; the letter from setup.json, so the judge does not see which

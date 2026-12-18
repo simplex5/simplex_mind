@@ -462,7 +462,7 @@ def test_a_mark_keeps_the_issue_logged_from_its_step(tree, live):
     """DASH-D1-009: a failed step's mark carries the ticket id of the issue logged from it; a null
     issue is no link and is not stored, so a mark without one reads back exactly as before."""
     marks = {"A1": {"state": "fail", "seen": "it broke", "fp": "f1", "issue": "DASH-D1-009"},
-             "A2": {"state": "fail", "seen": "", "fp": "f2", "issue": "SHOP-122"},
+             "A2": {"state": "fail", "seen": "", "fp": "f2", "issue": "PROJ-122"},
              "A3": {"state": "fail", "seen": "", "fp": "f3", "issue": None},
              "A4": {"state": "pass", "seen": "", "fp": "f4"}}
     body = {"marks": marks, "sha256": sha(BATTERY), "saved_at": 1000}

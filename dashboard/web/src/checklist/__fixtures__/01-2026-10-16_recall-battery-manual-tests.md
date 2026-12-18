@@ -19,9 +19,9 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/home/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
@@ -113,10 +113,10 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
       databases, or an `ERROR` line.
 - [ ] **D3. The copy has the tree; the live database does not.**
       ```
-      simplex memory tree show app_test2 --db "$SNAP" | head -3; echo ---; simplex memory tree show app_test2 | head -2
+      simplex memory tree show demo_app --db "$SNAP" | head -3; echo ---; simplex memory tree show demo_app | head -2
       ```
-      Pass: above `---` you see `app_test2  "app_test2"  0 memories  1 keywords`, then indented rows
-      such as `  app_test2/aisle-tag  "aisles"  8 memories  19 keywords`. Below `---` you see
+      Pass: above `---` you see `demo_app  "demo_app"  0 memories  1 keywords`, then indented rows
+      such as `  demo_app/ui-tag  "ui"  8 memories  19 keywords`. Below `---` you see
       `(no nodes yet)`. Then run B2 again: it prints `nodes: 0`.
       <!-- src: memory_tree_cli.py _show; output captured 2026-10-16 -->
       Fail: nodes below `---`, or B2 printing anything but `nodes: 0`.
@@ -124,7 +124,7 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
       ```
       simplex memory tree show --db database/memory/memory.db; echo "exit=$?"
       ```
-      Pass: `ERROR database/memory/memory.db is the live memory database (/home/simplex/projects/simplex_mind/database/memory/memory.db); use_db needs a copy`, then `exit=2`.
+      Pass: `ERROR database/memory/memory.db is the live memory database (/home/<user>/projects/simplex_mind/database/memory/memory.db); use_db needs a copy`, then `exit=2`.
       <!-- src: memory_db.py use_db ValueError; memory_tree_cli.py main exit 2 -->
       Fail: a tree listing, or `exit=0`.
 
@@ -132,14 +132,14 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
 
 - [ ] **E1. The case file checks out against the copy.**
       ```
-      simplex memory battery check --file database/memory/recall_battery_app_test2.yaml --db "$SNAP"
+      simplex memory battery check --file database/memory/recall_battery_demo_app.yaml --db "$SNAP"
       ```
       Pass: `ok: 19 cases`.
       <!-- src: recall_battery.py main "ok: {len(cases)} cases" -->
       Fail: `ERROR N problem(s) in …`. Paste the problem lines.
 - [ ] **E2. A broken case file is refused, with the problem named.**
       ```
-      sed 's/^- id: M2$/- id: M1/' database/memory/recall_battery_app_test2.yaml > /tmp/sm-battery-check/broken.yaml; simplex memory battery check --file /tmp/sm-battery-check/broken.yaml --db "$SNAP"; echo "exit=$?"
+      sed 's/^- id: M2$/- id: M1/' database/memory/recall_battery_demo_app.yaml > /tmp/sm-battery-check/broken.yaml; simplex memory battery check --file /tmp/sm-battery-check/broken.yaml --db "$SNAP"; echo "exit=$?"
       ```
       Pass: `ERROR 1 problem(s) in /tmp/sm-battery-check/broken.yaml:`, then
       `  case 2 (M1): id M1 listed twice (also case 1)`, then `exit=1`.
@@ -147,7 +147,7 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
       Fail: `ok: 19 cases`.
 - [ ] **E3. A full run writes the report (about a minute).**
       ```
-      time simplex memory battery run --file database/memory/recall_battery_app_test2.yaml --db "$SNAP" --sweep --tree as-built,refiled --out /tmp/sm-battery-check/a.md
+      time simplex memory battery run --file database/memory/recall_battery_demo_app.yaml --db "$SNAP" --sweep --tree as-built,refiled --out /tmp/sm-battery-check/a.md
       ```
       Pass: `report: /tmp/sm-battery-check/a.md`, then a `real` time of a few minutes at most.
       <!-- src: recall_battery.py main "report: {args.out}" -->
@@ -156,7 +156,7 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
       and the tree are still waiting for your approval.
 - [ ] **E4. The same inputs give the same report, byte for byte.**
       ```
-      simplex memory battery run --file database/memory/recall_battery_app_test2.yaml --db "$SNAP" --sweep --tree as-built,refiled --out /tmp/sm-battery-check/b.md && cmp /tmp/sm-battery-check/a.md /tmp/sm-battery-check/b.md && echo SAME
+      simplex memory battery run --file database/memory/recall_battery_demo_app.yaml --db "$SNAP" --sweep --tree as-built,refiled --out /tmp/sm-battery-check/b.md && cmp /tmp/sm-battery-check/a.md /tmp/sm-battery-check/b.md && echo SAME
       ```
       Pass: `report: /tmp/sm-battery-check/b.md`, then `SAME`.
       Fail: `cmp` prints `differ: byte …`.
@@ -170,7 +170,7 @@ databases. Run the steps in one terminal window, in order: later steps use `$SNA
       Fail: either line missing.
 - [ ] **E6. The run refuses to write its report over the snapshot.**
       ```
-      simplex memory battery run --file database/memory/recall_battery_app_test2.yaml --db "$SNAP" --out "$SNAP"; echo "exit=$?"
+      simplex memory battery run --file database/memory/recall_battery_demo_app.yaml --db "$SNAP" --out "$SNAP"; echo "exit=$?"
       ```
       Pass: `ERROR --out /tmp/sm-battery-check/snap.db is the --db snapshot; the report goes to another file`, then `exit=2`.
       <!-- src: recall_battery.py main --out check -->

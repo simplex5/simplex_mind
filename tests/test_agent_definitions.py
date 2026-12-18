@@ -3,6 +3,7 @@
 Model and effort are set only in `.claude/agents/*.md`: a definition that leaves either out
 runs at the session's own, which is what the launch rules exist to prevent.
 """
+import json
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,18 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 AGENTS = sorted((REPO / ".claude" / "agents").glob("*.md"))
 SKILL = REPO / ".claude" / "skills" / "delegated-work"
+
+
+def _xhigh_allowed_projects() -> set[str]:
+    """Optional local opt-in list in gitignored database/config.json (`xhigh_allowed_projects`)."""
+    cfg = REPO / "database" / "config.json"
+    if not cfg.is_file():
+        return set()
+    try:
+        raw = json.loads(cfg.read_text(encoding="utf-8")).get("xhigh_allowed_projects") or []
+    except (OSError, ValueError):
+        return set()
+    return {p for p in raw if isinstance(p, str) and p}
 
 
 def _frontmatter(path: Path) -> dict:
@@ -37,8 +50,9 @@ def test_definition_sets_model_and_effort(path):
     assert fm.get("effort"), f"{path.name}: effort missing"
     # The one limit a test keeps (user, 2026-10-10: no extra-high effort, ever, on any model).
     # It sets nothing: which of the other levels a file uses is the file's own business.
-    # The one exception: hedgefund's seats keep the paper's xhigh (user, 2026-12-10, HEDGE-M-D1-001).
-    ruled_out = {"max"} if path.stem.startswith("hedgefund--") else {"xhigh", "max"}
+    # A local project can opt in via `xhigh_allowed_projects` in gitignored database/config.json.
+    prefix = path.stem.partition("--")[0] if "--" in path.stem else ""
+    ruled_out = {"max"} if prefix in _xhigh_allowed_projects() else {"xhigh", "max"}
     assert fm.get("effort") not in ruled_out, f"{path.name}: effort {fm.get('effort')!r} is ruled out"
 
 

@@ -175,7 +175,7 @@ def test_cost_of_a_ticket_exact_agents_and_upper_bound_sessions(usage, capsys):
 def test_cost_shows_a_generated_size_variant_name_whole_and_aligned(usage, capsys):
     """SIMP-D1-200: a generated sized agent type (30 characters) ran past the old 24-character
     ticket column and the 32-character session column."""
-    long_type = "app_test2--frontend-engineer-m"
+    long_type = "demo_app--frontend-engineer-m"
     conn = conversation_db.get_connection()
     conversation_db.insert_usage(conn, uuid="f1", session_id=S_A, timestamp=NOW % 6, message_id="m8",
                                  input_tokens=1, output_tokens=1, cache_creation_tokens=0,
