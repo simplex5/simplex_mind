@@ -52,7 +52,7 @@ honest inventory.
   `simplex distill`, `simplex bench` and `simplex memory eval judge` send data only when you run
   them; the eval judge sends each sampled message, its last turns (a turn over 1,400 characters
   cut to its head and tail) and the text of the memories pooled for it, under labels with no
-  memory id, through headless `claude -p`.
+  memory id, through your configured headless CLI backend (`claude`, `agy`, `hermes`, or `codex`).
 
 ## How to remove data
 

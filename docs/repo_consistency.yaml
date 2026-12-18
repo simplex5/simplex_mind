@@ -264,8 +264,8 @@ rules:
       - office-app
 
   - id: runtime-prompts-cli-agnostic
-    description: "Onboarding, CLI, hook, and doctor prompts must stay CLI-agnostic (SIMP-D1-330)"
-    severity: warn
+    description: "Onboarding, CLI, hook, and doctor prompts must stay CLI-agnostic (ratcheted to fail in SIMP-D1-333)"
+    severity: fail
     pattern: "restart Claude Code|tell Claude|fresh claude|a new claude|Claude Code's 10,000-character hook limit|Claude Code's PATH"
     ignore_case: false
     skip_comments: true
@@ -276,6 +276,24 @@ rules:
       - "src/utils/agent_skills/agent_guard.py"
       - "src/utils/agent_skills/memory/session_digest.py"
       - "src/utils/agent_skills/memory/protocol_gate.py"
+
+  - id: no-hardcoded-claude-cli
+    description: "Headless CLI lookups must go through headless_llm.py instead of bare shutil.which('claude') (SIMP-D1-333)"
+    severity: fail
+    pattern: "shutil\\.which\\(\\s*['\"]claude['\"]\\s*\\)"
+    ignore_case: false
+    skip_comments: true
+    roles:
+      - brain-cli
+      - brain-core-skills
+      - brain-memory
+      - brain-tickets
+      - brain-conversation
+      - project-relay
+      - cli-adapters
+      - scripts
+    exclude_paths:
+      - "src/utils/agent_skills/headless_llm.py"
 
 chains:
   - id: instruction-mirrors

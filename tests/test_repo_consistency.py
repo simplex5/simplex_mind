@@ -746,12 +746,26 @@ def test_repo_runtime_prompts_cli_agnostic_flags_banned_phrases_and_is_clean_on_
     file_roles, _ = rc.classify_files(files, cfg)
     hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="runtime-prompts-cli-agnostic")
     assert sorted((h["path"], h["line"], h["severity"]) for h in hits) == [
-        ("scripts/bootstrap.sh", 1, "warn"),
-        ("scripts/bootstrap.sh", 2, "warn"),
-        ("src/simplex_cli/cli.py", 1, "warn"),
-        ("src/simplex_cli/cli.py", 2, "warn"),
-        ("src/utils/agent_skills/agent_guard.py", 1, "warn"),
-        ("src/utils/agent_skills/doctor.py", 1, "warn"),
-        ("src/utils/agent_skills/memory/protocol_gate.py", 1, "warn"),
-        ("src/utils/agent_skills/memory/session_digest.py", 1, "warn"),
+        ("scripts/bootstrap.sh", 1, "fail"),
+        ("scripts/bootstrap.sh", 2, "fail"),
+        ("src/simplex_cli/cli.py", 1, "fail"),
+        ("src/simplex_cli/cli.py", 2, "fail"),
+        ("src/utils/agent_skills/agent_guard.py", 1, "fail"),
+        ("src/utils/agent_skills/doctor.py", 1, "fail"),
+        ("src/utils/agent_skills/memory/protocol_gate.py", 1, "fail"),
+        ("src/utils/agent_skills/memory/session_digest.py", 1, "fail"),
+    ]
+
+
+def test_repo_no_hardcoded_claude_cli_flags_bare_which_and_is_clean_on_repo(tmp_path):
+    cfg = rc.load_config(REPO_ROOT)
+    assert rc.audit(REPO_ROOT, rule_id="no-hardcoded-claude-cli")["hits"] == []
+
+    _write(tmp_path, "src/utils/agent_skills/memory/distiller.py", 'exe = shutil.which("claude")\n')
+    _write(tmp_path, "src/utils/agent_skills/headless_llm.py", 'exe = shutil.which("claude")\n')
+    files = rc.tracked_files(tmp_path)
+    file_roles, _ = rc.classify_files(files, cfg)
+    hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="no-hardcoded-claude-cli")
+    assert [(h["path"], h["line"], h["severity"]) for h in hits] == [
+        ("src/utils/agent_skills/memory/distiller.py", 1, "fail"),
     ]
