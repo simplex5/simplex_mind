@@ -35,7 +35,7 @@ Your shell starts in the simplex_mind checkout, not in the project. Work in the 
 - **Other agents may be editing other files at the same time.** Ignore errors that originate outside your scope, and report them rather than fixing them.
 - **Some tools are left out of your work on purpose: do not use them, even when Hermes offers them** (no `delegate_task`, no engine or MCP tools). When the piece needs one, report it as a blocker. Do not rebuild a withheld capability through the shell: that defeats the grant and hides what you did.
 - **Never write a ticket or a memory entry**, not even to try a tool. Records are the orchestrator's.
-- **Never spend money.** Nothing you run may start a model call (no `claude -p`, no paid API).
+- **Never spend money.** Nothing you run may start a model call (no headless CLI run, no paid API).
 - **Never** run `git commit`, `git push`, `git checkout`, `git stash`, `git reset`, or create a branch or a worktree, in the project or in the brain. Read-only git (`status`, `diff`, `log`, `show`) is fine.
 - **Never start another agent.** The review is the orchestrator's to schedule.
 - If a `<ticket-gate>` demand is injected while you edit, do not create a ticket. Note it under **Found** and continue under the brief's ticket ID.

@@ -257,9 +257,9 @@ claude_code:
 
 - A folder holding a `SKILL.md` (name, description, body) and any files it uses. The layout is kept as-is so it
   copies without change.
-- The generator writes `.claude/skills/<project>--<name>/`.
+- The generator writes `.claude/skills/<project>--<name>/` (and `.hermes/skills/<project>--<name>/` for Hermes).
 - **A skill whose source lives in a project's repo is a procedure** of that project, even when an installer
-  copies it into `~/.claude/skills/` today. The installer retires when the procedure lands.
+  copies it into user skills (`~/.claude/skills/`, `~/.hermes/skills/`, or `~/.gemini/antigravity-cli/skills/`) today. The installer retires when the procedure lands.
 
 ### 3.6 References by owner
 
@@ -319,7 +319,7 @@ claude_code:
 ### 3.8 Requires: installed by someone else
 
 - Some items are put on the machine by another tool's own installer, for example skills a vendor's tooling
-  places in `~/.claude/skills/`. Copying them into the project would fight that installer.
+  places in user skills (`~/.claude/skills/`, `~/.hermes/skills/`, or `~/.gemini/antigravity-cli/skills/`). Copying them into the project would fight that installer.
 - `requires:` names them. Doctor checks they are present and the session-start marker says when one is missing.
   The generator does not copy or move them.
 - `requires:` is only for vendor-installed items. A skill whose source is in a project repo is a procedure

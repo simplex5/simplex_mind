@@ -769,3 +769,20 @@ def test_repo_no_hardcoded_claude_cli_flags_bare_which_and_is_clean_on_repo(tmp_
     assert [(h["path"], h["line"], h["severity"]) for h in hits] == [
         ("src/utils/agent_skills/memory/distiller.py", 1, "fail"),
     ]
+
+
+def test_repo_docs_cli_agnostic_prompts_flags_claude_only_docs_and_is_clean_on_repo(tmp_path):
+    cfg = rc.load_config(REPO_ROOT)
+    assert rc.audit(REPO_ROOT, rule_id="docs-cli-agnostic-prompts")["hits"] == []
+
+    _write(tmp_path, "PRIVACY.md", "Runs through headless `claude -p`.\n")
+    _write(tmp_path, "docs/rules/320-memory-upkeep.md", "Then restart Claude Code.\n")
+    _write(tmp_path, ".claude/agents/verifier.md", "No `claude -p`, no paid API.\n")
+    files = rc.tracked_files(tmp_path)
+    file_roles, _ = rc.classify_files(files, cfg)
+    hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="docs-cli-agnostic-prompts")
+    assert sorted((h["path"], h["line"], h["severity"]) for h in hits) == [
+        (".claude/agents/verifier.md", 1, "fail"),
+        ("PRIVACY.md", 1, "fail"),
+        ("docs/rules/320-memory-upkeep.md", 1, "fail"),
+    ]

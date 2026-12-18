@@ -45,12 +45,12 @@ integration. How Hermes is wired and checked is in [hermes-setup.md](hermes-setu
   check reads live token totals from Claude Code transcripts; the lightweight turn transcript the
   Hermes bridge writes carries text turns only, so that demand never fires under Hermes. Watch
   context usage in the Hermes TUI bar instead.
-- **Tools that rely on headless `claude -p` or Claude Code transcripts.**
-  - `simplex distill`, `simplex bench`, and `simplex memory eval judge` invoke headless `claude -p`,
-    so running them still requires Claude Code installed and authenticated.
-  - `simplex office` watches Claude Code subagent transcripts (`~/.claude/projects/.../subagents/`),
-    not Hermes `delegate_task` runs.
-  - `simplex cost` reports Hermes token usage per session and model (from Hermes `state.db`'s
+- **Per-subagent cost breakdown.**
+  - `simplex distill`, `simplex bench`, and `simplex memory eval judge` now support configurable
+    headless CLI backends (`--backend auto|claude|agy|hermes|codex`, `SIMP-D1-331`), and
+    `simplex office` watches Claude Code, Antigravity CLI, and Hermes `state.db` subagents
+    (`SIMP-D1-332`).
+  - `simplex cost` still reports Hermes token usage per session and model (from Hermes `state.db`'s
     `session_model_usage`), rather than breaking down cost per delegated subagent. `simplex agents`
     still lists every Hermes `delegate_task` launch.
 - **Project `.mcp.json` servers vs Hermes's `config.yaml`.** `simplex project use <name>` generates

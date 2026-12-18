@@ -49,13 +49,14 @@ Hard rules (a slip here changes the user's real data or GitHub):
 - Before your first write-type step, prove routing once: `simplex ticket read --id <TICKET-ID>` works and
   `python -c "import simplex_cli.cli as c; print(c.REPO_ROOT)"` prints `$BR`.
 
-## Real Claude Code sessions (when a step needs one)
-Run them headless from `$BR`: `claude -p --model opus --effort low --output-format json < $SB/prompt.txt` (prompt on stdin; a
-trailing prompt argument gets swallowed by variadic flags), or `--output-format stream-json --verbose` when you
-need hook markers (systemMessage text shows in the stream). Resume with `--resume <session_id>`. `env.sh` already
-unset `ANTHROPIC_API_KEY`, so the run uses the user's claude.ai login, not API billing. At most 6 sessions per
-agent. Ask the model to quote lines verbatim from its context or run exact commands; check what it says against
-the sandbox's own records (hooks.db, files) before you call it a pass.
+## Real headless agent sessions (when a step needs one)
+Run them headless from `$BR` using your configured AI CLI (prompt on stdin; a trailing prompt argument can be
+swallowed by variadic flags):
+- Claude Code: `claude -p --model opus --effort low --output-format json < $SB/prompt.txt` (or `--output-format stream-json --verbose` when you need hook markers; resume with `--resume <session_id>`; `env.sh` already unset `ANTHROPIC_API_KEY`, so the run uses the claude.ai login).
+- Antigravity CLI: `agy -p --effort low --output-format json < $SB/prompt.txt`.
+- Hermes Agent: `hermes chat --query-file - --oneshot -Q --reasoning low < $SB/prompt.txt`.
+At most 6 sessions per agent. Ask the model to quote lines verbatim from its context or run exact commands; check
+what it says against the sandbox's own records (hooks.db, files) before you call it a pass.
 A step whose point is that a subagent actually runs (it would spend at that agent's model) is left for the user
 with a `For you:` note; a step whose point is a refusal (a guard denies a launch) may be run headless.
 
