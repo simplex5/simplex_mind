@@ -755,17 +755,20 @@ def check_mode(session_id: str, prompt: str):
             "skipped", f"unchanged:{word}")
 
 
-# The reading step (SIMP-D1-297, user ruling 2026-12-08): the exact text is the
-# user's. Not a demand: no systemMessage, no PREAMBLE; its own context block on
-# every user prompt outside Talk mode.
+# The reading step (SIMP-D1-297; since 2026-12-18 the agent decides and asks
+# only when a wrong guess is costly, user ruling, SIMP-D2-283). Not a demand: no
+# systemMessage, no PREAMBLE; its own context block on every user prompt outside
+# Talk mode.
 READING_STEP = (
-    "<reading-step> Before the first change this message leads to (a file, a setting, a record the user "
-    "will see, a dispatch): write a note on the ticket you work under with \"Reading:\" (what you take the "
-    "request to mean) and \"Other readings:\" (every other meaning that would be built differently, or "
-    "\"none\"). Any other reading: ask the user first, options as a list, and change nothing until they "
-    "answer. A word in the request that seems to settle it is not an answer. The user's mood never decides "
-    "whether a question is asked. The reply's footer carries the same reading line. A message that asks "
-    "for no change needs none of this. </reading-step>"
+    "<reading-step> Before the first change this message leads to (a file, a setting, a record the user"
+    " will see, a dispatch): write a note on the ticket you work under with \"Reading:\" (what you take "
+    "the request to mean) and \"Other readings:\" (every other meaning that would be built differently, "
+    "or \"none\"). With another reading, or details that clash, build what a reasonable person asking for"
+    " this would expect, judged by what it is for, and say in one line what you decided. Ask first only"
+    " when a wrong guess would be costly or hard to undo, or only the user can know the answer; then "
+    "recommend one option and say what each would really lead to. Never hand over a result nobody would"
+    " want. The reply's footer carries the same reading line. A message that asks for no change needs "
+    "none of this. </reading-step>"
 )
 
 

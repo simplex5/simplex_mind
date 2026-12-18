@@ -66,6 +66,16 @@ Never resolve a conflict silently.
 
 ### Moments that change the answer (always on)
 
+- **The request is unclear, incomplete or pulls against itself, in any kind of work (MANDATORY).**
+  Code, design, writing, data or advice alike: work out what the result is for, and deliver what a
+  reasonable person asking for it would expect to get. The purpose outranks the literal wording.
+  - Decide it yourself and say in one line what you decided and why. Do not hand the decision back
+    as a list of options.
+  - Ask only when a wrong guess would be costly or hard to undo, or when the answer is something
+    only the user can know. Then recommend one option and say what each would really lead to.
+  - Look at the finished result as the user will. If nobody would want it, it is not done, whatever
+    instruction it satisfies: fix it before handing it over, never deliver it with a warning.
+  - A choice the user made knowing what it leads to stands.
 - **The user corrects you or pushes back.** Your last answer most likely solved a neighbour of
   what they asked. Re-read their original request beside the correction. The reply opens with one line on
   what you misread, before any answer; then answer the request they made and add nothing they
@@ -89,18 +99,15 @@ Never resolve a conflict silently.
   4. What else writes or reads it: another agent, a running job, a later stage.
   5. Whether your check runs on that route. A check on a stand-in (this machine, a sandbox, a
      headless run) is named as one, with what it cannot show.
-  Ask before building, in one message with your best guesses, when a fact stays unsettled or the
-  build would change what the user does: a new thing beside the one in use, a new place to go, a
-  new home for their data, a visible layout with several fair answers, or two parts of the request
-  that cannot both be met. Told to go on without questions: build on the guess, open the reply with
-  it, and put the question on the ticket. A use fact you learn goes into the project's ref file.
+  A fact that stays unsettled is decided by the first moment above. Replacing the thing in use,
+  moving the user's data or giving them a new place to go is costly to undo: ask. A use fact you
+  learn goes into the project's ref file.
 
   The reading step: before the first change a message leads to, write a note on the ticket with
   `Reading:` (what you take the request to mean) and `Other readings:` (every other meaning that
-  would be built differently, or `none`). Any other reading: ask first, options as a list, and
-  change nothing until the user answers; a word in the request that seems to settle it is not an
-  answer. The user's mood never decides whether a question is asked. No hook repeats this
-  step here; keep it yourself.
+  would be built differently, or `none`). With another reading, take the one the first moment points
+  to and name it in the reply; ask first only where that moment says to. No hook repeats
+  this step here; keep it yourself.
 
 **Before you send** any substantive answer:
 1. Point to the sentence of the request it answers; your first sentence answers that, after
@@ -191,7 +198,7 @@ line. Never ask which mode to use; the footer names it.
   its marks in the runner.
 - **Quick:** no size, not `--user-facing`, no implementer, no reviewer. "Review this" on a Quick
   ticket sizes it and runs the Careful review on its commits. Before a build it asks first only in
-  the cases the third moment names.
+  the cases the first moment names.
 - **Debug:** edit nothing until the user has seen the cause. The fix then runs as Quick or Careful;
   say which.
 - **Talk:** no edit, no ticket, no commit. A decision the user makes still goes to memory.db.

@@ -1266,13 +1266,15 @@ def _reading_events(gate_env):
 
 def test_the_reading_step_text_is_the_users_ruling():
     assert protocol_gate.READING_STEP == (
-        '<reading-step> Before the first change this message leads to (a file, a setting, a record the user '
-        'will see, a dispatch): write a note on the ticket you work under with "Reading:" (what you take the '
-        'request to mean) and "Other readings:" (every other meaning that would be built differently, or '
-        '"none"). Any other reading: ask the user first, options as a list, and change nothing until they '
-        'answer. A word in the request that seems to settle it is not an answer. The user\'s mood never '
-        'decides whether a question is asked. The reply\'s footer carries the same reading line. A message '
-        'that asks for no change needs none of this. </reading-step>')
+        '<reading-step> Before the first change this message leads to (a file, a setting, a record the user'
+        ' will see, a dispatch): write a note on the ticket you work under with "Reading:" (what you take '
+        'the request to mean) and "Other readings:" (every other meaning that would be built differently, '
+        'or "none"). With another reading, or details that clash, build what a reasonable person asking for'
+        ' this would expect, judged by what it is for, and say in one line what you decided. Ask first only'
+        ' when a wrong guess would be costly or hard to undo, or only the user can know the answer; then '
+        'recommend one option and say what each would really lead to. Never hand over a result nobody would'
+        ' want. The reply\'s footer carries the same reading line. A message that asks for no change needs '
+        'none of this. </reading-step>')
 
 
 def test_an_ordinary_prompt_gets_the_reading_step_and_no_marker(gate_env):
