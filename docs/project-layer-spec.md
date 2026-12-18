@@ -511,8 +511,7 @@ the subagent's type where SubagentStop supplies it.
 
 - It never passes `transcript_path` or `cwd`: they are Claude-specific, and a project command has its own path.
 - The field shapes are checked against the installed Claude Code at build time, the SubagentStop fields
-  included. They are stamped with `_common.CLAUDE_CODE_VERIFIED_VERSION` (2.1.293 today), as the brain's other
-  hooks are.
+  included.
 
 ### 5.3 Timeouts
 
