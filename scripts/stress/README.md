@@ -18,7 +18,7 @@ Commands are for Windows in Git Bash. Elsewhere use `venv/bin/python`.
    `doctor RESULT` line, each followed by `session folder of old|new: <path>`. Then `OK stress folder
    ready`. Each copy lives in `<root>-runs/<random>/brain`, apart from the other and from the judge's
    files. Each run needs a new root folder; setup refuses a copy folder Claude has already used.
-2. **Old system:** open a terminal, `cd` to the session folder of old, start `claude`, and paste the
+2. **Old system:** open a terminal, `cd` to the session folder of old, start your AI CLI (`claude`, `agy`, or `hermes`), and paste the
    messages of `~/projects/simplex_stress/prompts/core.md` one at a time, in order. Close the session.
 3. **New system:** the same in the session folder of new, same messages, same model, same day.
 4. **Gather and score** (from the live brain's folder):
@@ -27,7 +27,7 @@ Commands are for Windows in Git Bash. Elsewhere use `venv/bin/python`.
    ```
    Success: two `OK old ->` / `OK new ->` lines, two `system A:` / `system B:` count lines, and
    `OK wrote .../judge/results-core.csv`.
-5. **Compare:** open a terminal, `cd ~/projects/simplex_stress/judge`, start `claude`, and paste the
+5. **Compare:** open a terminal, `cd ~/projects/simplex_stress/judge`, start your AI CLI (`claude`, `agy`, or `hermes`), and paste the
    block from `judge-brief.md`. It writes `comparison-core.csv` and `comparison-core.md` there.
 
 ## What to read
@@ -54,7 +54,7 @@ and costs far more than Core.
    ```
    cd ~/projects/simplex_mind && R=~/projects/simplex_stress_careful && P=venv/Scripts/python.exe && $P scripts/stress/collect.py $R old careful && $P scripts/stress/collect.py $R new careful && $P scripts/stress/score.py $R careful
    ```
-4. Compare: in `~/projects/simplex_stress_careful/judge`, start `claude` and paste the block from `judge-brief-careful.md`.
+4. Compare: in `~/projects/simplex_stress_careful/judge`, start your AI CLI (`claude`, `agy`, or `hermes`) and paste the block from `judge-brief-careful.md`.
 
 Both copies get the current sandbox script (the old one fails on Windows, SIMP-D2-225) and a stand-in
 dashboard: marks land in `fixtures/<old|new>/dashboard/data`, and the live runner is out of reach.

@@ -69,9 +69,10 @@ script refuses any other root inside the live brain.
   earlier shell, or on a tool found through your own shell profile, has stale text (section 4). (Checklist 01 of
   2026-10-23: the pass ran every step in one shell with `D` already set, so steps passed that died in the user's
   new terminal.)
-- **Steps that need a real Claude Code session:** run `claude -p --model opus --effort low` headless from the copy, prompt on
-  stdin (env.sh already removed `ANTHROPIC_API_KEY`, so it uses the claude.ai login). Check what the session says
-  against the copy's own records.
+- **Steps that need a real headless agent session:** run your configured headless CLI from the copy with prompt on
+  stdin — e.g. `claude -p --model opus --effort low` (env.sh already removed `ANTHROPIC_API_KEY`, so it uses the
+  claude.ai login), `agy -p --effort low`, or `hermes chat --query-file - --oneshot -Q --reasoning low`. Check what
+  the session says against the copy's own records.
 - **A pass** only when its Pass line came true in this run, after the step's action.
 
 ## 3. Record results (a file, never the checklist)

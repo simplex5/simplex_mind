@@ -136,10 +136,11 @@ except ImportError:
     import semantic_search  # noqa: F401
 
 try:
-    from .. import _common, project_resolver
+    from .. import _common, headless_llm, project_resolver
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import _common
+    import headless_llm
     import project_resolver
 
 DEFAULT_N = 150
@@ -999,41 +1000,31 @@ def _child_env() -> dict:
     return {k: v for k, v in os.environ.items() if k.upper() not in JUDGE_ENV_DROP}
 
 
-def call_judge(prompt: str, model: str, effort: str, per_call_usd: float, timeout: int = JUDGE_TIMEOUT) -> dict:
-    """One headless claude call: {"reply": text or None, "cost_usd": float or None,
+def call_judge(prompt: str, model: str, effort: str, per_call_usd: float, timeout: int = JUDGE_TIMEOUT,
+               backend: str = None) -> dict:
+    """One headless LLM call: {"reply": text or None, "cost_usd": float or None,
     "error": text or None}. The tests replace this function; nothing else spends.
 
-    distiller.call_claude's pattern: prompt on stdin, cwd an empty temp
-    directory so no project hooks fire, no --bare (it skips the login state,
-    SIMP-D2-082). Tools are disabled (--tools ""), the call is capped by
-    --max-budget-usd, and the API key is removed from the child's environment."""
-    exe = shutil.which("claude")
-    if not exe:
-        raise JudgeUnavailable("claude CLI not found on PATH")
-    cmd = [exe, "-p", "--no-session-persistence", "--output-format", "json", "--model", model,
-           "--effort", effort, "--max-budget-usd", f"{per_call_usd:.2f}", "--tools", ""]
+    Supports configurable headless CLI backends (`claude`, `agy`, `hermes`, `codex`,
+    or `auto` via --backend / SIMPLEX_HEADLESS_BACKEND / config.json). Prompt goes
+    on stdin, cwd is an empty temp directory so no project hooks fire, tools are
+    disabled where supported, and API keys are removed from the child environment."""
+    resolved, exe, requested = headless_llm.resolve_backend(backend, which=shutil.which)
+    if not exe or not resolved:
+        raise JudgeUnavailable(headless_llm.missing_backend_message(requested))
+    cmd = headless_llm.build_prompt_cmd(
+        resolved, exe, model=model, effort=effort, max_budget_usd=per_call_usd, no_tools=True)
     with tempfile.TemporaryDirectory(prefix="simplex-judge-") as workdir:
         try:
             res = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
                                  encoding="utf-8", errors="replace", cwd=workdir, env=_child_env())
         except subprocess.TimeoutExpired:
             return {"reply": None, "cost_usd": None, "error": f"timed out after {timeout}s"}
-    outer = (res.stdout or "").strip()
-    try:
-        envelope = json.loads(outer)
-    except ValueError:
-        envelope = None
-    if not isinstance(envelope, dict):
-        envelope = {}
-    cost = envelope.get("total_cost_usd")
-    cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
-    if res.returncode != 0 or envelope.get("is_error"):
-        # budget_exceeded: the call ran past --max-budget-usd (subtype error_max_budget_usd),
-        # a limit of this message, not of the run (ruling R9).
-        return {"reply": None, "cost_usd": cost, "error": distiller._envelope_error(outer, res.stderr, res.returncode),
-                "budget_exceeded": envelope.get("subtype") == BUDGET_EXCEEDED}
-    reply = envelope.get("result") if envelope else outer
-    return {"reply": reply if isinstance(reply, str) else json.dumps(reply), "cost_usd": cost, "error": None}
+    parsed = headless_llm.parse_prompt_output(resolved, res.stdout, res.stderr, res.returncode)
+    if parsed["error"]:
+        return {"reply": None, "cost_usd": parsed["cost_usd"], "error": parsed["error"],
+                "budget_exceeded": parsed["budget_exceeded"]}
+    return {"reply": parsed["reply"], "cost_usd": parsed["cost_usd"], "error": None}
 
 
 def parse_ratings(reply, labels: dict):
@@ -1094,7 +1085,9 @@ def load_pool(pool_path: Path):
 
 # The starts of the error lines call_judge returns (distiller._envelope_error,
 # a timeout, a missing CLI), as an older run recorded them in a failed reason.
-CALL_ERROR = re.compile(r"reply \d+: (claude exited |timed out after |claude CLI not found)")
+CALL_ERROR = re.compile(
+    r"reply \d+: ((?:claude|agy|hermes|codex) exited |timed out after |"
+    r"(?:claude|agy|hermes|codex|headless LLM) CLI not found)")
 
 
 def call_error_failure(entry: dict) -> bool:
@@ -1172,7 +1165,7 @@ def _print_estimate(est: dict, model: str, effort: str, budget: float, per_call:
 
 
 def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call: float, limit, out,
-              dry_run: bool) -> int:
+              dry_run: bool, backend: str = None) -> int:
     refusal = effort_refusal(model, effort)
     if refusal:
         print(f"ERROR {refusal}", file=sys.stderr)
@@ -1262,7 +1255,10 @@ def cmd_judge(pool_path: Path, model: str, effort: str, budget: float, per_call:
         reasons, over_cap = [], False
         for _ in range(2 if labels else 0):        # an unusable reply is retried once with the same prompt
             try:
-                res = call_judge(text, model, effort, per_call)
+                if backend is not None:
+                    res = call_judge(text, model, effort, per_call, backend=backend)
+                else:
+                    res = call_judge(text, model, effort, per_call)
             except JudgeUnavailable as e:
                 res = {"reply": None, "cost_usd": 0.0, "error": str(e)}
             # An unknown cost counts as the full per-call cap (agent_bench's rule).
@@ -3666,6 +3662,8 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, help="the judged file (default: judged-<model>-<effort>-<UTC>.json beside "
                                             "the pool); an existing one for the same pool, model and effort resumes")
     p.add_argument("--dry-run", action="store_true", help="call nothing; print the size and a cost estimate")
+    p.add_argument("--backend", default=None, choices=("auto", *headless_llm.BACKENDS),
+                   help="headless CLI backend (default: SIMPLEX_HEADLESS_BACKEND / config / auto)")
     p = sub.add_parser("report", allow_abbrev=False, help="the metrics, recall-eval.md and the page recall-comparison.html")
     p.add_argument("--pool", type=Path, required=True, help="the pool file")
     p.add_argument("--judged", type=Path, action="append", required=True,
@@ -3691,7 +3689,7 @@ def main(argv=None) -> int:
         return cmd_sample(args.n, args.since, args.seed, args.out)
     if args.command == "judge":
         return cmd_judge(args.pool, args.model, args.effort, args.budget_usd, args.per_call_usd, args.limit,
-                         args.out, args.dry_run)
+                         args.out, args.dry_run, backend=args.backend)
     if args.command == "merge":
         sides, err = merge_sides(args.pool)
         if err:

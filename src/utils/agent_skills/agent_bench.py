@@ -45,8 +45,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 try:
+    from . import headless_llm
     from ._common import connect_db
 except ImportError:
+    import headless_llm
     from _common import connect_db
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -1355,22 +1357,25 @@ def _parse_stream(stdout: str):
             envelope = ev
         elif ev.get("type") == "assistant":
             for block in (ev.get("message") or {}).get("content") or []:
-                if block.get("type") == "tool_use" and block.get("name") in ("Bash", "PowerShell"):
-                    commands.append(str((block.get("input") or {}).get("command", "")))
+                if block.get("type") == "tool_use" and block.get("name") in (
+                        "Bash", "PowerShell", "run_command", "terminal"):
+                    inp = block.get("input") or {}
+                    commands.append(str(inp.get("command") or inp.get("CommandLine") or ""))
     return envelope, commands
 
 
-def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: float) -> RunResult:
+def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: float,
+            backend: Optional[str] = None) -> RunResult:
     res = RunResult(config=f"{model}:{effort}", task=task.id, rep=0, run_dir=str(ctx.root))
-    exe = shutil.which("claude")
-    if not exe:
-        res.error = "claude CLI not found on PATH"
+    resolved, exe, requested = headless_llm.resolve_backend(
+        backend, candidates=headless_llm.AGENT_BACKENDS, which=shutil.which)
+    if not exe or not resolved:
+        res.error = headless_llm.missing_backend_message(requested, candidates=headless_llm.AGENT_BACKENDS)
         return res
     _set_agent_config(ctx, agent, model, effort)
-    cmd = [exe, "-p", "--agent", agent, "--model", model, "--effort", effort,
-           "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-           "--max-budget-usd", str(budget), "--permission-mode", "bypassPermissions",
-           "--setting-sources", "project", "--settings", CHILD_SETTINGS, "--strict-mcp-config"]
+    cmd = headless_llm.build_bench_cmd(
+        resolved, exe, agent=agent, model=model, effort=effort, budget=budget,
+        child_settings=CHILD_SETTINGS)
     start = time.monotonic()
     try:
         proc = _run(cmd, ctx.brain, check=False, input_text=task.prompt(ctx), timeout=RUN_TIMEOUT,
@@ -1396,7 +1401,7 @@ def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: f
         "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
     res.tokens_out = int(usage.get("output_tokens") or 0)
     res.models = sorted((envelope.get("modelUsage") or {}).keys())
-    if proc.returncode != 0 or envelope.get("is_error") or not envelope:
+    if proc.returncode != 0 or envelope.get("is_error") or (resolved == "claude" and not envelope):
         res.error = (f"exit {proc.returncode}, subtype {envelope.get('subtype')}: "
                      f"{(proc.stderr or '').strip()[:200]}")
     # The config must actually have run: a silently ignored --model would make the
@@ -1407,10 +1412,11 @@ def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: f
     # --agent is honoured when the session loaded exactly the agent's tool grant
     # (the init event names neither the agent nor the effort — a known limit).
     declared, loaded = _declared_tools(ctx, agent), envelope.get("_init_tools", [])
-    if declared and loaded and declared != loaded:
+    if resolved == "claude" and declared and loaded and declared != loaded:
         res.error = (res.error + "; " if res.error else "") + (
             f"agent not honoured: loaded tools {loaded}, {agent}.md declares {declared}")
-    res.checks = grade(ctx, task, str(envelope.get("result") or ""), commands)
+    reply_text = str(envelope.get("result") or "") if envelope else (proc.stdout or "")
+    res.checks = grade(ctx, task, reply_text, commands)
     return res
 
 
@@ -1562,6 +1568,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="Build one sandbox, print the plan, no model calls")
     ap.add_argument("--self-test", action="store_true",
                     help="Grade baseline (must fail) and golden solutions (must pass), no model calls")
+    ap.add_argument("--backend", default=None, choices=("auto", *headless_llm.AGENT_BACKENDS),
+                    help="Headless CLI backend (default: SIMPLEX_HEADLESS_BACKEND / config / auto)")
     ap.add_argument("--list-tasks", action="store_true")
     args = ap.parse_args(argv)
 
@@ -1585,7 +1593,8 @@ def main(argv=None) -> int:
     if not configs and not args.dry_run and not args.self_test:
         print("ERROR give at least one --config MODEL:EFFORT", file=sys.stderr)
         return 2
-    if configs and not args.dry_run and not args.self_test and _bash_unreachable(args.agent):
+    if (configs and not args.dry_run and not args.self_test
+            and (args.backend in (None, "auto", "claude")) and _bash_unreachable(args.agent)):
         print(f"ERROR {args.agent}.md declares Bash but no Git Bash was found (not at "
               f"{DEFAULT_GIT_BASH}, not beside git on PATH, CLAUDE_CODE_GIT_BASH_PATH unset); "
               "every run would silently drop the tool. Set CLAUDE_CODE_GIT_BASH_PATH to your "
@@ -1635,7 +1644,7 @@ def main(argv=None) -> int:
         ctx = clone_template(template, out / f"{cfg.replace(':', '_')}-{task.id}-r{rep}")
         _retarget_projects_yaml(ctx)
         print(f"run {i + 1}/{len(plan)}: {cfg} {task.id} rep {rep} ...", flush=True)
-        r = run_one(ctx, args.agent, task, model, effort, args.budget_usd)
+        r = run_one(ctx, args.agent, task, model, effort, args.budget_usd, backend=args.backend)
         r.rep = rep
         spent += r.cost
         results.append(r)

@@ -34,8 +34,9 @@ tickets.db and memory.db are the only record, each line written when it happens,
   launch that does, and a launch of an agent type with no definition file (`Explore`, `Plan` and
   `claude-code-guide` excepted). A launch that names no type counts as `general-purpose`.
 - Effort, every model: never `xhigh` or `max`. Haiku never below `high`, except the `price-checker` agent
-  at `low`. A headless `claude -p` run names both: a checklist pass runs `--model opus --effort low`;
-  another mechanical headless check may run `--model haiku --effort high`.
+  at `low`. A headless CLI run names both model and effort (e.g. `claude -p --model opus --effort low`,
+  `agy -p --model ... --effort low`, or `hermes chat --query-file - --oneshot -Q --reasoning low`);
+  another mechanical headless check may run at high effort on a fast model.
 - Mechanical work, record-keeping and document edits go to the `scribe`.
 - An agent whose tools hold Write without Edit (a reviewer, and most project seats) can write files only
   under `.work/`: the agent guard refuses a Write-tool call anywhere else. A seat that must leave a record

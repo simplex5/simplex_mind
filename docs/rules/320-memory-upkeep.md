@@ -6,7 +6,8 @@ Rule file 320 of the index in AGENTS.md / CLAUDE.md. Read it whole before the wo
 
 Run each only when the user asks.
 
-- **`simplex distill`** runs a headless `claude -p` pass over quiet sessions not yet distilled. It writes
+- **`simplex distill`** runs a headless LLM pass (configurable via `--backend auto|claude|agy|hermes|codex`,
+  `SIMPLEX_HEADLESS_BACKEND`, or `headless_backend` in `database/config.json`) over quiet sessions not yet distilled. It writes
   a prose summary of each and memory CANDIDATES to a pending queue; nothing reaches memory.db until the
   user approves (`--review`, then `--approve <id>` / `--reject <id>`). When the digest or the protocol
   gate shows `PENDING MEMORY CANDIDATES`, propose them to the user; never approve them yourself. Never
@@ -15,7 +16,8 @@ Run each only when the user asks.
   capped by `--budget-usd` per run and `--total-budget-usd` per matrix. On Windows it hands its child
   session `CLAUDE_CODE_GIT_BASH_PATH` (from the environment, or `bin/bash.exe` beside `git` on PATH) and
   refuses to spend when it finds no Git Bash.
-- **`simplex memory eval judge`** makes one headless `claude -p` call per sampled message, model and effort
+- **`simplex memory eval judge`** makes one headless LLM call per sampled message (configurable via `--backend`,
+  `SIMPLEX_HEADLESS_BACKEND`, or `headless_backend` in `database/config.json`), model and effort
   always named, capped by `--per-call-usd` per call and `--budget-usd` per run (default 10). `--dry-run`
   prints the estimate and calls nothing; `sample`, `pool` and `report` make no model call. Everything it
   writes (copies of the user's messages, pools, judge runs, the report page) goes to
