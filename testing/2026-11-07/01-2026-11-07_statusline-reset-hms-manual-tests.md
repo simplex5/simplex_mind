@@ -9,8 +9,8 @@ back as `01-2026-11-07_statusline-reset-hms-manual-tests_reviewed.md`. Ticket SI
 
 ## Prerequisites
 
-- [ ] `git -C /home/developer/projects/simplex_mind branch --show-current` prints `develop`.
-- [ ] `git -C /home/developer/projects/simplex_mind log --oneline -1 -- scripts/statusline.sh` prints a line starting `bb70405`.
+- [ ] `git -C /home/<user>/projects/simplex_mind branch --show-current` prints `develop`.
+- [ ] `git -C /home/<user>/projects/simplex_mind log --oneline -1 -- scripts/statusline.sh` prints a line starting `bb70405`.
 
 ---
 
@@ -18,7 +18,7 @@ back as `01-2026-11-07_statusline-reset-hms-manual-tests_reviewed.md`. Ticket SI
 
 - [ ] **A1. The live statusline matches the repo copy.**
       ```
-      cd /home/developer/projects/simplex_mind && diff scripts/statusline.sh ~/.claude/statusline.sh && echo SAME
+      cd /home/<user>/projects/simplex_mind && diff scripts/statusline.sh ~/.claude/statusline.sh && echo SAME
       ```
       Pass: `SAME`.
       Fail: diff lines are printed.

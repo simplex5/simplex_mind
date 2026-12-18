@@ -117,7 +117,7 @@ over, run D1, then A1.
       `NOTE memory.db backed up to /tmp/dash-d1-075-sandbox/brain/database/backups/<time>-pre-memory-v7/memory.db before migration 7 (text memory ids)`,
       then `layout combined | schema 8 | store files 1 | active 622`,
       then `active rows: global 0 | you 37 | <user>_mind 163`,
-      then `old 471 is USER-M-D1-022`, `old 501 is SIMP-M-D1-126`, `old 64 is CORN-M-D1-059`.
+      then `old 471 is USER-M-D1-022`, `old 501 is SIMP-M-D1-126`, `old 64 is DATA-M-D1-059`.
       <!-- src: memory_db.py _backup_before_v7 NOTE, layout, _migration_7_text_ids, _migration_8_split_global, resolve_id -->
       **Expected, do not report:** the NOTE line comes only on the first open of the copy (A2 run twice
       prints no NOTE the second time). `global 0`: migration 8 has moved every global memory to `you`
@@ -163,15 +163,15 @@ over, run D1, then A1.
       EOF
       )
       ```
-      Pass: `OK 622 entries; ids that are not text ids: 0 ; first ids: SHOP-M-D1-209, …` (the count is
+      Pass: `OK 622 entries; ids that are not text ids: 0 ; first ids: DEMO-M-D1-209, …` (the count is
       A2's `active`; the first ids are your newest memories). <!-- src: server/routes/memory.py list_memory -->
       Fail: `FAIL`, or a `ConnectionRefusedError` traceback (the server is not running: redo A3).
 
 - [ ] **B2. The All entries page shows the ids with no `#`.** Open
       `http://127.0.0.1:4475/memory`, then click the first row.
       Pass: the list's head reads `622 ENTRIES` (B1's count); each row starts with a text id such as
-      `SHOP-M-D1-209`, with no `#` before it; after the click the top line reads
-      `READY. LOAD "MEMORY/SHOP-M-D1-209",8,1` and the detail card's label reads `SHOP-M-D1-209 · DECISION`
+      `DEMO-M-D1-209`, with no `#` before it; after the click the top line reads
+      `READY. LOAD "MEMORY/DEMO-M-D1-209",8,1` and the detail card's label reads `DEMO-M-D1-209 · DECISION`
       (the page draws labels in capitals). <!-- src: web/src/screens/MemoryScreen.tsx MemoryRow, TopBar crumbs, MemoryDetailCard label -->
       Fail: a `#` before an id, or a row with a plain number.
 
@@ -212,7 +212,7 @@ over, run D1, then A1.
 - [ ] **B5. The Scope filter offers you and <user>_mind, and no global.** Open
       `http://127.0.0.1:4475/memory` and open the Scope select above the list; then choose `you`.
       Pass: the options read `All scopes`, `you`, `<user>_mind`, then every project of your
-      `projects.yaml` by name (`alpaca`, `app_test2`, …); there is no `global`. After choosing `you`
+      `projects.yaml` by name (`demo_project`, `demo_app`, …); there is no `global`. After choosing `you`
       the address ends `/memory?scope=you` and the head reads `37 ENTRIES` (A2's `you`).
       <!-- src: web/src/screens/MemoryScreen.tsx scopes -->
       Fail: a `global` option, or no `you`.
@@ -230,13 +230,13 @@ over, run D1, then A1.
       def rows(scope):
           code, d = api("/api/memory?limit=0&scope=" + scope)
           return sorted(e["id"] for e in d.get("entries", [])), sorted({e["scope"] for e in d.get("entries", [])})
-      you, you_scopes = rows("you"); brain, brain_scopes = rows("<user>_mind"); old, _ = rows("global"); app, app_scopes = rows("app_test2")
-      ok = you_scopes == ["you"] and brain_scopes == ["<user>_mind", "you"] and old == brain and app_scopes == ["app_test2", "you"]
-      print("OK" if ok else "FAIL", f"you: {len(you)} rows {you_scopes} | <user>_mind: {len(brain)} rows {brain_scopes} | global: {len(old)} rows, {'the same list as <user>_mind' if old == brain else 'NOT the <user>_mind list'} | app_test2: {len(app)} rows {app_scopes}")
+      you, you_scopes = rows("you"); brain, brain_scopes = rows("<user>_mind"); old, _ = rows("global"); app, app_scopes = rows("demo_app")
+      ok = you_scopes == ["you"] and brain_scopes == ["<user>_mind", "you"] and old == brain and app_scopes == ["demo_app", "you"]
+      print("OK" if ok else "FAIL", f"you: {len(you)} rows {you_scopes} | <user>_mind: {len(brain)} rows {brain_scopes} | global: {len(old)} rows, {'the same list as <user>_mind' if old == brain else 'NOT the <user>_mind list'} | demo_app: {len(app)} rows {app_scopes}")
       EOF
       )
       ```
-      Pass: `OK you: 37 rows ['you'] | <user>_mind: 200 rows ['<user>_mind', 'you'] | global: 200 rows, the same list as <user>_mind | app_test2: 222 rows ['app_test2', 'you']`
+      Pass: `OK you: 37 rows ['you'] | <user>_mind: 200 rows ['<user>_mind', 'you'] | global: 200 rows, the same list as <user>_mind | demo_app: 222 rows ['demo_app', 'you']`
       (the counts are D1's; the scopes in brackets and `the same list` are what matter).
       <!-- src: server/routes/memory.py list_memory OLD_GLOBAL; memory_db.py visible_scopes -->
       Fail: `FAIL`, another scope inside a bracket, or `NOT the <user>_mind list`.
@@ -312,10 +312,10 @@ over, run D1, then A1.
       )
       ```
       Pass: two lines, such as `you memory USER-M-D1-037 (scope you, importance 8, recall eligible): open http://127.0.0.1:4475/memory?id=USER-M-D1-037`
-      and `project memory SHOP-M-D1-209 (scope app_test2, importance 6, recall eligible): open …`. Open each address:
+      and `project memory DEMO-M-D1-209 (scope demo_app, importance 6, recall eligible): open …`. Open each address:
       the dashed box of the `you` memory reads `Claude saved this in a session. Recall may bring it into any session when a prompt matches it, after the session's project's own memories. Is it right?`;
-      the project memory's reads `Claude saved this in a session. Recall may bring it into app_test2 sessions when a prompt matches it; elsewhere only if a prompt names app_test2 or matches very strongly. Is it right?`
-      (with that memory's project in place of `app_test2`). <!-- src: web/src/screens/memoryModel.ts reachOf, recallLine; memoryReview.tsx ReviewBox -->
+      the project memory's reads `Claude saved this in a session. Recall may bring it into demo_app sessions when a prompt matches it; elsewhere only if a prompt names demo_app or matches very strongly. Is it right?`
+      (with that memory's project in place of `demo_app`). <!-- src: web/src/screens/memoryModel.ts reachOf, recallLine; memoryReview.tsx ReviewBox -->
       Fail: a `StopIteration` traceback (no such memory in Needs review), or a sentence naming `global`
       or "new sessions".
 
@@ -453,9 +453,9 @@ over, run D1, then A1.
       EOF
       )
       ```
-      Pass: `retire #64: 200 CORN-M-D1-059 active 0`, then
-      `archived list: holds CORN-M-D1-059 | retired_at 2026-11-01, reason 'archived by the user in the dashboard'`,
-      then `restore 64: 200 CORN-M-D1-059 active 1`, then `OK CORN-M-D1-059 archived and restored by its old id`
+      Pass: `retire #64: 200 DATA-M-D1-059 active 0`, then
+      `archived list: holds DATA-M-D1-059 | retired_at 2026-11-01, reason 'archived by the user in the dashboard'`,
+      then `restore 64: 200 DATA-M-D1-059 active 1`, then `OK DATA-M-D1-059 archived and restored by its old id`
       (A2's id for 64). <!-- src: server/routes/memory.py retire_memory, restore_memory, archived, RETIRE_REASON -->
       **Expected, do not report:** `retired_at` is today's date in UTC, so after 20:00 New York time it is
       tomorrow's date.
@@ -537,9 +537,9 @@ over, run D1, then A1.
       EOF
       )
       ```
-      Pass: `OK session 01d5b628: hooks.db holds old whole numbers such as [212, 588, 679]; the API lists 6 memories, 0 without a text id: SHOP-M-D1-029, …`
+      Pass: `OK session 01d5b628: hooks.db holds old whole numbers such as [212, 588, 679]; the API lists 6 memories, 0 without a text id: DEMO-M-D1-029, …`
       (your newest such session), then an `open http://127.0.0.1:4475/sessions?id=…` line. Open that address:
-      the **Memory in context** card lists the same ids (`SHOP-M-D1-029`, …) with no `#`, each with its first
+      the **Memory in context** card lists the same ids (`DEMO-M-D1-029`, …) with no `#`, each with its first
       line (a `#` with a number inside a memory's text is that memory's own citation, not an id); the small
       arrow button beside its `Id` sort shows the tooltip `A–Z`, and after a click `Z–A` with the list reversed. <!-- src: server/sessions.py memory_in_context, _ids; server/routes/sessions.py; web/src/sessions/SessionsScreen.tsx MemoryInContext; web/src/sessions/model.ts MEMORY_SORTS -->
       Fail: `FAIL`, a whole number or `#` in the card, or `Lowest first`.
@@ -558,7 +558,7 @@ over, run D1, then A1.
         env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u SIMPLEX_PROJECT SIMPLEX_MIND_ROOT="$BR" PYTHONPATH="$BR/src" "$PY" "$BR/src/utils/agent_skills/memory/memory_split.py" --apply 2>&1 | tail -22 )
       ```
       Pass: first `split acts on /tmp/dash-d1-075-sandbox/brain/database/memory/memory.db`; then a table with
-      one row per scope (`you`, `<user>_mind`, `app_test2`, …, every result `ok`), each store under the
+      one row per scope (`you`, `<user>_mind`, `demo_app`, …, every result `ok`), each store under the
       sandbox (`/tmp/dash-d1-075-sandbox/brain/database/memory/you.db`, `…/brain/database/memory.db`,
       `…/projects/<name>/database/memory.db`, `…/dash/database/memory.db`); the last line reads
       `OK split: 14 store(s) installed, the old file archived at /tmp/dash-d1-075-sandbox/brain/database/memory/archive/<time>-memory.db; after: live layout split, 705 memories in 14 scope(s), counts equal to the archive`
@@ -631,12 +631,12 @@ over, run D1, then A1.
       Fail: `FAIL`, or two different numbers.
 
 - [ ] **C5. The pages on the split stores.** Open `http://127.0.0.1:4475/memory`, then choose Scope
-      `app_test2`; then open `http://127.0.0.1:4475/` (Overview).
+      `demo_app`; then open `http://127.0.0.1:4475/` (Overview).
       Pass: the Memory head reads `625 ENTRIES` (C3's count) and the rows carry ids of several stores
-      (`SIMP-M-…`, `SHOP-M-…`, `USER-M-…`, …), none with `#`; with `app_test2` the rows are `SHOP-M-…` and
+      (`SIMP-M-…`, `DEMO-M-…`, `USER-M-…`, …), none with `#`; with `demo_app` the rows are `DEMO-M-…` and
       `USER-M-…` only; on the Overview the `MEMORIES` readout and the sidebar's Memory count read the same
       625. <!-- src: web/src/screens/MemoryScreen.tsx list head; web/src/screens/OverviewScreen.tsx StatReadout Memories -->
-      Fail: a head lower than C3's count, or rows of another project under `app_test2`.
+      Fail: a head lower than C3's count, or rows of another project under `demo_app`.
 
 - [ ] **C6. A new memory goes to its project's own store.**
       ```
@@ -649,16 +649,16 @@ over, run D1, then A1.
               with urllib.request.urlopen(req) as r: return r.status, json.loads(r.read())
           except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
       import sqlite3
-      code, d = api("/api/memory", "POST", {"content": "Sandbox check 2026-10-31: a memory written to alpaca after the split lands in alpaca's own store.", "type": "fact", "scope": "alpaca"})
+      code, d = api("/api/memory", "POST", {"content": "Sandbox check 2026-10-31: a memory written to demo_project after the split lands in demo_project's own store.", "type": "fact", "scope": "demo_project"})
       e = d.get("entry", {})
-      c = sqlite3.connect(f"file:{SB}/projects/alpaca/database/memory.db?mode=ro", uri=True)
+      c = sqlite3.connect(f"file:{SB}/projects/demo_project/database/memory.db?mode=ro", uri=True)
       inside = c.execute("SELECT scope FROM memory_entries WHERE id = ?", (e.get("id"),)).fetchone(); c.close()
-      print("OK" if code == 201 and inside == ("alpaca",) else "FAIL", f"New memory to alpaca: {code} {e.get('id') or d.get('error')} | in projects/alpaca/database/memory.db: {inside is not None}")
+      print("OK" if code == 201 and inside == ("demo_project",) else "FAIL", f"New memory to demo_project: {code} {e.get('id') or d.get('error')} | in projects/demo_project/database/memory.db: {inside is not None}")
       EOF
       )
       ```
-      Pass: `OK New memory to alpaca: 201 TBOT-M-D1-047 | in projects/alpaca/database/memory.db: True`
-      (alpaca's ticket prefix TBOT and its next free number). <!-- src: server/routes/memory_review.py new_memory; memory_db.py _store_for_insert, memory_prefix -->
+      Pass: `OK New memory to demo_project: 201 PROJ-M-D1-047 | in projects/demo_project/database/memory.db: True`
+      (demo_project's ticket prefix TBOT and its next free number). <!-- src: server/routes/memory_review.py new_memory; memory_db.py _store_for_insert, memory_prefix -->
       Fail: `FAIL`, or `in …: False`.
 
 ---

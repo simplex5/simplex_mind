@@ -22,9 +22,9 @@ runs different code).
 
 ## Prerequisites (L3, Mac)
 
-- [ ] A terminal in `/Users/blackstar/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/Users/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /Users/blackstar/projects/simplex_mind
+      cd /Users/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead of `! simplex ...`, and

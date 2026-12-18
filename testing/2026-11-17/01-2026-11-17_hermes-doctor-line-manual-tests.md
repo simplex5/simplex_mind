@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-17_hermes-doctor-line-manual-tests_reviewed.md`. Ticket SIMP-D1-256 closes only on your marks.
 
-**Verified against:** develop-hermesTUI at dd992ad in `/home/simplex/projects/simplex_mind-hermes` (this file lives on develop at 26551ed, like the Hermes epic's checklist)
+**Verified against:** develop-hermesTUI at dd992ad in `/home/<user>/projects/simplex_mind-hermes` (this file lives on develop at 26551ed, like the Hermes epic's checklist)
 **Covers:** src/utils/agent_skills/hermes_bridge/doctor_stop_adapter.py, src/utils/agent_skills/hermes_bridge/wiring.py, AGENTS.md (all on develop-hermesTUI)
 **Branch under test:** `develop-hermesTUI` in the Hermes worktree — this check is only valid on a checkout that
 carries the code (develop has no Hermes adapters; the main checkout stays on `develop`).
@@ -18,7 +18,7 @@ brain work and puts its `RESULT:` line in its footer (AGENTS.md, "Hermes on this
 
 - [ ] **P1.** A terminal (Linux):
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && git branch --show-current && git log -1 --format=%h
+      cd /home/<user>/projects/simplex_mind-hermes && git branch --show-current && git log -1 --format=%h
       ```
       Pass: `develop-hermesTUI`, then `dd992ad` or a later commit.
       Fail: another branch name. Then this checklist does not apply to what is checked out.
@@ -32,14 +32,14 @@ brain work and puts its `RESULT:` line in its footer (AGENTS.md, "Hermes on this
 
 - [ ] **A1. The adapter's and the wiring's tests pass.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && /home/simplex/projects/simplex_mind/venv/bin/python -m pytest tests/test_hermes_bridge.py tests/test_hermes_wiring.py
+      cd /home/<user>/projects/simplex_mind-hermes && /home/<user>/projects/simplex_mind/venv/bin/python -m pytest tests/test_hermes_bridge.py tests/test_hermes_wiring.py
       ```
       Pass: the last line reads `N passed in` and a time, with no `failed` or `error` (`141 passed in 19.40s` on 2026-11-17). <!-- src: pytest summary -->
       Fail: any `failed` or `error`. Paste the last five lines.
 
 - [ ] **A2. The wiring lists the adapter on on_session_end, and develop's hook maps to it.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes/src/utils/agent_skills && /home/simplex/projects/simplex_mind/venv/bin/python -c "from hermes_bridge import wiring; print([h.event for h in wiring.HOOKS if h.adapter == 'doctor_stop_adapter.py']); print(wiring.DEVELOP_HOOKS['src/utils/agent_skills/doctor_stop.py'])"
+      cd /home/<user>/projects/simplex_mind-hermes/src/utils/agent_skills && /home/<user>/projects/simplex_mind/venv/bin/python -c "from hermes_bridge import wiring; print([h.event for h in wiring.HOOKS if h.adapter == 'doctor_stop_adapter.py']); print(wiring.DEVELOP_HOOKS['src/utils/agent_skills/doctor_stop.py'])"
       ```
       Pass, two lines: <!-- src: hermes_bridge/wiring.py HOOKS, DEVELOP_HOOKS -->
       ```
@@ -50,7 +50,7 @@ brain work and puts its `RESULT:` line in its footer (AGENTS.md, "Hermes on this
 
 - [ ] **A3. The daily merge is in step and asks nothing of you.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && /home/simplex/projects/simplex_mind/venv/bin/python scripts/hermes_sync.py
+      cd /home/<user>/projects/simplex_mind-hermes && /home/<user>/projects/simplex_mind/venv/bin/python scripts/hermes_sync.py
       ```
       Pass: a line starting `OK develop-hermesTUI` that ends `in step` (or one saying it would merge new develop commits), and no line starting `WARN needs you`. <!-- src: scripts/hermes_sync.py main -->
       Fail: `WARN needs you: ...` naming `doctor_stop.py`.
@@ -61,7 +61,7 @@ brain work and puts its `RESULT:` line in its footer (AGENTS.md, "Hermes on this
 
 - [ ] **B1. The setup dry run would write the new hook.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && /home/simplex/projects/simplex_mind/venv/bin/python scripts/hermes_setup.py | grep -A6 "on_session_end:" | grep -c "hermes_bridge/doctor_stop_adapter.py"
+      cd /home/<user>/projects/simplex_mind-hermes && /home/<user>/projects/simplex_mind/venv/bin/python scripts/hermes_setup.py | grep -A6 "on_session_end:" | grep -c "hermes_bridge/doctor_stop_adapter.py"
       ```
       Pass: `1` (the dry run's `on_session_end:` block lists the ingest adapter, then the doctor adapter). <!-- src: scripts/hermes_setup.py dry run, the "WOULD config.yaml: hooks" block from wiring.HOOKS -->
       Fail: `0`. Run the command without the two `grep`s and paste any `ERROR` line.
@@ -70,7 +70,7 @@ brain work and puts its `RESULT:` line in its footer (AGENTS.md, "Hermes on this
 
 - [ ] **B2. Apply it.** This changes `~/.hermes/config.yaml` (backed up first under `~/.hermes/simplex-backups/`).
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && /home/simplex/projects/simplex_mind/venv/bin/python scripts/hermes_setup.py --apply | tail -3
+      cd /home/<user>/projects/simplex_mind-hermes && /home/<user>/projects/simplex_mind/venv/bin/python scripts/hermes_setup.py --apply | tail -3
       ```
       Pass: the last lines start `OK` and none starts `ERROR`. <!-- src: scripts/hermes_setup.py main -->
       Fail: an `ERROR` line; the setup restores the config whole on failure. Paste it.
@@ -78,7 +78,7 @@ brain work and puts its `RESULT:` line in its footer (AGENTS.md, "Hermes on this
 - [ ] **B3. A Hermes brain session gets the doctor line on the next message.** Quit Hermes if it is running.
       In a terminal, note the time, then start Hermes in the worktree:
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && mkdir -p .work/SIMP-D1-256/check && date -u '+%F %T' > .work/SIMP-D1-256/check/T0 && hermes
+      cd /home/<user>/projects/simplex_mind-hermes && mkdir -p .work/SIMP-D1-256/check && date -u '+%F %T' > .work/SIMP-D1-256/check/T0 && hermes
       ```
       Type `say ok`, wait for the answer, then type:
       ```
@@ -91,14 +91,14 @@ brain work and puts its `RESULT:` line in its footer (AGENTS.md, "Hermes on this
 
 - [ ] **B4. The run is in the hook log.** In a second terminal, while Hermes is still open:
       ```
-      cd /home/simplex/projects/simplex_mind && T0=$(cat /home/simplex/projects/simplex_mind-hermes/.work/SIMP-D1-256/check/T0) && test -n "$T0" && venv/bin/python -c "import sqlite3,sys; print(sqlite3.connect('file:database/hooks.db?mode=ro', uri=True).execute(\"select count(*) from hook_events where hook='doctor_stop' and outcome='fired' and created_at >= ?\", (sys.argv[1],)).fetchone()[0])" "$T0"
+      cd /home/<user>/projects/simplex_mind && T0=$(cat /home/<user>/projects/simplex_mind-hermes/.work/SIMP-D1-256/check/T0) && test -n "$T0" && venv/bin/python -c "import sqlite3,sys; print(sqlite3.connect('file:database/hooks.db?mode=ro', uri=True).execute(\"select count(*) from hook_events where hook='doctor_stop' and outcome='fired' and created_at >= ?\", (sys.argv[1],)).fetchone()[0])" "$T0"
       ```
       Pass: a number of 1 or more (one per turn ended since B3's start). <!-- src: doctor_stop.py main, _done("fired", reason) -->
       Fail: `0` (the hook did not run, or the worktree's hooks.db is not the main checkout's: B2 not applied).
 
 - [ ] **B5. Clean up.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && rm -f .work/SIMP-D1-256/check/T0
+      cd /home/<user>/projects/simplex_mind-hermes && rm -f .work/SIMP-D1-256/check/T0
       ```
       Pass: no output.
 

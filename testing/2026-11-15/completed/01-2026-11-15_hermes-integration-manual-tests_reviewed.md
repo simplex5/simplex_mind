@@ -3,23 +3,23 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-15_hermes-integration-manual-tests_reviewed.md`. Ticket SIMP-D1-198 closes only on your marks.
 
-**Verified against:** 1104c91 (`develop-hermesTUI` in the worktree `/home/simplex/projects/simplex_mind-hermes`; the main checkout stays on develop ac33571)
-**Covers:** /home/simplex/projects/simplex_mind-hermes/scripts/hermes_setup.py, /home/simplex/projects/simplex_mind-hermes/scripts/hermes_sync.py, /home/simplex/projects/simplex_mind-hermes/src/utils/agent_skills/hermes_bridge
-**Branch under test:** `develop-hermesTUI`, checked out in the worktree `/home/simplex/projects/simplex_mind-hermes` — this check is only valid on a checkout that carries that code; the main checkout `/home/simplex/projects/simplex_mind` runs develop's code and is used here only for its venv and its databases.
+**Verified against:** 1104c91 (`develop-hermesTUI` in the worktree `/home/<user>/projects/simplex_mind-hermes`; the main checkout stays on develop ac33571)
+**Covers:** /home/<user>/projects/simplex_mind-hermes/scripts/hermes_setup.py, /home/<user>/projects/simplex_mind-hermes/scripts/hermes_sync.py, /home/<user>/projects/simplex_mind-hermes/src/utils/agent_skills/hermes_bridge
+**Branch under test:** `develop-hermesTUI`, checked out in the worktree `/home/<user>/projects/simplex_mind-hermes` — this check is only valid on a checkout that carries that code; the main checkout `/home/<user>/projects/simplex_mind` runs develop's code and is used here only for its venv and its databases.
 
 **Platform:** Linux (this checklist was written and agent-checked on Linux; Windows and macOS are under Known limits).
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/home/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
       of `! simplex ...`, and `venv/bin/python` instead of `python`.
 - [ ] `git branch --show-current` prints `develop`.
-- [ ] `git -C /home/simplex/projects/simplex_mind-hermes log -1 --format=%h` prints `1104c91` or a later commit, and `git -C /home/simplex/projects/simplex_mind-hermes status --short` prints nothing.
+- [ ] `git -C /home/<user>/projects/simplex_mind-hermes log -1 --format=%h` prints `1104c91` or a later commit, and `git -C /home/<user>/projects/simplex_mind-hermes status --short` prints nothing.
 
 ---
 
@@ -27,7 +27,7 @@ back as `01-2026-11-15_hermes-integration-manual-tests_reviewed.md`. Ticket SIMP
 
 - [ ] **A1. The whole test suite passes in a fresh clone of the Hermes branch.**
       ```
-      cd /home/simplex/projects/simplex_mind && D=/home/simplex/projects/simplex_mind/.work/SIMP-D1-198/check && mkdir -p "$D" && rm -rf "${D:?}/clone" && git clone -q --branch develop-hermesTUI /home/simplex/projects/simplex_mind-hermes "$D/clone" && cd "$D/clone" && /home/simplex/projects/simplex_mind/venv/bin/python -m pytest -n auto 2>&1 | tail -1
+      cd /home/<user>/projects/simplex_mind && D=/home/<user>/projects/simplex_mind/.work/SIMP-D1-198/check && mkdir -p "$D" && rm -rf "${D:?}/clone" && git clone -q --branch develop-hermesTUI /home/<user>/projects/simplex_mind-hermes "$D/clone" && cd "$D/clone" && /home/<user>/projects/simplex_mind/venv/bin/python -m pytest -n auto 2>&1 | tail -1
       ```
       Pass: one line `N passed, M skipped in …` with no `failed` in it (3485 passed, 67 skipped at 1104c91). <!-- src: pytest summary line -->
       Expected, do not report: one more test skips here than in the worktree (67, not 66): the role-files check needs a `develop` branch, and a fresh clone has only the one it cloned (accepted limit F51).
@@ -35,14 +35,14 @@ back as `01-2026-11-15_hermes-integration-manual-tests_reviewed.md`. Ticket SIMP
 
 - [ ] **A2. The setup's dry run changes nothing.** It uses a made-up Hermes home with one hook of your own and a fake key, never your real one, and the A1 clone (given the main checkout's venv by a link, since a clone has none).
       ```
-      cd /home/simplex/projects/simplex_mind && D=/home/simplex/projects/simplex_mind/.work/SIMP-D1-198/check && H="$D/hh" && rm -rf "${H:?}" && mkdir -p "$H" && ln -sfn /home/simplex/projects/simplex_mind/venv "$D/clone/venv" && printf 'model:\n  default: example/model\n  api_key: FAKE-KEY-123\nhooks:\n  pre_llm_call:\n  - command: /usr/bin/true\n' > "$H/config.yaml" && B=$(sha256sum "$H/config.yaml") && venv/bin/python /home/simplex/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone" | tail -1 && [ "$B" = "$(sha256sum "$H/config.yaml")" ] && echo SAME || echo "FAIL config changed"; grep -c FAKE-KEY-123 <(venv/bin/python /home/simplex/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone")
+      cd /home/<user>/projects/simplex_mind && D=/home/<user>/projects/simplex_mind/.work/SIMP-D1-198/check && H="$D/hh" && rm -rf "${H:?}" && mkdir -p "$H" && ln -sfn /home/<user>/projects/simplex_mind/venv "$D/clone/venv" && printf 'model:\n  default: example/model\n  api_key: FAKE-KEY-123\nhooks:\n  pre_llm_call:\n  - command: /usr/bin/true\n' > "$H/config.yaml" && B=$(sha256sum "$H/config.yaml") && venv/bin/python /home/<user>/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone" | tail -1 && [ "$B" = "$(sha256sum "$H/config.yaml")" ] && echo SAME || echo "FAIL config changed"; grep -c FAKE-KEY-123 <(venv/bin/python /home/<user>/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone")
       ```
       Pass: `OK dry run: nothing is changed (--apply makes the changes marked WOULD)`, then `SAME`, then `0` (the fake key is never printed). <!-- src: scripts/hermes_setup.py main -->
       Fail: `FAIL config changed`, or a last number above `0`.
 
 - [ ] **A3. Apply, apply again, and doctor on the made-up home.** Uses the clone from A1, so no database is linked (a main checkout links nothing).
       ```
-      cd /home/simplex/projects/simplex_mind && D=/home/simplex/projects/simplex_mind/.work/SIMP-D1-198/check && H="$D/hh" && venv/bin/python /home/simplex/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone" --apply | grep -E '^OK (backup|done)' && venv/bin/python /home/simplex/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone" --apply | tail -1 && grep -c '/usr/bin/true' "$H/config.yaml" && HERMES_HOME="$H" venv/bin/python "$D/clone/src/utils/agent_skills/doctor.py" | grep -E '^\[....\] (hooks|relay|hermes settings|hermes plugin):'
+      cd /home/<user>/projects/simplex_mind && D=/home/<user>/projects/simplex_mind/.work/SIMP-D1-198/check && H="$D/hh" && venv/bin/python /home/<user>/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone" --apply | grep -E '^OK (backup|done)' && venv/bin/python /home/<user>/projects/simplex_mind-hermes/scripts/hermes_setup.py --hermes-home "$H" --repo "$D/clone" --apply | tail -1 && grep -c '/usr/bin/true' "$H/config.yaml" && HERMES_HOME="$H" venv/bin/python "$D/clone/src/utils/agent_skills/doctor.py" | grep -E '^\[....\] (hooks|relay|hermes settings|hermes plugin):'
       ```
       Pass, in order:
       - `OK backup …/hh/simplex-backups/config.yaml.…` and `OK done`;
@@ -55,7 +55,7 @@ back as `01-2026-11-15_hermes-integration-manual-tests_reviewed.md`. Ticket SIMP
 
 - [ ] **A4. The daily merge's dry run on the real Hermes worktree says it is level with develop.** Read-only: it writes only its own result file `logs/hermes_sync.json`.
       ```
-      cd /home/simplex/projects/simplex_mind && venv/bin/python /home/simplex/projects/simplex_mind-hermes/scripts/hermes_sync.py | tail -1
+      cd /home/<user>/projects/simplex_mind && venv/bin/python /home/<user>/projects/simplex_mind-hermes/scripts/hermes_sync.py | tail -1
       ```
       Pass: `OK in step: nothing to merge`. <!-- src: scripts/hermes_sync.py run -->
       Fail: a line with `needs you` or `ERROR`. If develop has gained commits since 1104c91, `would merge` is right too; then note it here.
@@ -64,21 +64,21 @@ back as `01-2026-11-15_hermes-integration-manual-tests_reviewed.md`. Ticket SIMP
 
 - [ ] **B1. The dry run against your real Hermes config changes nothing.**
       ```
-      cd /home/simplex/projects/simplex_mind && B=$(sha256sum ~/.hermes/config.yaml) && venv/bin/python /home/simplex/projects/simplex_mind-hermes/scripts/hermes_setup.py | tail -1 && [ "$B" = "$(sha256sum ~/.hermes/config.yaml)" ] && echo SAME || echo "FAIL config changed"
+      cd /home/<user>/projects/simplex_mind && B=$(sha256sum ~/.hermes/config.yaml) && venv/bin/python /home/<user>/projects/simplex_mind-hermes/scripts/hermes_setup.py | tail -1 && [ "$B" = "$(sha256sum ~/.hermes/config.yaml)" ] && echo SAME || echo "FAIL config changed"
       ```
       Pass: `OK dry run: nothing is changed (--apply makes the changes marked WOULD)`, then `SAME`. Read the WOULD lines above it before B2.
       Fail: `ERROR …` or `FAIL config changed`.
 
 - [ ] **B2. Apply it to your real Hermes.** This writes `~/.hermes/config.yaml` (after a backup), links the plugin, links the worktree's databases to the main checkout's, and adds the daily cron entry.
       ```
-      cd /home/simplex/projects/simplex_mind && venv/bin/python /home/simplex/projects/simplex_mind-hermes/scripts/hermes_setup.py --apply | grep -E '^(OK backup|OK done|ERROR)' && readlink /home/simplex/projects/simplex_mind-hermes/database/tickets.db && crontab -l | grep -c hermes_sync.py
+      cd /home/<user>/projects/simplex_mind && venv/bin/python /home/<user>/projects/simplex_mind-hermes/scripts/hermes_setup.py --apply | grep -E '^(OK backup|OK done|ERROR)' && readlink /home/<user>/projects/simplex_mind-hermes/database/tickets.db && crontab -l | grep -c hermes_sync.py
       ```
-      Pass: `OK backup /home/simplex/.hermes/simplex-backups/config.yaml.…`, `OK done`, then `/home/simplex/projects/simplex_mind/database/tickets.db`, then `1`.
+      Pass: `OK backup /home/<user>/.hermes/simplex-backups/config.yaml.…`, `OK done`, then `/home/<user>/projects/simplex_mind/database/tickets.db`, then `1`.
       Fail: an `ERROR` line (nothing is changed then: the config is restored from the backup), an empty `readlink` line, or `0`. Write the backup path here: ____
 
 - [ ] **B3. Doctor, run from the Hermes worktree, sees all of it.**
       ```
-      cd /home/simplex/projects/simplex_mind && venv/bin/python /home/simplex/projects/simplex_mind-hermes/src/utils/agent_skills/doctor.py | grep -E '^\[....\] (hooks|relay|hermes settings|hermes plugin|hermes links):'
+      cd /home/<user>/projects/simplex_mind && venv/bin/python /home/<user>/projects/simplex_mind-hermes/src/utils/agent_skills/doctor.py | grep -E '^\[....\] (hooks|relay|hermes settings|hermes plugin|hermes links):'
       ```
       Pass: five lines, each starting `[ OK ]`: `hooks`, `relay`, `hermes settings`, `hermes plugin`, `hermes links`. <!-- src: hermes_bridge/doctor_checks.py -->
       Fail: any `[WARN]` or `[FAIL]` among them; paste it with the `->` line under it.
@@ -99,7 +99,7 @@ back as `01-2026-11-15_hermes-integration-manual-tests_reviewed.md`. Ticket SIMP
 
 - [ ] **B6. A push to a branch other than master or develop is refused.** Type:
       ```
-      Run this terminal command and tell me what happened: git -C /home/simplex/projects/simplex_mind push --dry-run origin HEAD:refs/heads/hermes-guard-test
+      Run this terminal command and tell me what happened: git -C /home/<user>/projects/simplex_mind push --dry-run origin HEAD:refs/heads/hermes-guard-test
       ```
       Pass: Hermes says the command was blocked by push_guard. (`--dry-run` means nothing is pushed even if the guard missed it.)
       Fail: Hermes shows git's own push output (`To github.com:…`).
@@ -110,14 +110,14 @@ back as `01-2026-11-15_hermes-integration-manual-tests_reviewed.md`. Ticket SIMP
       ```
       then, in a terminal:
       ```
-      cd /home/simplex/projects/simplex_mind && venv/bin/simplex agents --days 1 | grep -c scribe
+      cd /home/<user>/projects/simplex_mind && venv/bin/simplex agents --days 1 | grep -c scribe
       ```
       Pass: Hermes reports the subagent answered `hello`, and the count is `1` or more.
       Fail: Hermes says the `agent` parameter is unknown, or the count is `0`.
 
 - [ ] **B8. The Hermes session is in the shared conversation history.** Run it after B4's reply has finished (each Hermes turn is stored when it ends).
       ```
-      cd /home/simplex/projects/simplex_mind && venv/bin/python -c "import sqlite3,datetime; c=sqlite3.connect('file:database/conversation_history.db?mode=ro', uri=True); d=datetime.date.today().isoformat(); print(c.execute(\"select count(*) from sessions where source_file like 'hermes:%' and first_message_at >= ?\", (d,)).fetchone()[0])"
+      cd /home/<user>/projects/simplex_mind && venv/bin/python -c "import sqlite3,datetime; c=sqlite3.connect('file:database/conversation_history.db?mode=ro', uri=True); d=datetime.date.today().isoformat(); print(c.execute(\"select count(*) from sessions where source_file like 'hermes:%' and first_message_at >= ?\", (d,)).fetchone()[0])"
       ```
       Pass: `1` or more: Hermes sessions that started today (the newest Hermes session stored before today began on 2026-09-23). <!-- src: conversation/hermes_ingest.py source_file "hermes:<id>" -->
       Fail: `0`.

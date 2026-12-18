@@ -146,12 +146,12 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
 
 ## B. Project chips keep the project's own case (DASH-D1-045, tab 2)
 
-Before this fix, every Project chip read in capitals: `+ SIMPLEX_MIND`, `+ APP_TEST2`. Now the
+Before this fix, every Project chip read in capitals: `+ SIMPLEX_MIND`, `+ DEMO_APP`. Now the
 project names read as they are registered (all of yours are lowercase), while the group labels and
 every other chip stay in capitals.
 
 - [ ] **B1. Issues.** Click `Issues` and then `FILTERS`.
-      Pass: the `PROJECT` group reads `+ <user>_mind`, `+ app_test2` and your other projects in
+      Pass: the `PROJECT` group reads `+ <user>_mind`, `+ demo_app` and your other projects in
       lowercase. The label `PROJECT` and the `STATUS` chips (`+ OPEN`, `+ IN PROGRESS`) are in
       capitals. Close `FILTERS`.
       <!-- src: web/src/issues/model.ts issueFilters (Project: projectValues(names)); web/src/screens/filters.tsx projectValues (ownCase: true), FilterRow shown (ownCase -> keepOwnCase) -->
@@ -193,7 +193,7 @@ every other chip stay in capitals.
       <!-- src: web/src/notes/model.ts projectFilter (projectValues(projects), all: "All"), PINNED_FILTER, PROMOTED_FILTER -->
       Fail: a project chip in capitals. Paste it.
 - [ ] **B7. Docs & notes.** Click `Docs & notes` in the SideNav.
-      Pass: the `PROJECT` chips read in lowercase (`+ <user>_mind`, `+ app_test2`). The `GROUP`
+      Pass: the `PROJECT` chips read in lowercase (`+ <user>_mind`, `+ demo_app`). The `GROUP`
       chips (`+ SPECS`, `+ RECORDS`) and the `ATTACHED` chips (`+ TO AN ISSUE`, `+ NOT ATTACHED`)
       are in capitals.
       <!-- src: web/src/docs/model.ts docFilters (Project: projectValues(names); Group DOC_GROUPS headings; Attached "To an issue", "Not attached") -->

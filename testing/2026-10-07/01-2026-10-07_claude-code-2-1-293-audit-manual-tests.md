@@ -15,9 +15,9 @@ and the recorded version is now 2.1.293, so the warning is gone.
 
 ## Prerequisites
 
-- [ ] A terminal in `/Users/blackstar/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/Users/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /Users/blackstar/projects/simplex_mind
+      cd /Users/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead

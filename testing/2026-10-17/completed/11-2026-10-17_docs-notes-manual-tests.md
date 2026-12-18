@@ -45,7 +45,7 @@ that starts a line now runs to its closing whatever the blank lines, in the read
 title (F3). No indexed doc on this machine has such a comment, so the new step C5 makes a probe doc
 and reads it, and the new C6 removes it. In Known limits F3 is now a fixed line, and the accepted
 limits F4 and F5 are quoted as the ticket records them. C3's source note names the new rule; its
-FluidX3D comment has no blank line, so it reads as before. The Docs page can now show a line when `data/settings.json` cannot be read; no step
+DemoFluid comment has no blank line, so it reads as before. The Docs page can now show a line when `data/settings.json` cannot be read; no step
 meets it (section G writes the file with valid JSON), so it is only named in Known limits.
 Earlier: re-stamped against 2302e49 (since 33030f9 only CLAUDE.md.ref and Needs review's Scope chips changed, none of this file's code); earlier against 33030f9, which makes the Docs page's Project chips keep the
 project's case (DASH-D1-045). The known limit in A3 is now step A4, and E2, G1 to G3 quote the
@@ -117,8 +117,8 @@ opening and "two hyphens, greater-than" for the closing.
       Pass:
       - Before the click, the last tab is `Docs` with the same number as A1's (222 on 2026-10-17).
       - After it, the `Docs` tab's number drops to the docs of <user>_mind alone (9 on 2026-10-17).
-      - Click `+ fluidx3d` too: the number grows by that project's docs (to 14 on 2026-10-17).
-      - Remove the `fluidx3d` tag with its `×`. Keep `<user>_mind` set.
+      - Click `+ demo_fluid` too: the number grows by that project's docs (to 14 on 2026-10-17).
+      - Remove the `demo_fluid` tag with its `×`. Keep `<user>_mind` set.
       <!-- src: web/src/issues/IssuesScreen.tsx Tabs ("docs", count: docsIndex.filter(chosen.includes(d.project)).length), DOCS_INDEX_PATH "/api/docs" -->
       Fail: the tab is greyed or has no number, or the number does not change with the chips.
       Paste the tab row.
@@ -134,7 +134,7 @@ opening and "two hyphens, greater-than" for the closing.
 - [ ] **A4. The Docs page's Project chips keep the project's case.** Click the `×` of the
       `<user>_mind` tag, and look at the `PROJECT` chips.
       Pass:
-      - The chips read `+ <user>_mind`, `+ app_test2`, `+ fluidx3d` and your other projects in
+      - The chips read `+ <user>_mind`, `+ demo_app`, `+ demo_fluid` and your other projects in
         lowercase.
       - The labels `GROUP`, `PROJECT`, `ATTACHED` and the other chips (`+ SPECS`, `+ RECORDS`,
         `+ TO AN ISSUE`) stay in capitals.
@@ -246,10 +246,10 @@ opening and "two hyphens, greater-than" for the closing.
       > span inside bold text. This was found while writing this checklist and is reported for the
       > ticket.
 - [ ] **C3. A real HTML comment is hidden.** In the list, clear the project tag with its `×`, type
-      `fluidx3d` in the search box, open the row titled `FluidX3D` (path `fluidx3d · README.md`),
+      `demo_fluid` in the search box, open the row titled `DemoFluid` (path `demo_fluid · README.md`),
       then clear the search box. Then, in a terminal:
       ```
-      grep -n "markdown equations" ~/projects/FluidX3D/README.md
+      grep -n "markdown equations" ~/projects/DemoFluid/README.md
       ```
       The terminal prints one line starting `297:`. That line opens an HTML comment that runs to line
       314. In tab 2, press Ctrl+F and look for `markdown equations`.
@@ -258,7 +258,7 @@ opening and "two hyphens, greater-than" for the closing.
       <!-- src: web/src/docs/markdown.ts hideComments (a comment that starts its line is closed by the first closing on any later line; its lines dropped) -->
       Fail: the reader shows `markdown equations don't render properly in mobile browser`. Paste the
       lines around it.
-- [ ] **C4. Links only for http, https and mailto; HTML shown as text.** Still in the FluidX3D
+- [ ] **C4. Links only for http, https and mailto; HTML shown as text.** Still in the DemoFluid
       README:
       Pass:
       - The first paragraph ends `… via OpenCL. Free for non-commercial use.`, and `OpenCL` is a
@@ -266,8 +266,8 @@ opening and "two hyphens, greater-than" for the closing.
         `https://github.com/ProjectPhysX/OpenCL-Wrapper`.
       - The next paragraph is raw HTML shown as text: it starts with
         `<a href="https://youtu.be/-MkRBeQkLk8"><img src=`. No pictures are drawn.
-      - Ctrl+F `dr.moritz`: the address `dr.moritz.lehmann@gmail.com` is a link. Hover shows
-        `mailto:dr.moritz.lehmann@gmail.com?subject=FluidX3D`. Do not click it, since it would open
+      - Ctrl+F `author@example`: the address `author@example.com` is a link. Hover shows
+        `mailto:author@example.com?subject=DemoFluid`. Do not click it, since it would open
         your mail program.
       - Then, in the list, open `Getting Started (for humans)` (`<user>_mind · HUMAN_INSTRUCTIONS.md`).
         Its second paragraph reads `This page is the quick start. See README.md for what it does …`,
@@ -369,7 +369,7 @@ opening and "two hyphens, greater-than" for the closing.
       <!-- src: web/src/docs/DocsScreen.tsx Reader attach (PATCH /api/issues/<id> docs: [...fresh.docs, path_rel], toast path_rel + " attached to " + issue.id, onAttached refresh), already -> disabled "Attached to " + id; model.ts attachedTo -->
       Fail: a red toast, or the foot still reads `NOT ATTACHED` after 5 seconds. Paste the toast.
 - [ ] **E4. A doc of another project cannot be attached.** Remove the `<user>_mind` tag in the
-      `PROJECT` chips and open the FluidX3D README (`fluidx3d · README.md`).
+      `PROJECT` chips and open the DemoFluid README (`demo_fluid · README.md`).
       Pass: its button reads `ATTACH TO SIMP-D1-NNN` but is greyed and does nothing when clicked.
       <!-- src: web/src/docs/model.ts attachBlocked (issue.project !== doc.project: "<id> is in <project>; this doc is in <project>"); DocsScreen.tsx Reader (disabled={blocked !== null}) -->
       Fail: the click attaches it (a toast `README.md attached to …`). Paste the toast.
@@ -427,31 +427,31 @@ under G1. The setting is typed by hand into `data/settings.json`; the page has n
 (docs-report finding 3). The commands below add one entry and take it out again; whatever else the
 file holds is kept.
 
-- [ ] **G1. Before: comfyui has no docs.** In tab 2, on the Docs page with no chip set, look at
+- [ ] **G1. Before: demo_media has no docs.** In tab 2, on the Docs page with no chip set, look at
       the `PROJECT` chips.
-      Pass: there is no `comfyui` chip and no `NOTES` heading. The default globs find no `.md` file
+      Pass: there is no `demo_media` chip and no `NOTES` heading. The default globs find no `.md` file
       in `~/projects/comfy`.
       <!-- src: web/src/docs/model.ts docFilters (Project values from the docs' own projects); server/docs.py DEFAULT_GLOBS -->
-      Fail: a `comfyui` chip already there. Paste the chips.
-- [ ] **G2. Index comfyui's text notes.** In the second terminal:
+      Fail: a `demo_media` chip already there. Paste the chips.
+- [ ] **G2. Index demo_media's text notes.** In the second terminal:
       ```
-      cd ~/projects/<user>_dashboard && ~/projects/<user>_mind/venv/bin/python -c "import json, pathlib; f = pathlib.Path('data/settings.json'); s = json.loads(f.read_text()) if f.exists() else {}; s.setdefault('doc_globs', {})['comfyui'] = ['notes/**/*.txt']; f.write_text(json.dumps(s, indent=1) + '\n'); print(json.dumps(s['doc_globs']))"
+      cd ~/projects/<user>_dashboard && ~/projects/<user>_mind/venv/bin/python -c "import json, pathlib; f = pathlib.Path('data/settings.json'); s = json.loads(f.read_text()) if f.exists() else {}; s.setdefault('doc_globs', {})['demo_media'] = ['notes/**/*.txt']; f.write_text(json.dumps(s, indent=1) + '\n'); print(json.dumps(s['doc_globs']))"
       ```
-      The command prints `{"comfyui": ["notes/**/*.txt"]}`. Wait 5 seconds and look at tab 2.
+      The command prints `{"demo_media": ["notes/**/*.txt"]}`. Wait 5 seconds and look at tab 2.
       Pass:
       - A `NOTES` heading appears, with one row: title `error1.txt`, path
-        `comfyui · notes/errors/error1.txt`.
-      - The `PROJECT` chips now include `+ comfyui`.
+        `demo_media · notes/errors/error1.txt`.
+      - The `PROJECT` chips now include `+ demo_media`.
       - Open the row: the reader's foot reads `NOTES`.
       <!-- src: server/settings.py doc_globs (data/settings.json {"doc_globs": {"<project>": [...]}}, used in place of the defaults); server/docs.py group_of (notes/ -> Notes), title_of (no # heading: the file name); server/routes/docs.py index_of -->
       Fail: no `NOTES` heading after 10 seconds. Paste the command's output.
 - [ ] **G3. Take the setting out again.**
       ```
-      cd ~/projects/<user>_dashboard && ~/projects/<user>_mind/venv/bin/python -c "import json, pathlib; f = pathlib.Path('data/settings.json'); s = json.loads(f.read_text()); s.get('doc_globs', {}).pop('comfyui', None); s.pop('doc_globs', None) if not s.get('doc_globs') else None; f.write_text(json.dumps(s, indent=1) + '\n') if s else f.unlink(); print('doc_globs left:', s.get('doc_globs'), '| file kept:', f.exists())"
+      cd ~/projects/<user>_dashboard && ~/projects/<user>_mind/venv/bin/python -c "import json, pathlib; f = pathlib.Path('data/settings.json'); s = json.loads(f.read_text()); s.get('doc_globs', {}).pop('demo_media', None); s.pop('doc_globs', None) if not s.get('doc_globs') else None; f.write_text(json.dumps(s, indent=1) + '\n') if s else f.unlink(); print('doc_globs left:', s.get('doc_globs'), '| file kept:', f.exists())"
       ```
       Pass: the command prints `doc_globs left: None | file kept: False` when the file held nothing
       else (it was not there on 2026-10-17), or `file kept: True` when it holds your other settings.
-      Within 5 seconds the `NOTES` heading and the `comfyui` chip are gone from tab 2. If
+      Within 5 seconds the `NOTES` heading and the `demo_media` chip are gone from tab 2. If
       `error1.txt` was open, the reader keeps it until you pick another doc.
       <!-- src: server/settings.py _stored (a missing file reads as no setting), doc_globs -->
       Fail: an error, or the `NOTES` row stays after 10 seconds. Paste the output.
@@ -558,12 +558,12 @@ Not covered here:
 | `git branch --show-current && git log -1 --format=%h` | Shows the dashboard folder's branch and commit (P1). Reads only. |
 | `<user>-dashboard` | Starts the dashboard server and opens the browser (P2, H4). It may build the web app first. |
 | `~/projects/<user>_mind/venv/bin/<user> ticket list --help` | Shows that the brain's CLI runs by its full path (P3). Reads only. |
-| `grep -n "markdown equations" ~/projects/FluidX3D/README.md` | Finds the comment line in the FluidX3D README (C3). Reads only. |
+| `grep -n "markdown equations" ~/projects/DemoFluid/README.md` | Finds the comment line in the DemoFluid README (C3). Reads only. |
 | `printf '\074\041--\n…' > ~/projects/<user>_dashboard/CL11-comment-probe.md`, `head -1 … \| wc -c`, `grep -c "CL11" …` | Writes the eight-line probe doc and checks its first line and its two headings (C5). Writes that one file. |
 | `rm ~/projects/<user>_dashboard/CL11-comment-probe.md && ls …` | Removes the probe doc and shows it is gone (C6). |
 | `curl … /api/docs/<user>_mind/<path>` with `data/token` | Four reads of the docs route, one inside and three refused (D1). Reads only. |
 | `<user> ticket list --target <user>_mind --type bug --query "CL11 test issue"`, `<user> ticket read --id "$ID"` | Finds the test issue's id and prints its Context (E7). Reads only. |
-| `python -c "… data/settings.json …"` | Adds (G2) and removes (G3) the `doc_globs` entry for comfyui. Writes `data/settings.json` only. Optional. |
+| `python -c "… data/settings.json …"` | Adds (G2) and removes (G3) the `doc_globs` entry for demo_media. Writes `data/settings.json` only. Optional. |
 | `printf … > /tmp/cl11-xdg-open/xdg-open` | Writes the stand-in `xdg-open` script (H1) and runs it once on a made-up path. |
 | `PATH=/tmp/cl11-xdg-open:$PATH <user>-dashboard` | Runs the dashboard with the stand-in first on its PATH (H2). |
 | `<user> ticket list --target <user>_mind --all --query "CL11 test issue"`, `rm -r /tmp/cl11-xdg-open` | Shows the test ticket closed and removes the stand-in (I2). |

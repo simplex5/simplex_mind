@@ -58,7 +58,7 @@ with no origin recorded. A bug you report from now on raises them.
 - [ ] **A1. The list loads all of them, quickly.** Click `Issues` in the side bar.
       Pass: within a few seconds the line above the list reads
       `179 OF 179 ISSUES · BUGS YOU REPORTED` (or a higher number), where it read 10 before; the
-      rows include ids of other projects such as `VTUB-D1-…` and `MBIG-…`, not only `DASH-`;
+      rows include ids of other projects such as `AVAT-D1-…` and `MBIG-…`, not only `DASH-`;
       each row ends with `Nk tokens · N sessions`.
       <!-- src: web/src/issues/IssuesScreen.tsx count line `of … issues · bugs you reported`, IssueRow kTokens + plural(sessions, "session"); server/routes/issues.py is_issue (ticket_db._is_user_reported) -->
       Fail: the line reads `10 OF 10`, or the list takes more than about 10 seconds to appear.
@@ -88,9 +88,9 @@ with no origin recorded. A bug you report from now on raises them.
 - [ ] **B1. An old bug from before origins were recorded.** Paste this into the second tab's
       address bar and press Enter (read only: do not type and do not press Save):
       ```
-      http://127.0.0.1:4317/review/issues?id=VTUB-D1-072
+      http://127.0.0.1:4317/review/issues?id=AVAT-D1-072
       ```
-      Pass: the editor opens on VTUB-D1-072, `Settings apply storm: every settings write
+      Pass: the editor opens on AVAT-D1-072, `Settings apply storm: every settings write
       re-dispatches ALL settings synchronously…`; its old description shows in the `Actual`
       box, starting `server.py:1138-1141 update_settings merges one key then apply_settings`.
       <!-- src: server/routes/issues.py issue_view (free text that is not a stored write-up reads as Actual); web/src/issues/IssueEditor.tsx TextArea label "Actual" -->

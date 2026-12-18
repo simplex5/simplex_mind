@@ -213,7 +213,7 @@ so there is nothing to pull.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4401: cl06-drop.png select is enabled; options: 'Unassigned' (selected) first, then optgroups <user>_mind, app_test2, comfyui, cornucopia2, localaivtuber2, make_big with '<id> · <title…>' rows (no <user>_dashboard group: none of its issues is open), last '+ New issue from this' (not disabled). Top three cards: cl06-drop.png, Pasted 17:38:46.png, Screenshot from 2026-10-18 17-38-37.png, each with NEW. Opening the native select and Escape were not exercised. Evidence: evidence/06-2026-10-17_captures-issues-verify-manual-tests/A6.png
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4401: cl06-drop.png select is enabled; options: 'Unassigned' (selected) first, then optgroups <user>_mind, demo_app, demo_media, demo_data, demo_avatar, demo_scale with '<id> · <title…>' rows (no <user>_dashboard group: none of its issues is open), last '+ New issue from this' (not disabled). Top three cards: cl06-drop.png, Pasted 17:38:46.png, Screenshot from 2026-10-18 17-38-37.png, each with NEW. Opening the native select and Escape were not exercised. Evidence: evidence/06-2026-10-17_captures-issues-verify-manual-tests/A6.png
       ```
 
 ## B. The first issue (tab 2)

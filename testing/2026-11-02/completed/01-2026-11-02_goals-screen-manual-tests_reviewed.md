@@ -8,9 +8,9 @@ back as `01-2026-11-02_goals-screen-manual-tests_reviewed.md`. Ticket DASH-D1-07
 **Branch under test:** develop of <user>_dashboard (`/home/<user>/projects/<user>_dashboard`). This check is
 only valid on a checkout that carries the code: a different branch runs different code.
 
-**What it checks:** the new Goals screen reads each project's goal.md (today only alpaca's, in the worktree
-`/home/<user>/projects/alpaca-ship` on `feature/TBOT-D1-053-ship`) and shows its six phases, each with its epic
-ticket TBOT-D1-055 to TBOT-D1-060. No work ticket is tied to those epics yet, so every phase reads NOT STARTED and
+**What it checks:** the new Goals screen reads each project's goal.md (today only demo_project's, in the worktree
+`/home/<user>/projects/demo-pipeline` on `feature/PROJ-D1-053-pipeline`) and shows its six phases, each with its epic
+ticket PROJ-D1-055 to PROJ-D1-060. No work ticket is tied to those epics yet, so every phase reads NOT STARTED and
 every dropdown says no tickets are tied yet. That is expected — do not report it.
 
 **Nothing here touches your live dashboard or writes any ticket or memory.** A1 copies the dashboard code at
@@ -59,11 +59,11 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
       [agent] PASS (after the step's stale text was corrected): printed <user>_dashboard: http://127.0.0.1:4476/#token=... and the saved pid is the server process itself. The first version saved the wrapper shell's pid, so C1 would have left the server running; the step now starts the server on its own line. Run A1 again yourself before B1, even though it is marked: C1 of this pass removed the sandbox.
       ```
 
-- [x] **A2. The server's answer for alpaca.** It reads the sandbox's own token and asks `GET /api/goals?project=alpaca`.
+- [x] **A2. The server's answer for demo_project.** It reads the sandbox's own token and asks `GET /api/goals?project=demo_project`.
       ```
       ( SB=/tmp/dash-d1-076-sandbox; PY=/home/<user>/projects/<user>_mind/venv/bin/python
         T=$(cat "$SB/dash/data/token") || { echo "FAIL no sandbox token: run A1"; exit 1; }
-        curl -s -H "X-SM-Token: $T" "http://127.0.0.1:4476/api/goals?project=alpaca" | "$PY" -c 'import json,sys
+        curl -s -H "X-SM-Token: $T" "http://127.0.0.1:4476/api/goals?project=demo_project" | "$PY" -c 'import json,sys
       d=json.load(sys.stdin); print("errors:", d["errors"])
       for g in d["goals"]:
           print(g["file"], "on", g["branch"])
@@ -72,56 +72,56 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
       Pass: exactly these lines:
       ```
       errors: []
-      /home/<user>/projects/alpaca-ship/goal.md on feature/TBOT-D1-053-ship
-        TBOT-D1-055 not_started 0 of 0 - Phase 0, setup.
-        TBOT-D1-056 not_started 0 of 0 - Phase 1, the map (read only).
-        TBOT-D1-057 not_started 0 of 0 - Phase 2, the daily report.
-        TBOT-D1-058 not_started 0 of 0 - Phase 3, the replay.
-        TBOT-D1-059 not_started 0 of 0 - Phase 4, approved paper trades.
-        TBOT-D1-060 not_started 0 of 0 - Phase 5, weather and automation.
+      /home/<user>/projects/demo-pipeline/goal.md on feature/PROJ-D1-053-pipeline
+        PROJ-D1-055 not_started 0 of 0 - Phase 0, setup.
+        PROJ-D1-056 not_started 0 of 0 - Phase 1, the map (read only).
+        PROJ-D1-057 not_started 0 of 0 - Phase 2, the daily report.
+        PROJ-D1-058 not_started 0 of 0 - Phase 3, the replay.
+        PROJ-D1-059 not_started 0 of 0 - Phase 4, approved staging runs.
+        PROJ-D1-060 not_started 0 of 0 - Phase 5, scheduling and automation.
       ```
       <!-- src: server/routes/goals.py list_goals, server/goals.py parse_goal phase_status -->
-      Fail: an `errors:` entry, a second goal file (for example one under `/home/<user>/projects/alpaca/.work/`, the
+      Fail: an `errors:` entry, a second goal file (for example one under `/home/<user>/projects/demo_project/.work/`, the
       agent's scratch worktree, which must be skipped), `no_ticket` on a phase, or a curl error. Paste the output.
 
       **Seen:**
       ```
-      [agent] PASS: errors: [] , one file /home/<user>/projects/alpaca-ship/goal.md on feature/TBOT-D1-053-ship, six lines TBOT-D1-055 to TBOT-D1-060 each not_started 0 of 0 with the phase titles, exactly as quoted; the alpaca/.work scratch worktree did not appear.
+      [agent] PASS: errors: [] , one file /home/<user>/projects/demo-pipeline/goal.md on feature/PROJ-D1-053-pipeline, six lines PROJ-D1-055 to PROJ-D1-060 each not_started 0 of 0 with the phase titles, exactly as quoted; the demo_project/.work scratch worktree did not appear.
       ```
 
 ---
 
 ## B. The screen in the browser
 
-- [x] **B1. Goals is in the nav and shows the alpaca card.** Open the address A1 printed (the whole line after
+- [x] **B1. Goals is in the nav and shows the demo_project card.** Open the address A1 printed (the whole line after
       `<user>_dashboard: `). In the left nav, under **Workspace**, click **Goals** (between Board and Rounds).
-      Pass: the page title reads Goals; one card titled `alpaca - Goal: the Ship`, and on its right
-      `goal.md on feature/TBOT-D1-053-ship`. <!-- src: web/src/goals/GoalsScreen.tsx GoalCard; web/src/shell/Shell.tsx navSections -->
+      Pass: the page title reads Goals; one card titled `demo_project - Goal: the Pipeline`, and on its right
+      `goal.md on feature/PROJ-D1-053-pipeline`. <!-- src: web/src/goals/GoalsScreen.tsx GoalCard; web/src/shell/Shell.tsx navSections -->
       Fail: no Goals item, `No goal.md found in any project.`, a red error line above the card, or a blank page.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome on the sandbox: Workspace nav lists Sessions, Board, Goals, Rounds; the Goals page shows the card alpaca - Goal: the Ship with goal.md on feature/TBOT-D1-053-ship, no error line.
+      [agent] PASS: headless Chrome on the sandbox: Workspace nav lists Sessions, Board, Goals, Rounds; the Goals page shows the card demo_project - Goal: the Pipeline with goal.md on feature/PROJ-D1-053-pipeline, no error line.
       ```
 
 - [x] **B2. Six phase rows, each with a plain status word.**
-      Pass: six rows in goal.md's order, Phase 0, setup. to Phase 5, weather and automation., each with a grey
+      Pass: six rows in goal.md's order, Phase 0, setup. to Phase 5, scheduling and automation., each with a grey
       `NOT STARTED` badge and no "N of M done" bar (a phase shows the bar only once work tickets count).
       <!-- src: web/src/goals/model.ts PHASE_WORD; GoalsScreen.tsx Progress -->
       Fail: a different word, a missing phase, or rows out of order.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome: six rows Phase 0, setup. to Phase 5, weather and automation. in order, each NOT STARTED, no N of M done bar.
+      [agent] PASS: headless Chrome: six rows Phase 0, setup. to Phase 5, scheduling and automation. in order, each NOT STARTED, no N of M done bar.
       ```
 
 - [ ] **B3. A phase's dropdown.** Click **Phase 1, the map (read only).**
-      Pass: the chevron turns down and under the row: the line `Universe from EDGAR; supplier links from 10-K customer notes.`,
+      Pass: the chevron turns down and under the row: the line `Index from catalog; entity links from quarterly notes.`,
       then `FINISH LINE` with `the user spot-checks 30 random links against their filings; at least 25 correct.`, then
-      `EPIC` with the id `TBOT-D1-056` and its title `Ship Phase 1: the map, read only (epic)`, then
+      `EPIC` with the id `PROJ-D1-056` and its title `Pipeline Phase 1: the map, read only (epic)`, then
       `No tickets tied to this phase's epic yet.` The address bar now ends with an `open=` value.
       <!-- src: GoalsScreen.tsx PhaseDetail, NO_WORK -->
-      Fail: nothing opens, the description still contains `(TBOT-D1-056)`, or the finish line is missing.
+      Fail: nothing opens, the description still contains `(PROJ-D1-056)`, or the finish line is missing.
 
       **Seen:**
       ```
@@ -138,8 +138,8 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
       [agent] For you: reload and Back need a real browser session.
       ```
 
-- [x] **B5. The epic id opens the ticket on the Board.** With Phase 1 open, click `TBOT-D1-056`.
-      Pass: the Board opens with the ticket panel for `TBOT-D1-056` `Ship Phase 1: the map, read only (epic)`.
+- [x] **B5. The epic id opens the ticket on the Board.** With Phase 1 open, click `PROJ-D1-056`.
+      Pass: the Board opens with the ticket panel for `PROJ-D1-056` `Pipeline Phase 1: the map, read only (epic)`.
       Fail: an empty panel, `cannot be loaded`, or nothing happens. Press Back to return to Goals after.
 
       **Seen:**
@@ -191,9 +191,9 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 - Accepted limit (DASH-D1-076 F2): agent scratch worktrees are skipped only under the project's own `.work/` folder;
   with the brain's `work_dir` setting on, a scratch worktree elsewhere can show as an extra goal card.
 - Not covered here: phases with real work tickets (DONE, WAITING ON YOU, BLOCKED, IN PROGRESS, WON'T FIX, EPIC NOT
-  FOUND, the "N of M done" bar, work rows and the work filters with values). No alpaca phase has work tied to its
+  FOUND, the "N of M done" bar, work rows and the work filters with values). No demo_project phase has work tied to its
   epic yet, and this checklist writes no ticket. The automated tests cover each status (`server/tests/test_goals.py`,
-  `web/src/goals/goals.test.tsx`); you will see them on your own data once Ship tickets are tied with `--epic`.
+  `web/src/goals/goals.test.tsx`); you will see them on your own data once Pipeline tickets are tied with `--epic`.
 - Not covered here: an unreadable folder or tickets database as an error line (automated tests force it).
 - Open follow-ups, not part of this check: DASH-D1-077 (one web test that cannot fail) and DASH-D1-078 (one server
   test that would fail on Python 3.14).
@@ -208,7 +208,7 @@ block with the runner's **Copy command** button. Inside a Claude session put `!`
 | `git merge-base --is-ancestor 272580d HEAD` | checks the checkout carries the commit under test |
 | `git archive 272580d \| tar -x` | copies that commit's files (with web/dist) into the sandbox |
 | `python -m server --port 4476` | starts the copied dashboard server on 4476 with its own token |
-| `curl -H "X-SM-Token: …" /api/goals?project=alpaca` | asks the new route for alpaca's goals (read only) |
+| `curl -H "X-SM-Token: …" /api/goals?project=demo_project` | asks the new route for demo_project's goals (read only) |
 | `kill`, `rm -rf "${SB:?}"` | stops the sandbox server and removes `/tmp/dash-d1-076-sandbox` |
 
 Nothing here writes a ticket, a memory or a file outside `/tmp/dash-d1-076-sandbox`. No step spends money or pushes.

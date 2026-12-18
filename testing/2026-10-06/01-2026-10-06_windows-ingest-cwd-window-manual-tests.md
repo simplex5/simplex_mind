@@ -30,10 +30,10 @@ reads `cwd` (it computes the folder name from the project path), so this check p
 - [ ] **A0. Per-folder ingest coverage.** Prints one row per Claude transcript folder:
       how many of its transcript files the ingester has ever processed.
       ```
-      cd /h/projects/simplex_mind && venv/Scripts/python.exe -c "import glob,os,sqlite3; from pathlib import Path; seen={r[0] for r in sqlite3.connect('file:database/conversation_history.db?mode=ro', uri=True).execute('SELECT file_name FROM ingest_state')}; rows=[(d.name,[os.path.basename(f) for f in glob.glob(str(d/'*.jsonl'))]) for d in sorted((Path.home()/'.claude'/'projects').iterdir()) if d.is_dir()]; [print('OK  ' if sum(f in seen for f in fs)==len(fs) else 'MISS', str(sum(f in seen for f in fs))+'/'+str(len(fs)), n) for n,fs in rows if fs]"
+      cd ~/projects/simplex_mind && venv/Scripts/python.exe -c "import glob,os,sqlite3; from pathlib import Path; seen={r[0] for r in sqlite3.connect('file:database/conversation_history.db?mode=ro', uri=True).execute('SELECT file_name FROM ingest_state')}; rows=[(d.name,[os.path.basename(f) for f in glob.glob(str(d/'*.jsonl'))]) for d in sorted((Path.home()/'.claude'/'projects').iterdir()) if d.is_dir()]; [print('OK  ' if sum(f in seen for f in fs)==len(fs) else 'MISS', str(sum(f in seen for f in fs))+'/'+str(len(fs)), n) for n,fs in rows if fs]"
       ```
       Pass: every folder belonging to simplex_mind or a project in `projects.yaml` shows
-      `OK   N/N` (on 2026-11-17: `OK   2/2 H--projects-PROJECT-ANIMAL-TOWN` and
+      `OK   N/N` (on 2026-11-17: `OK   2/2 H--projects-PROJECT-DEMO-ALPHA` and
       `OK   71/71 H--projects-simplex-mind`). Write the simplex_mind row here: ____
       Fail: a `MISS` row for a registered folder (other than `N-1/N` for the session you are in).
       Paste the output.
@@ -44,7 +44,7 @@ reads `cwd` (it computes the folder name from the project path), so this check p
 
 - [ ] **A1. The fix is on this checkout.**
       ```
-      cd /h/projects/simplex_mind && git log --oneline --grep=SIMP-L3-016 | grep "fix: Windows ingest"
+      cd ~/projects/simplex_mind && git log --oneline --grep=SIMP-L3-016 | grep "fix: Windows ingest"
       ```
       Pass: one line starting with a short sha and `fix: Windows ingest finds transcript folders`.
       (Plain `-1` would now print the later merge commit 183a26a, which also names SIMP-L3-016.)

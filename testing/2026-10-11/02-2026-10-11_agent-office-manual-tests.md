@@ -17,9 +17,9 @@ installed, no setting is changed, and nothing starts it but you.
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
@@ -101,7 +101,7 @@ installed, no setting is changed, and nothing starts it but you.
 ## C. Watch a real agent (inside a Claude Code session, with the page visible)
 
 Every step in this section runs **inside a Claude Code session** started in
-`H:/projects/simplex_mind` (an already open one works; any branch). Keep the browser tab
+`~/projects/simplex_mind` (an already open one works; any branch). Keep the browser tab
 where you can see it. This costs one short agent run.
 
 - [ ] **C1. A new agent walks in.** Type this prompt in the Claude Code session:
@@ -218,7 +218,7 @@ where you can see it. This costs one short agent run.
       ```
 
 F3 and F4 run **inside a Claude Code session started after commit `a35b6f7`**, in
-`H:/projects/simplex_mind` on `develop`. The phrases are written in CLAUDE.md, and a session
+`~/projects/simplex_mind` on `develop`. The phrases are written in CLAUDE.md, and a session
 reads that file once, when it starts. The first block of each step is a message you type to
 Claude, not a shell command.
 
@@ -280,7 +280,7 @@ Claude, not a shell command.
 - Accepted limit (SIMP-D2-161 F22): A browser tab in the background pauses the page's animation — Agents that finished while the tab was hidden walk out, and waiting agents are seated, when the tab is visible again.
 - Accepted limit (SIMP-D2-161 F23): The folders to watch are fixed when the office starts — A project registered after 'simplex office up' is watched from the next 'up'; the same holds for the first session ever launched from a new checkout.
 - The office exists only on a branch that carries its code, and today that is `develop`
-  alone. With a project branch checked out (`animal-town`, …) `simplex office` is an
+  alone. With a project branch checked out (`demo-alpha`, …) `simplex office` is an
   unknown command and the page's files are not on disk, until `develop` is merged into
   that branch. Sessions on any branch are watched once the office is running from a
   checkout that has it.

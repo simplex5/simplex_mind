@@ -16,10 +16,10 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_dashboard`. The dashboard has no venv of its own; its Python is
+- [ ] A terminal in `/home/<user>/projects/simplex_dashboard`. The dashboard has no venv of its own; its Python is
       simplex_mind's venv, named in full in every command below.
       ```
-      cd /home/simplex/projects/simplex_dashboard
+      cd /home/<user>/projects/simplex_dashboard
       ```
 - [ ] `git branch --show-current` prints `develop`.
 - [ ] `git log -1 --format=%h` prints `acd1a86` or a later commit.

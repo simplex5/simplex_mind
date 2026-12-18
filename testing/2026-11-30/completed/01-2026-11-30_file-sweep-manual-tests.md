@@ -9,14 +9,14 @@ back as `01-2026-11-30_file-sweep-manual-tests_reviewed.md`. Ticket SIMP-D2-233 
 code (a different branch runs different code; verify after the merge, not before).
 
 What you are checking: a scan finds the files nothing uses; such a file leaves the repo only by moving to
-`H:/projects/simplex_archive` (never deleted, never git, never uploaded); a commit that adds a file nothing
+`~/projects/simplex_archive` (never deleted, never git, never uploaded); a commit that adds a file nothing
 uses is refused; and the weekly sweep brings unused files to you as a table to decide.
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
@@ -30,23 +30,23 @@ uses is refused; and the weekly sweep brings unused files to you as a table to d
 
 - [ ] **A1. The archive exists outside the repo, is not a git repository, and lists AGENT_PROTOCOL.md.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
-      git -C /h/projects/simplex_archive status 2>&1 | head -1; grep -c "AGENT_PROTOCOL.md" /h/projects/simplex_archive/INDEX.md
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
+      git -C ~/projects/simplex_archive status 2>&1 | head -1; grep -c "AGENT_PROTOCOL.md" ~/projects/simplex_archive/INDEX.md
       ```
       Pass: the first line starts `fatal: not a git repository`, and the count is `1` or more.
       Fail: `On branch ...` (the archive is a repository), or `0` / `No such file or directory`.
 
 - [ ] **A2. AGENT_PROTOCOL.md is gone from the repo and its copy can still be read in the archive.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
-      ls AGENT_PROTOCOL.md 2>&1 | head -1; head -1 /h/projects/simplex_archive/2026-11-30/AGENT_PROTOCOL.md
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
+      ls AGENT_PROTOCOL.md 2>&1 | head -1; head -1 ~/projects/simplex_archive/2026-11-30/AGENT_PROTOCOL.md
       ```
       Pass: `ls: cannot access 'AGENT_PROTOCOL.md': No such file or directory`, then the file's first line (a `#` heading).
       Fail: `AGENT_PROTOCOL.md` is listed, or the archive copy is missing.
 
 - [ ] **A3. The scan finds nothing unused left in the repo.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       simplex files scan
       ```
       Pass: `No candidates: every file is reached or kept.` <!-- src: file_sweep.py _print_scan -->
@@ -54,7 +54,7 @@ uses is refused; and the weekly sweep brings unused files to you as a table to d
 
 - [ ] **A4. Doctor shows the file sweep.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       simplex doctor | grep "file sweep"
       ```
       Pass: a line `[ OK ] file sweep: last run 2026-11-30: ...` (the date of the last run). <!-- src: doctor.py check_file_sweep -->
@@ -64,8 +64,8 @@ uses is refused; and the weekly sweep brings unused files to you as a table to d
 
 - [ ] **B1. A commit that adds a file nothing uses is refused.**
       ```
-      D=/h/projects/simplex_sweep_check; rm -rf "${D:?}"; mkdir -p "$D" && git clone -q --branch feature/SIMP-D2-233-file-sweep /h/projects/simplex_mind "$D/brain" && cd "$D/brain" && echo "a note nothing links" > docs/sweep-note.md
-      /h/projects/simplex_mind/venv/Scripts/python.exe src/utils/agent_skills/git_commit.py commit --paths docs/sweep-note.md -m "test: unlinked note"; git -C "$D/brain" log --oneline -1
+      D=~/projects/simplex_sweep_check; rm -rf "${D:?}"; mkdir -p "$D" && git clone -q --branch feature/SIMP-D2-233-file-sweep ~/projects/simplex_mind "$D/brain" && cd "$D/brain" && echo "a note nothing links" > docs/sweep-note.md
+      ~/projects/simplex_mind/venv/Scripts/python.exe src/utils/agent_skills/git_commit.py commit --paths docs/sweep-note.md -m "test: unlinked note"; git -C "$D/brain" log --oneline -1
       ```
       Pass: a line `REFUSED docs/sweep-note.md: unreached - ...`, then the two ways out
       (`A file the commit adds must be used or kept. Either add a keep entry ... or make something use it ...`),
@@ -74,16 +74,16 @@ uses is refused; and the weekly sweep brings unused files to you as a table to d
 
 - [ ] **B2. The same file goes in once something uses it (a link from README).**
       ```
-      D=/h/projects/simplex_sweep_check; cd "$D/brain" && echo "- [Sweep note](docs/sweep-note.md)" >> README.md
-      /h/projects/simplex_mind/venv/Scripts/python.exe src/utils/agent_skills/git_commit.py commit --paths docs/sweep-note.md README.md -m "test: linked note" | grep -E "Committed|REFUSED"
+      D=~/projects/simplex_sweep_check; cd "$D/brain" && echo "- [Sweep note](docs/sweep-note.md)" >> README.md
+      ~/projects/simplex_mind/venv/Scripts/python.exe src/utils/agent_skills/git_commit.py commit --paths docs/sweep-note.md README.md -m "test: linked note" | grep -E "Committed|REFUSED"
       ```
       Pass: `[git_commit] Committed: [feature/SIMP-D2-233-file-sweep ...] test: linked note`.
       Fail: a `REFUSED` line.
 
 - [ ] **B3. Archiving moves the file out and keeps a verified copy; nothing is deleted.**
       ```
-      D=/h/projects/simplex_sweep_check; cd "$D/brain"
-      /h/projects/simplex_mind/venv/Scripts/python.exe src/utils/agent_skills/file_sweep.py archive docs/sweep-note.md --reason "checklist test"; cat "$D"/simplex_archive/*/docs/sweep-note.md; git -C "$D/brain" status --short
+      D=~/projects/simplex_sweep_check; cd "$D/brain"
+      ~/projects/simplex_mind/venv/Scripts/python.exe src/utils/agent_skills/file_sweep.py archive docs/sweep-note.md --reason "checklist test"; cat "$D"/simplex_archive/*/docs/sweep-note.md; git -C "$D/brain" status --short
       ```
       Pass: `ARCHIVED docs/sweep-note.md -> ... (1 file(s), removal staged)`, then `  still named in README.md:...`
       (the link B2 added), then the note's text `a note nothing links`, then `D  docs/sweep-note.md`. <!-- src: file_sweep.py archive_paths -->
@@ -91,16 +91,16 @@ uses is refused; and the weekly sweep brings unused files to you as a table to d
 
 - [ ] **B4. Clean up the throwaway copy.**
       ```
-      D=/h/projects/simplex_sweep_check; cd /h/projects && rm -rf "${D:?}"; ls "$D" 2>&1 | head -1
+      D=~/projects/simplex_sweep_check; cd ~/projects && rm -rf "${D:?}"; ls "$D" 2>&1 | head -1
       ```
-      Pass: `ls: cannot access '/h/projects/simplex_sweep_check': No such file or directory`.
+      Pass: `ls: cannot access '~/projects/simplex_sweep_check': No such file or directory`.
 
 ## C. The weekly sweep reaches you (live, in this checkout)
 
 - [ ] **C1. The sweep queues an old, unused scratch file.** Run this in your terminal even when the runner
       shows the agent's mark: the agent ran it in a copy, and C2 needs the file and the queue in your checkout.
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && echo "scratch" > sweep-test.txt && touch -d "20 days ago" sweep-test.txt
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && echo "scratch" > sweep-test.txt && touch -d "20 days ago" sweep-test.txt
       simplex files sweep | grep -E "QUEUE|candidate"
       ```
       Pass: a line `QUEUE F<number> untracked-old: sweep-test.txt — untracked file, newest change ... (20 days ago)`,
@@ -116,8 +116,8 @@ uses is refused; and the weekly sweep brings unused files to you as a table to d
 - [ ] **C3. Your answer moves the file to the archive.** Reply to that table with `archive it`.
       Then, in Git Bash:
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
-      ls sweep-test.txt 2>&1 | head -1; ls /h/projects/simplex_archive/*/sweep-test.txt
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
+      ls sweep-test.txt 2>&1 | head -1; ls ~/projects/simplex_archive/*/sweep-test.txt
       ```
       Pass: Claude printed `ARCHIVE F<number> sweep-test.txt (untracked-old)`; here, the first line is
       `ls: cannot access 'sweep-test.txt': No such file or directory` and the second shows the file in the archive.

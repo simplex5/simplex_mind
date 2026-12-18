@@ -4,16 +4,16 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `01-2026-10-01_statusline-awaiting-checklists-manual-tests_reviewed.md`. Ticket SIMP-L3-014 closes only on your marks.
 
 **Verified against:** `~/.claude/statusline.sh` sha1 `d6bef85841bf` (user config outside the repo; simplex_mind HEAD 14d6d49, unchanged)
-**Covers:** /Users/blackstar/.claude/statusline.sh (line 4 block)
+**Covers:** /Users/<user>/.claude/statusline.sh (line 4 block)
 **Branch under test:** bx02-drone-code-stack — the statusline reads the tickets of the project the
 current simplex_mind branch activates, so the expected output below is only valid on this branch.
 
 ## Prerequisites
 
-- [ ] A terminal in `/Users/blackstar/projects/simplex_mind`. No venv needed; the steps only run the
+- [ ] A terminal in `/Users/<user>/projects/simplex_mind`. No venv needed; the steps only run the
       statusline script and `sqlite3`.
       ```
-      cd /Users/blackstar/projects/simplex_mind
+      cd /Users/<user>/projects/simplex_mind
       ```
 - [ ] `git branch --show-current` prints `bx02-drone-code-stack`.
 - [ ] `shasum ~/.claude/statusline.sh | cut -c1-12` prints `d6bef85841bf`. A different value means

@@ -114,7 +114,7 @@ would write the same texts again and be refused as duplicates of the first run's
       chips.
       Pass:
       - The project scopes read in lowercase, as registered (`+ <user>_dashboard · <n>`,
-        `+ app_test2 · <n>`).
+        `+ demo_app · <n>`).
       - `+ GLOBAL · <n>` stays in capitals, like the labels `SOURCE`, `TYPE`, `SCOPE` and the other
         chips (`+ MEMORY`, `+ EVENT`).
       - Click `+ <user>_dashboard`: the address holds `r.scope=<user>_dashboard`, and every row's
@@ -264,7 +264,7 @@ Do not press `CORRECT`, `FIX IT` or `WRONG` in this section.
       - `Scope` reads `global`, although the list is on `<user>_mind`: the brain's own memories are
         written global, because recall never reads a scope named `<user>_mind`.
       - Open the dialog's `Scope` select and read it: `global` first, then your other projects by
-        name (`app_test2`, …, `<user>_dashboard`, …), and no `<user>_mind`. Leave it on `global`.
+        name (`demo_app`, …, `<user>_dashboard`, …), and no `<user>_mind`. Leave it on `global`.
       - Press `CANCEL`. In the toolbar's `Scope` select choose `All scopes` (the address loses
         `scope=`), and press `NEW MEMORY` again: `Scope` reads `global`. Keep this dialog open for
         F2.

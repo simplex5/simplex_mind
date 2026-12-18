@@ -199,7 +199,7 @@ terminal commands only read.
       [agent] PASS: on the sandbox (port 4406, sandbox brain's <user> cost):
       S=a7b4785f
       Tokens 38.27M · With cache reads 925.85M
-      headless Chrome: top row of sort=tokens is a7b4785f · 2026-10-12 00:24, app_test2 38.27M tok. Its details: TOKENS 38.27M, WITH CACHE READS 925.85M.
+      headless Chrome: top row of sort=tokens is a7b4785f · 2026-10-12 00:24, demo_app 38.27M tok. Its details: TOKENS 38.27M, WITH CACHE READS 925.85M.
       ```
 
 ## C. The list's chips and search
@@ -222,7 +222,7 @@ terminal commands only read.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: PROJECT chips most first (+ NO PROJECT · 243, + make_big · 24, + app_test2 · 22, ... + <user>_dashboard · 6, ...). Clicked <user>_dashboard (the stand-in session's project): URL ...&project=<user>_dashboard, all 6 rows show <user>_dashboard, tag <user>_dashboard · 6 ×, head SESSIONS · 6. × cleared it.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: PROJECT chips most first (+ NO PROJECT · 243, + demo_scale · 24, + demo_app · 22, ... + <user>_dashboard · 6, ...). Clicked <user>_dashboard (the stand-in session's project): URL ...&project=<user>_dashboard, all 6 rows show <user>_dashboard, tag <user>_dashboard · 6 ×, head SESSIONS · 6. × cleared it.
       ```
 - [x] **C2. Status chips.** Click `+ RUNNING · <n>`.
       Pass: the address bar holds `status=running`, and every row has a `RUNNING` badge. Click the
@@ -487,7 +487,7 @@ terminal commands only read.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406, 492b01cf: 4 rows (#153, #164, #251, #415), no predates line; TYPE + INSIGHT · 1, + DECISION · 3. Importance -> m.sort=importance, hover titles decision · importance 8, then 7, 7, 7. + INSIGHT -> m.type=insight, one row (insight · importance 7). Its click -> /memory?id=164, detail #164 · INSIGHT | ACTIVE ... The app_test2 frontend-engineer a... Browser Back -> the session again.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4406, 492b01cf: 4 rows (#153, #164, #251, #415), no predates line; TYPE + INSIGHT · 1, + DECISION · 3. Importance -> m.sort=importance, hover titles decision · importance 8, then 7, 7, 7. + INSIGHT -> m.type=insight, one row (insight · importance 7). Its click -> /memory?id=164, detail #164 · INSIGHT | ACTIVE ... The demo_app frontend-engineer a... Browser Back -> the session again.
       ```
 - [x] **E4. A session from before recall logging says so.** In the list, pick `Started` in `Sort`,
       click `+ OLDER · <n>`, set the arrow to `OLDEST FIRST`, click the top row, then look at
@@ -584,7 +584,7 @@ terminal commands only read.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Tokens -> /overview?rs.sort=tokens, 20.82M, 10.71M, 5.75M, 5.69M, 3.35M, 3.19M, 2.95M, 127.1k. Project (A–Z) -> rs.sort=project: app_test2, <user>_dashboard x6, no project last. Chip <user>_dashboard -> rs.project=<user>_dashboard, its 6 sessions (it has only 6, so not 8). The project cards' own Sort stays Name (A–Z).
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: Tokens -> /overview?rs.sort=tokens, 20.82M, 10.71M, 5.75M, 5.69M, 3.35M, 3.19M, 2.95M, 127.1k. Project (A–Z) -> rs.sort=project: demo_app, <user>_dashboard x6, no project last. Chip <user>_dashboard -> rs.project=<user>_dashboard, its 6 sessions (it has only 6, so not 8). The project cards' own Sort stays Name (A–Z).
       ```
 - [x] **H3. Context budget: one meter per recent session.** Under the card:
       Pass:

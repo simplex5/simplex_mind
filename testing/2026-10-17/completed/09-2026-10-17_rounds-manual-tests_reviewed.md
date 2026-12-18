@@ -121,7 +121,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: after Newest round the URL is /rounds?picker.sort=newest, top rows DASH-D1-009/014/018/021 dated 2026-10-18 (today's copy, newer than the checklist's 2026-10-17), dates descending over all rows. After the arrow: /rounds?picker.sort=newest&picker.dir=asc, top rows FPT-D1-002/004/008 dated 2026-07-16, dates ascending over all rows.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4406: after Newest round the URL is /rounds?picker.sort=newest, top rows DASH-D1-009/014/018/021 dated 2026-10-18 (today's copy, newer than the checklist's 2026-10-17), dates descending over all rows. After the arrow: /rounds?picker.sort=newest&picker.dir=asc, top rows CIV-D1-002/004/008 dated 2026-07-16, dates ascending over all rows.
       ```
 - [x] **A3. The Project chips.** Under the select, click `+ <user>_dashboard · <a number>` (the
       project names keep their own case; the label `PROJECT` is in capitals).
@@ -240,7 +240,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
 - [x] **C1. Rows match by id AND title, so a renumbered step is its own row.** Look at the
       `STEP HISTORY` card. Its columns are `01` and `02`; flip the order button if needed.
       Pass:
-      - The first row is `PRE1 Git Bash in H:/projects/<user>_mind with the venv active …` with a
+      - The first row is `PRE1 Git Bash in ~/projects/simplex_mind with the venv active …` with a
         green square in both columns.
       - The row `B1 Retire the successor with a reason.` has a dashed square in `01` (not marked)
         and a green square in `02`.
@@ -258,7 +258,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4406 (dir=asc, columns 01 02), 31 rows. First row PRE1 Git Bash in H:/projects/<user>_mind with the venv active ... [01 pass, 02 pass]. B1 Retire the successor with a reason. [01 not marked (dashed), 02 pass]. Two A2 rows: The chain is visible from the new entry. [01 ·, 02 pass]; Write the entry that will be superseded. [01 pass, 02 ·]. A4 The chain is visible from the new entry. [01 not marked, 02 ·] is its own row. Duplicate ids A1, A2, C1, D1, PRE3: 2 rows each. The selected round's column (02) cells have a tinted background rgba(108, 94, 181, 0.14), the others none.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4406 (dir=asc, columns 01 02), 31 rows. First row PRE1 Git Bash in ~/projects/simplex_mind with the venv active ... [01 pass, 02 pass]. B1 Retire the successor with a reason. [01 not marked (dashed), 02 pass]. Two A2 rows: The chain is visible from the new entry. [01 ·, 02 pass]; Write the entry that will be superseded. [01 pass, 02 ·]. A4 The chain is visible from the new entry. [01 not marked, 02 ·] is its own row. Duplicate ids A1, A2, C1, D1, PRE3: 2 rows each. The selected round's column (02) cells have a tinted background rgba(108, 94, 181, 0.14), the others none.
       ```
 - [x] **C2. The chips: only failing now, changed between rounds.** Above the rows, click
       `+ ONLY FAILING NOW · 0`.
@@ -306,7 +306,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       select reads `Step order` and the button beside it `CHECKLIST ORDER`. Pick `Latest result` in
       that select. Then click the button beside it. Then press F5.
       Pass:
-      - Before: the first row is `PRE1 Git Bash in H:/projects/<user>_mind …` (as in C1).
+      - Before: the first row is `PRE1 Git Bash in ~/projects/simplex_mind …` (as in C1).
       - After `Latest result`: the address bar holds `steps.sort=result` and no `steps.dir`, and
         the button reads `FAILING FIRST`. The first rows are the steps no round marked, in their
         checklist order: `A3 Supersede it.`, `A4 The chain is visible from the new entry.`,

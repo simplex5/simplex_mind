@@ -343,7 +343,7 @@ so there is nothing to pull.
 
 - [x] **E1. The default sort.** Click `Overview` in the side bar.
       Pass: the address ends `/overview`; Sort reads `Name (A–Z)` with an `A–Z` button; the cards
-      run alphabetically, `app_test2` first.
+      run alphabetically, `demo_app` first.
       <!-- src: web/src/screens/OverviewScreen.tsx PROJECT_SORTS -->
       Fail: another order. Paste the first three names.
 - [x] **E2. Z to A.** Click `A–Z`.

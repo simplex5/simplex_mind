@@ -17,9 +17,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/Users/blackstar/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/Users/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /Users/blackstar/projects/simplex_mind
+      cd /Users/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
@@ -67,7 +67,7 @@ nor your crontab (`--no-cron`). B1 downloads packages and takes a few minutes.
 
 - [ ] **B1. The installer runs end to end in a fresh clone.**
       ```
-      B=$(mktemp -d) && git clone -q -b develop /Users/blackstar/projects/simplex_mind "$B/brain" && cd "$B/brain" && scripts/bootstrap.sh --machine C1 --no-cron --stay-on-branch < /dev/null | grep -E "^==>|RESULT|initialized"; echo "B=$B"
+      B=$(mktemp -d) && git clone -q -b develop /Users/<user>/projects/simplex_mind "$B/brain" && cd "$B/brain" && scripts/bootstrap.sh --machine C1 --no-cron --stay-on-branch < /dev/null | grep -E "^==>|RESULT|initialized"; echo "B=$B"
       ```
       Pass: nine `==>` lines from `==> 1/9  git branch` to `==> 9/9  mark onboarded + health check`, step 8 reading
       `==> 8/9  scheduled jobs (cron / Task Scheduler)`, then `RESULT: HEALTHY with N warning(s)` and
@@ -89,7 +89,7 @@ nor your crontab (`--no-cron`). B1 downloads packages and takes a few minutes.
 - [ ] **B3. The readiness run refuses in your real brain.** It refuses before it does anything, because your brain is
       not the CI machine C1.
       ```
-      cd /Users/blackstar/projects/simplex_mind && scripts/readiness_check.sh; echo "exit=$?"; rm -rf "$B"
+      cd /Users/<user>/projects/simplex_mind && scripts/readiness_check.sh; echo "exit=$?"; rm -rf "$B"
       ```
       Pass: `readiness_check: refused — projects.yaml says machine: L3, not C1. This check`, then
       `READINESS: FAIL - refused: machine L3, not C1` and `exit=1`. <!-- src: scripts/readiness_check.sh -->

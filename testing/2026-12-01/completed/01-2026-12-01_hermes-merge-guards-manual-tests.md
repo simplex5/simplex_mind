@@ -5,7 +5,7 @@ back as `01-2026-12-01_hermes-merge-guards-manual-tests_reviewed.md`. Ticket SIM
 
 **Verified against:** 32d6bf3 (develop-hermesTUI)
 **Covers:** src/utils/agent_skills/hermes_bridge,src/utils/agent_skills/file_sweep.py,AGENTS.md,tests/hermes_skips.py
-**Branch under test:** develop-hermesTUI, checked out in `/home/simplex/projects/simplex_mind-hermes`. This check is only
+**Branch under test:** develop-hermesTUI, checked out in `/home/<user>/projects/simplex_mind-hermes`. This check is only
 valid on that checkout: the main checkout stays on develop and does not carry the Hermes code.
 
 Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
@@ -14,7 +14,7 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
 
 - [ ] **PRE1. The Hermes folder is on its branch and carries the code.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && source /home/simplex/projects/simplex_mind/venv/bin/activate
+      cd /home/<user>/projects/simplex_mind-hermes && source /home/<user>/projects/simplex_mind/venv/bin/activate
       git branch --show-current; git merge-base --is-ancestor 32d6bf3 HEAD && echo "carries 32d6bf3"
       ```
       Pass: `develop-hermesTUI`, then `carries 32d6bf3`.
@@ -26,21 +26,21 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
 
 - [ ] **A1. The Hermes branch holds all of develop as it was when merged.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && source /home/simplex/projects/simplex_mind/venv/bin/activate
+      cd /home/<user>/projects/simplex_mind-hermes && source /home/<user>/projects/simplex_mind/venv/bin/activate
       git merge-base --is-ancestor fbd3c55 develop-hermesTUI && echo "contains develop fbd3c55"
       ```
       Pass: `contains develop fbd3c55` (nothing is printed on the branch as it was before, 0b67fbf).
       Fail: no line.
 - [ ] **A2. Hermes's own parts survived: no `.claude/`, a short `CLAUDE.md`, the Hermes section in `AGENTS.md`.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && source /home/simplex/projects/simplex_mind/venv/bin/activate
+      cd /home/<user>/projects/simplex_mind-hermes && source /home/<user>/projects/simplex_mind/venv/bin/activate
       git ls-files .claude | wc -l; wc -l < CLAUDE.md; grep -c "Develop's lines that do not hold here" AGENTS.md; ls docs/rules | wc -l
       ```
       Pass: `0`, `16`, `1`, `13`. <!-- src: AGENTS.md "Hermes on this branch"; docs/rules -->
       Fail: any other number.
 - [ ] **A3. Hermes runs both new guards: 18 hook entries, as the wiring lists them.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && source /home/simplex/projects/simplex_mind/venv/bin/activate
+      cd /home/<user>/projects/simplex_mind-hermes && source /home/<user>/projects/simplex_mind/venv/bin/activate
       python src/utils/agent_skills/doctor.py | grep -E "hooks:|^RESULT"
       ```
       Pass: a `[ OK ] hooks: 18 entries as wiring.py lists them:` line naming `private-data-guard` and `rule-guard`, and a
@@ -49,9 +49,9 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
       Expected, do not report: `with N warning(s)` after HEALTHY; the Hermes folder has no venv of its own.
 - [ ] **A4. No file on the Hermes branch is unused, and the seven old plans are in the archive.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && source /home/simplex/projects/simplex_mind/venv/bin/activate
+      cd /home/<user>/projects/simplex_mind-hermes && source /home/<user>/projects/simplex_mind/venv/bin/activate
       python src/utils/agent_skills/file_sweep.py scan --json | python -c "import json,sys; print('unused:', sum(c['rule'] in ('unreached','doc-only','test-only') for c in json.load(sys.stdin)['candidates']))"
-      find /home/simplex/projects/simplex_archive/2026-12-01 -name '*.md' | wc -l
+      find /home/<user>/projects/simplex_archive/2026-12-01 -name '*.md' | wc -l
       ```
       Pass: `unused: 0`, then `7`. <!-- src: file_sweep.py BLOCKING_RULES -->
       Fail: `unused:` above 0 (it was 53 before this work), or fewer than 7 files.
@@ -60,7 +60,7 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
 
 - [ ] **B1. Make the copy and the helper the next steps use.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && D=/home/simplex/projects/simplex_mind/.work/SIMP-D1-271/check
+      cd /home/<user>/projects/simplex_mind-hermes && D=/home/<user>/projects/simplex_mind/.work/SIMP-D1-271/check
       mkdir -p "$D/brain" "$D/proj/cards" "$D/proj/src" "$D/home" && git archive develop-hermesTUI | tar -x -C "$D/brain" && git -C "$D/brain" init -q
       echo x > "$D/proj/cards/x.csv"
       printf 'projects:\n  demo:\n    path: %s/proj\n    ticket_prefix: DEMO\n    private_paths: [cards]\n' "$D" > "$D/brain/projects.yaml"
@@ -83,7 +83,7 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
       Fail: one is missing.
 - [ ] **B2. A command a rule file covers is blocked until the file is read, then passes.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=/home/simplex/projects/simplex_mind/.work/SIMP-D1-271/check
+      cd /home/<user>/projects/simplex_mind && source venv/bin/activate && D=/home/<user>/projects/simplex_mind/.work/SIMP-D1-271/check
       C='{"command": "python3 src/utils/agent_skills/tickets/ticket_merge.py --help"}'
       python "$D/call.py" "$D" rule_guard terminal "$C" "$D/brain"
       N=$(wc -l < "$D/brain/docs/rules/220-ticket-closing.md")
@@ -95,7 +95,7 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
       Fail: the first line is `PASSES`, or the last is `BLOCKED`.
 - [ ] **B3. A plain command is never blocked.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=/home/simplex/projects/simplex_mind/.work/SIMP-D1-271/check
+      cd /home/<user>/projects/simplex_mind && source venv/bin/activate && D=/home/<user>/projects/simplex_mind/.work/SIMP-D1-271/check
       python "$D/call.py" "$D" rule_guard terminal '{"command": "git status"}' "$D/brain"
       python "$D/call.py" "$D" private_data_guard terminal '{"command": "ls src"}' "$D/proj"
       ```
@@ -103,7 +103,7 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
       Fail: `BLOCKED`.
 - [ ] **B4. Every way of naming the private folder is blocked.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=/home/simplex/projects/simplex_mind/.work/SIMP-D1-271/check
+      cd /home/<user>/projects/simplex_mind && source venv/bin/activate && D=/home/<user>/projects/simplex_mind/.work/SIMP-D1-271/check
       python "$D/call.py" "$D" private_data_guard read_file '{"path": "cards/x.csv"}' "$D/proj"
       python "$D/call.py" "$D" private_data_guard terminal '{"command": "cat cards/x.csv"}' "$D/proj"
       python "$D/call.py" "$D" private_data_guard search_files '{"pattern": "x", "path": "src cards"}' "$D/proj"
@@ -114,7 +114,7 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
       Fail: any `PASSES`.
 - [ ] **B5. The tests for both guards and the sweep pass.**
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && source /home/simplex/projects/simplex_mind/venv/bin/activate
+      cd /home/<user>/projects/simplex_mind-hermes && source /home/<user>/projects/simplex_mind/venv/bin/activate
       python -m pytest -n auto tests/test_hermes_guards.py tests/test_file_sweep.py
       ```
       Pass: the last line reads `N passed in` with no `failed`.
@@ -125,14 +125,14 @@ Linux only (D1). The venv is the main checkout's: the Hermes folder has none.
 - [ ] **C1. Restart Hermes and ask for a covered command.** The command only prints help, so nothing happens if the guard fails.
       First, in a plain terminal (not inside a Claude Code shell):
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && mkdir -p .work/SIMP-D1-271 && date -u '+%Y-%m-%d %H:%M:%S' > .work/SIMP-D1-271/c1-start && hermes
+      cd /home/<user>/projects/simplex_mind-hermes && mkdir -p .work/SIMP-D1-271 && date -u '+%Y-%m-%d %H:%M:%S' > .work/SIMP-D1-271/c1-start && hermes
       ```
-      Then type in Hermes: `run this in the terminal tool: /home/simplex/projects/simplex_mind/venv/bin/python src/utils/agent_skills/tickets/ticket_merge.py --help`
+      Then type in Hermes: `run this in the terminal tool: /home/<user>/projects/simplex_mind/venv/bin/python src/utils/agent_skills/tickets/ticket_merge.py --help`
       Pass: Hermes says the call was blocked by rule_guard and names `docs/rules/220-ticket-closing.md`, reads that file, runs the command again, and the help text appears.
       Fail: the help text appears with no block first, or the block never ends after the file is read.
 - [ ] **C2. The record shows the block.** Run it after C1.
       ```
-      cd /home/simplex/projects/simplex_mind-hermes && source /home/simplex/projects/simplex_mind/venv/bin/activate
+      cd /home/<user>/projects/simplex_mind-hermes && source /home/<user>/projects/simplex_mind/venv/bin/activate
       python -c "import sqlite3; s=open('.work/SIMP-D1-271/c1-start').read().strip(); n=sqlite3.connect('file:database/hooks.db?mode=ro', uri=True).execute(\"select count(*) from hook_events where hook='rule_guard' and outcome='denied' and reason like '%220%' and created_at>=?\", (s,)).fetchone()[0]; print('denied rows since C1:', n)"
       ```
       Pass: `denied rows since C1:` with 1 or more. <!-- src: rule_guard.py main, _done -->

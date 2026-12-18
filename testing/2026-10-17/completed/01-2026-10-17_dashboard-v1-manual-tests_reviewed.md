@@ -168,12 +168,12 @@ path, so nothing has to be activated.
       Pass: a panel opens on the right with the ticket's title, badges, findings and notes.
       Fail: nothing opens, or an error badge. Paste it.
 
-- [x] **C5. An Awaiting-you card opens its checklist.** On the card **SHOP-D1-363** in Awaiting
+- [x] **C5. An Awaiting-you card opens its checklist.** On the card **DEMO-D1-363** in Awaiting
       you, click **Open checklist**. (Its checklist lives in <user>_mind's `testing/`, not in
-      app_test2's; this was the review's broken case.)
+      demo_app's; this was the review's broken case.)
       Pass: the checklist runner opens with that checklist's steps.
       Fail: `checklist not found`, or no Open checklist button. Paste what you see.
-      If SHOP-D1-363 is no longer in Awaiting you, use any other card with the button and say which.
+      If DEMO-D1-363 is no longer in Awaiting you, use any other card with the button and say which.
 
 - [x] **C6. The Board says its cards drag between columns. Do not drag one.** Look at the last line
       of text in the Board's toolbar.

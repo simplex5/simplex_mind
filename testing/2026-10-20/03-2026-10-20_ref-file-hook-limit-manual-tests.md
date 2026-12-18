@@ -7,7 +7,7 @@ back as `03-2026-10-20_ref-file-hook-limit-manual-tests_reviewed.md`. Ticket SIM
 **Covers:** src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/memory/protocol_gate.py, .claude/settings.json
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before). The
-`animal-town` brain branch does NOT carry this fix until develop is merged into it, so
+`demo-alpha` brain branch does NOT carry this fix until develop is merged into it, so
 section C points a develop session at the Unity project with `SIMPLEX_PROJECT` instead of
 checking that branch out.
 
@@ -19,9 +19,9 @@ keeps asking until it has.
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
@@ -58,10 +58,10 @@ keeps asking until it has.
 
 - [ ] **B2. For the Unity project, the ref file is no longer stuffed into the hook text.**
       ```
-      SIMPLEX_PROJECT=animal-town py src/utils/agent_skills/memory/session_digest.py --hook < /dev/null | py -c "import json,sys; d=json.load(sys.stdin); c=d['hookSpecificOutput']['additionalContext']; print(d['systemMessage'].splitlines()[-1]); print('units', len(c.encode('utf-16-le'))//2); print('directive at', c.find('[ref-file:')); print(c.rstrip().splitlines()[-1])"
+      SIMPLEX_PROJECT=demo-alpha py src/utils/agent_skills/memory/session_digest.py --hook < /dev/null | py -c "import json,sys; d=json.load(sys.stdin); c=d['hookSpecificOutput']['additionalContext']; print(d['systemMessage'].splitlines()[-1]); print('units', len(c.encode('utf-16-le'))//2); print('directive at', c.find('[ref-file:')); print(c.rstrip().splitlines()[-1])"
       ```
       Pass: four lines:
-      `[ref-file: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref — 448 lines, too large to inject: the agent must Read it]`,
+      `[ref-file: ~/projects/demo_alpha/CLAUDE.md.ref — 448 lines, too large to inject: the agent must Read it]`,
       `units N` with N at most 9500, `directive at M` with M under 2000, and
       `` (digest shortened to fit Claude Code's 10,000-character hook limit — run `simplex digest` to see all of it) ``.
       <!-- src: session_digest.py render_hook, ref_read_directive, SHORTENED_LINE, main (_greeting) -->
@@ -73,17 +73,17 @@ keeps asking until it has.
 ## C. A real session pointed at the Unity project
 
 Run this in Git Bash, in your own terminal (not inside another Claude session). It starts a
-develop session whose project is animal-town for this one session only; nothing in
+develop session whose project is demo-alpha for this one session only; nothing in
 `database/config.json` changes. Expected, do not report: the digest's `Project:` line says
 `(active_project setting; …)` although the project came from `SIMPLEX_PROJECT`; that wording is C6's.
 Ask nothing that creates tickets or edits files: this session's tickets would go to the Unity project.
 
 - [ ] **C1. The start-up marker says the ref file must be read.**
       ```
-      SIMPLEX_PROJECT=animal-town claude
+      SIMPLEX_PROJECT=demo-alpha claude
       ```
       Pass: the start-up lines show
-      `[ref-file: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref — 448 lines, too large to inject: the agent must Read it]`.
+      `[ref-file: ~/projects/demo_alpha/CLAUDE.md.ref — 448 lines, too large to inject: the agent must Read it]`.
       Fail: `[ref-file: … injected — 448 lines]`, or no ref-file line.
 
 - [ ] **C2. The first prompt makes Claude read the file.** Type:
@@ -91,8 +91,8 @@ Ask nothing that creates tickets or edits files: this session's tickets would go
       question: reply with the single word ok
       ```
       Pass: the prompt's marker line contains `ref_unread` and
-      `[ref-file-unread: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref]`, and Claude makes a
-      `Read` tool call on `H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref` (or the same path with
+      `[ref-file-unread: ~/projects/demo_alpha/CLAUDE.md.ref]`, and Claude makes a
+      `Read` tool call on `~/projects/demo_alpha/CLAUDE.md.ref` (or the same path with
       backslashes) before it answers.
       <!-- src: protocol_gate.py check_ref_unread, main systemMessage -->
       Fail: no `ref-file-unread` marker, or Claude answers without reading the file.
@@ -120,7 +120,7 @@ Ask nothing that creates tickets or edits files: this session's tickets would go
       ```
       question: reply with the single word ok
       ```
-      Pass: the marker line shows `[ref-file-unread: H:/projects/PROJECT_ANIMAL_TOWN/CLAUDE.md.ref]`
+      Pass: the marker line shows `[ref-file-unread: ~/projects/demo_alpha/CLAUDE.md.ref]`
       again and Claude reads the file again before answering.
       Why: a compaction replaces the conversation with a summary, so the earlier read is gone from context.
       Fail: no marker after the compaction.
@@ -131,12 +131,12 @@ Ask nothing that creates tickets or edits files: this session's tickets would go
 
 ## Known limits
 
-- Accepted limit (SIMP-D2-176 F2): a project ref file longer than 2,000 lines (or over the Read tool's 25,000-token cap) is counted as read after its first part; the animal-town ref file has 448 lines (2026-11-17).
+- Accepted limit (SIMP-D2-176 F2): a project ref file longer than 2,000 lines (or over the Read tool's 25,000-token cap) is counted as read after its first part; the demo-alpha ref file has 448 lines (2026-11-17).
 - Accepted limit (SIMP-D2-176 F3): when the digest is too long, the ref file goes to read mode even if it would have fit after the digest was shortened; the agent then reads it with one tool call.
 - Accepted limit (SIMP-D2-176 F5): in a session started with `claude --agent <name>` the ref-file read is not recorded, so the "ref file not read" demand keeps repeating; the brain never starts sessions that way.
 - Not covered here: a subagent reading the ref file does not count as the main agent's read. That is
   covered by the tests in A1 (`test_a_subagents_read_records_nothing`), since a live check would launch a subagent.
-- Not covered here: sessions on the `animal-town` brain branch itself. That branch runs its own older code and
+- Not covered here: sessions on the `demo-alpha` brain branch itself. That branch runs its own older code and
   keeps sending only the preview until develop is merged into it.
 - A resumed session (`claude --resume`) is treated like a new start: the gate asks for the read again,
   even though the earlier read is still in the restored conversation. It costs one extra read.
@@ -148,8 +148,8 @@ Ask nothing that creates tickets or edits files: this session's tickets would go
 | `source venv/Scripts/activate` | Puts `simplex` on PATH for this terminal window |
 | `venv/Scripts/python.exe -m pytest <files>` | Runs the named test files; no spend |
 | `py src/utils/agent_skills/memory/session_digest.py --hook` | Prints the start-up hook's JSON; with no session id on stdin it writes nothing |
-| `SIMPLEX_PROJECT=animal-town <command>` | Points that one command (or session) at the Unity project; changes no setting |
-| `SIMPLEX_PROJECT=animal-town claude` | A real Claude Code session: spends on your normal plan like any session |
+| `SIMPLEX_PROJECT=demo-alpha <command>` | Points that one command (or session) at the Unity project; changes no setting |
+| `SIMPLEX_PROJECT=demo-alpha claude` | A real Claude Code session: spends on your normal plan like any session |
 | `py -c "…hooks.db…"` | Reads the newest ref-file record from `database/hooks.db`; read-only |
 | `/compact`, `/exit` | Claude Code commands: compact the conversation, end the session |
 

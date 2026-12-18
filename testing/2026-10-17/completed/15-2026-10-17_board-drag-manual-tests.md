@@ -570,17 +570,17 @@ throwaway bug.
 
 - [ ] **H1. A merged ticket is not on the Board.** In the second terminal:
       ```
-      sqlite3 "file:$HOME/projects/app_test2/database/tickets.db?mode=ro" "SELECT id, status, merged_into FROM tickets WHERE id IN ('SHOP-D1-358', 'SHOP-D1-359')"
+      sqlite3 "file:$HOME/projects/demo_app/database/tickets.db?mode=ro" "SELECT id, status, merged_into FROM tickets WHERE id IN ('DEMO-D1-358', 'DEMO-D1-359')"
       ```
-      In tab 2, choose `app_test2` in `Project` and type `SHOP-D1-358` in `Filter`; then type
-      `SHOP-D1-359` instead. Do not drag either card.
+      In tab 2, choose `demo_app` in `Project` and type `DEMO-D1-358` in `Filter`; then type
+      `DEMO-D1-359` instead. Do not drag either card.
       Pass:
-      - The terminal prints `SHOP-D1-358|` with its status and an empty end, and
-        `SHOP-D1-359|merged|SHOP-D1-358`.
-      - With `SHOP-D1-358`: one card, in the column of its status.
-      - With `SHOP-D1-359`: the toolbar line starts `0 TICKETS`, and every column reads `EMPTY`.
+      - The terminal prints `DEMO-D1-358|` with its status and an empty end, and
+        `DEMO-D1-359|merged|DEMO-D1-358`.
+      - With `DEMO-D1-358`: one card, in the column of its status.
+      - With `DEMO-D1-359`: the toolbar line starts `0 TICKETS`, and every column reads `EMPTY`.
       <!-- src: server/routes/tickets.py list_tickets (show_all hides merged, as --all hides them); web/src/screens/BoardScreen.tsx BOARD_COLUMNS (merged never shown); boardDrag.tsx useCardDrag (a merged ticket does not drag) -->
-      Fail: a SHOP-D1-359 card. Paste it.
+      Fail: a DEMO-D1-359 card. Paste it.
 - [ ] **H2. The Board's route never sets merged.** In the second terminal:
       ```
       TOKEN=$(cat ~/projects/<user>_dashboard/data/token); curl -s -X PATCH -H "X-SM-Token: $TOKEN" -H "Content-Type: application/json" -d '{"status": "merged"}' "http://127.0.0.1:4317/api/tickets/$TASK"; echo; sqlite3 "$DB" "SELECT status FROM tickets WHERE id='$TASK'"
@@ -646,7 +646,7 @@ throwaway bug.
 | `ticket_update.py --id "$TASK" --finding …`, `--resolve-finding 1 --as fixed` | Adds and resolves a finding on the throwaway (E1, E4). Writes the DASH tickets.db. |
 | `ticket_update.py --id "$UF" --checklist …` | Records this checklist's path on the throwaway (G3). Writes the DASH tickets.db. |
 | `sqlite3 "$DB" "SELECT notes …" \| grep -c "Still broken ("`, `… \| grep -o 'Still broken (.*'`, `sqlite3 "$DB" "SELECT description …" \| head -2` | Counts and shows the throwaway's Still broken notes and the top of its write-up, read-only (F2 to F4, G4). |
-| `sqlite3 "$DB" "SELECT …"`, `sqlite3 "file:…app_test2…?mode=ro" …` | Reads tickets' status and notes, read-only (`mode=ro`). |
+| `sqlite3 "$DB" "SELECT …"`, `sqlite3 "file:…demo_app…?mode=ro" …` | Reads tickets' status and notes, read-only (`mode=ro`). |
 | `grep -l "\"issue\": …" data/captures/*.json` | Counts the captures linked to the bug (C2, I1). Reads only. |
 | `curl -s -X PATCH … /api/tickets/$TASK` with `{"status": "merged"}` | Asks the server to set merged; it refuses before writing (H2). |
 

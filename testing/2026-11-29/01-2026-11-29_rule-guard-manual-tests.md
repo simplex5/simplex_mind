@@ -18,9 +18,9 @@ for that name to `database/hooks.db` and changes nothing else.
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside a Claude session the venv is not
@@ -34,7 +34,7 @@ for that name to `database/hooks.db` and changes nothing else.
 
 - [ ] **A1. The guard's own tests pass.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -m pytest tests/test_rule_guard.py
       ```
       Pass: the last line starts `123 passed in`. <!-- src: tests/test_rule_guard.py, counted by a run at 5a4598d -->
@@ -42,7 +42,7 @@ for that name to `database/hooks.db` and changes nothing else.
 
 - [ ] **A2. Doctor finds every rule file.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       simplex doctor | grep "rule index"
       ```
       Pass: `[ OK ] rule index: 12 rule files, 8 guarded`. <!-- src: doctor.py check_rule_index -->
@@ -50,7 +50,7 @@ for that name to `database/hooks.db` and changes nothing else.
 
 - [ ] **A3. CLAUDE.md is short and carries the hard rule.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       [ "$(wc -c < CLAUDE.md)" -lt 30000 ] && echo SHORT || echo LONG
       grep -c "Hard rule: read the row's file whole" CLAUDE.md
       ls docs/rules | wc -l
@@ -68,7 +68,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B1. A ticket merge is refused while its rule file is unread.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-223/check && mkdir -p "$D"
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-223/check && mkdir -p "$D"
       S="check223-$(date +%s)"; echo "$S" > "$D/S"; echo "S=$S"
       printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"venv/Scripts/python.exe src/utils/agent_skills/tickets/ticket_merge.py A --into B --dry-run"}}' "$S" | python src/utils/agent_skills/rule_guard.py | grep -o "\[rule-guard: read [^]]* first\]"
       ```
@@ -77,7 +77,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B2. It is refused again on the second try (no one-time warning).**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-223/check && S=$(cat "$D/S")
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-223/check && S=$(cat "$D/S")
       for n in 1 2; do printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"venv/Scripts/python.exe src/utils/agent_skills/tickets/ticket_merge.py A --into B --dry-run"}}' "$S" | python src/utils/agent_skills/rule_guard.py | grep -c "permissionDecision\": \"deny"; done
       ```
       Pass: two lines, `1` and `1`. <!-- src: rule_guard.py main: no demanded state, deny every time -->
@@ -85,7 +85,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B3. After the rule file is read whole, the same call passes.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-223/check && S=$(cat "$D/S")
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-223/check && S=$(cat "$D/S")
       printf '{"session_id":"%s","tool_name":"Read","tool_input":{"file_path":"%s/docs/rules/220-ticket-closing.md"}}' "$S" "$(pwd -W)" | python src/utils/agent_skills/evidence_capture.py
       OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"venv/Scripts/python.exe src/utils/agent_skills/tickets/ticket_merge.py A --into B --dry-run"}}' "$S" | python src/utils/agent_skills/rule_guard.py)
       case "$OUT" in "") echo "PASSES";; *deny*) echo "REFUSED";; *) echo "BROKEN: $OUT";; esac
@@ -95,7 +95,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B4. A read of only part of the file does not count.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       S="check223p-$(date +%s)"
       printf '{"session_id":"%s","tool_name":"Read","tool_input":{"file_path":"%s/docs/rules/220-ticket-closing.md","limit":5}}' "$S" "$(pwd -W)" | python src/utils/agent_skills/evidence_capture.py
       OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"venv/Scripts/python.exe src/utils/agent_skills/tickets/ticket_merge.py A --into B --dry-run"}}' "$S" | python src/utils/agent_skills/rule_guard.py)
@@ -106,7 +106,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B5. A subagent's call is never refused; the main session's same call is.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       S="check223s-$(date +%s)"
       OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"venv/Scripts/simplex.exe project use demo"}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "main PASSES";; *deny*) echo "main REFUSED";; *) echo "main BROKEN: $OUT";; esac
       OUT=$(printf '{"session_id":"%s","agent_type":"scribe","tool_name":"Bash","tool_input":{"command":"venv/Scripts/simplex.exe project use demo"}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "subagent PASSES";; *deny*) echo "subagent REFUSED";; *) echo "subagent BROKEN: $OUT";; esac
@@ -116,7 +116,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B6. Naming a guarded script, or quoting a guarded command, is not refused.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       S="check223n-$(date +%s)"
       OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"git add src/utils/agent_skills/tickets/ticket_merge.py"}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "git add PASSES";; *deny*) echo "git add REFUSED";; *) echo "git add BROKEN: $OUT";; esac
       OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"git commit -m \\"ran simplex memory retire 12\\""}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "quoted PASSES";; *deny*) echo "quoted REFUSED";; *) echo "quoted BROKEN: $OUT";; esac
@@ -127,7 +127,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B7. Launching a builder agent and writing a checklist file are guarded too.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       S="check223a-$(date +%s)"
       printf '{"session_id":"%s","tool_name":"Agent","tool_input":{"subagent_type":"implementer-m","description":"x","prompt":"x"}}' "$S" | python src/utils/agent_skills/rule_guard.py | grep -o "\[rule-guard: read [^]]* first\]"
       printf '{"session_id":"%s","tool_name":"Write","tool_input":{"file_path":"testing/x-manual-tests.md","content":"x"}}' "$S" | python src/utils/agent_skills/rule_guard.py | grep -o "\[rule-guard: read [^]]* first\]"
@@ -138,7 +138,7 @@ Each step prints `REFUSED` or `PASSES` for a call. `REFUSED` means the hook prin
 
 - [ ] **B8. A guarded script run behind a wrapper is refused; the same wrapper around a mention is not.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       S="check223w-$(date +%s)"
       OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"timeout 300 venv/Scripts/python.exe src/utils/agent_skills/tickets/ticket_merge.py A --into B"}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "wrapped run PASSES";; *deny*) echo "wrapped run REFUSED";; *) echo "wrapped run BROKEN: $OUT";; esac
       OUT=$(printf '{"session_id":"%s","tool_name":"Bash","tool_input":{"command":"timeout 5 git add src/utils/agent_skills/tickets/ticket_merge.py"}}' "$S" | python src/utils/agent_skills/rule_guard.py); case "$OUT" in "") echo "wrapped mention PASSES";; *deny*) echo "wrapped mention REFUSED";; *) echo "wrapped mention BROKEN: $OUT";; esac
@@ -176,7 +176,7 @@ These two steps are typed at the Claude Code prompt, not in Git Bash.
 - The guard proves a rule file was opened, not that the agent followed it.
 - Not covered here: that a read made before a compaction stops counting (it needs a real compaction; `tests/test_rule_guard.py` covers it with a made-up session-start row).
 - Not covered here: whether the short CLAUDE.md lost a rule you rely on. That is SIMP-D2-224 and closes on your word after using it.
-- Animal Town's three guides, rule addresses and `simplex find` are not built (still deferred on SIMP-D2-223).
+- Demo Alpha's three guides, rule addresses and `simplex find` are not built (still deferred on SIMP-D2-223).
 - Not tested on macOS or Linux: the same steps with `venv/bin/` paths and `$(pwd)` in place of `$(pwd -W)`.
 
 ## Dev command appendix

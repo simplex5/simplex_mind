@@ -180,7 +180,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
 - [ ] **C1. Rows match by id AND title, so a renumbered step is its own row.** Look at the
       `STEP HISTORY` card. Its columns are `01` and `02`; flip the order button if needed.
       Pass:
-      - The first row is `PRE1 Git Bash in H:/projects/<user>_mind with the venv active …` with a
+      - The first row is `PRE1 Git Bash in ~/projects/simplex_mind with the venv active …` with a
         green square in both columns.
       - The row `B1 Retire the successor with a reason.` has a dashed square in `01` (not marked)
         and a green square in `02`.
@@ -226,7 +226,7 @@ An id anywhere else does not count: a `**Branch under test:**` line, a passing m
       select reads `Step order` and the button beside it `CHECKLIST ORDER`. Pick `Latest result` in
       that select. Then click the button beside it. Then press F5.
       Pass:
-      - Before: the first row is `PRE1 Git Bash in H:/projects/<user>_mind …` (as in C1).
+      - Before: the first row is `PRE1 Git Bash in ~/projects/simplex_mind …` (as in C1).
       - After `Latest result`: the address bar holds `steps.sort=result` and no `steps.dir`, and
         the button reads `FAILING FIRST`. The first rows are the steps no round marked, in their
         checklist order: `A3 Supersede it.`, `A4 The chain is visible from the new entry.`,

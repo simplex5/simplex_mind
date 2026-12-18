@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `/home/<user>/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd /home/<user>/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside a Claude session the venv is not active: use `! venv/bin/simplex ...` instead
@@ -26,7 +26,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. `simplex doctor` runs healthy with no `claude code:` check line.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd /home/<user>/projects/simplex_mind && source venv/bin/activate
       OUT=$(simplex doctor)
       echo "$OUT" | grep -E "^RESULT:|claude code:" || true
       echo "CLAUDE_LINES=$(echo "$OUT" | grep -c "claude code:" || true)"
@@ -36,7 +36,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A2. Doctor test suite passes, including the removal regression test.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd /home/<user>/projects/simplex_mind && source venv/bin/activate
       TMPDIR=/tmp pytest tests/test_doctor.py
       ```
       Pass: ends with `153 passed in` <!-- src: tests/test_doctor.py test_claude_code_version_check_removed --> and exit code 0.
@@ -44,9 +44,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A3. Retired Hermes sync cron, worktree, and `trusted_project_dirs` entry are gone while live Hermes wiring is intact.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd /home/<user>/projects/simplex_mind && source venv/bin/activate
       echo "CRON_SYNC=$(crontab -l 2>/dev/null | grep -c 'hermes_sync.py' || true)"
-      echo "WORKTREE_DIR=$(test -e /home/simplex/projects/simplex_mind-hermes && echo PRESENT || echo GONE)"
+      echo "WORKTREE_DIR=$(test -e /home/<user>/projects/simplex_mind-hermes && echo PRESENT || echo GONE)"
       echo "CFG_OLD=$(grep -c 'simplex_mind-hermes' "$HOME/.hermes/config.yaml" || true)"
       python scripts/hermes_setup.py | tail -n 1
       ```
@@ -59,7 +59,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. Confirm `simplex doctor` output looks right in your own terminal.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd /home/<user>/projects/simplex_mind && source venv/bin/activate
       simplex doctor
       ```
       Pass: you see `RESULT: HEALTHY` with no `claude code:` warning line, and the remaining lines match your machine.

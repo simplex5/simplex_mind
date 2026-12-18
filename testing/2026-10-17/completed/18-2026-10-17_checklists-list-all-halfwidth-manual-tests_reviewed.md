@@ -202,7 +202,7 @@ there is nothing to pull.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4407: the Overview has one CHECKLISTS → link per project card (20, href /checklists?project=<name>, none with show=); clicking app_test2's opened /checklists?project=app_test2 with "ALL 27" selected.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4407: the Overview has one CHECKLISTS → link per project card (20, href /checklists?project=<name>, none with show=); clicking demo_app's opened /checklists?project=demo_app with "ALL 27" selected.
       ```
 - [x] **C2. The Issues page's CHECKLIST tab opens the pending ones.** Click `Issues` in the side
       menu and note the number on its `CHECKLIST` tab, then click that tab.

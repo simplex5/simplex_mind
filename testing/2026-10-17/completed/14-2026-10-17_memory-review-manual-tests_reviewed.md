@@ -141,7 +141,7 @@ would write the same texts again and be refused as duplicates of the first run's
       chips.
       Pass:
       - The project scopes read in lowercase, as registered (`+ <user>_dashboard · <n>`,
-        `+ app_test2 · <n>`).
+        `+ demo_app · <n>`).
       - `+ GLOBAL · <n>` stays in capitals, like the labels `SOURCE`, `TYPE`, `SCOPE` and the other
         chips (`+ MEMORY`, `+ EVENT`).
       - Click `+ <user>_dashboard`: the address holds `r.scope=<user>_dashboard`, and every row's
@@ -152,7 +152,7 @@ would write the same texts again and be refused as duplicates of the first run's
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4405: Scope chips rendered `+ GLOBAL · 188`, `+ app_test2 · 137`, `+ comfyui · 2`, `+ <user>_dashboard · 61`. + <user>_dashboard -> URL r.scope=<user>_dashboard, 61 rows, every one scoped <user>_dashboard. Screenshot A3.png.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4405: Scope chips rendered `+ GLOBAL · 188`, `+ demo_app · 137`, `+ demo_media · 2`, `+ <user>_dashboard · 61`. + <user>_dashboard -> URL r.scope=<user>_dashboard, 61 rows, every one scoped <user>_dashboard. Screenshot A3.png.
       ```
 
 ## B. The throwaway entries (terminal)
@@ -358,7 +358,7 @@ Do not press `CORRECT`, `FIX IT` or `WRONG` in this section.
       - `Scope` reads `global`, although the list is on `<user>_mind`: the brain's own memories are
         written global, because recall never reads a scope named `<user>_mind`.
       - Open the dialog's `Scope` select and read it: `global` first, then your other projects by
-        name (`app_test2`, …, `<user>_dashboard`, …), and no `<user>_mind`. Leave it on `global`.
+        name (`demo_app`, …, `<user>_dashboard`, …), and no `<user>_mind`. Leave it on `global`.
       - Press `CANCEL`. In the toolbar's `Scope` select choose `All scopes` (the address loses
         `scope=`), and press `NEW MEMORY` again: `Scope` reads `global`. Keep this dialog open for
         F2.
@@ -369,7 +369,7 @@ Do not press `CORRECT`, `FIX IT` or `WRONG` in this section.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4405: toolbar Scope <user>_mind -> URL scope=<user>_mind. NEW MEMORY dialog: 7 TYPE radios (fact checked), Importance select `6`, hint `Recall may bring in entries of 6 or more by itself.`, MEMORY textarea placeholder `What should Claude remember?`, WRITE ENTRY disabled while empty. Scope select value `global`; options global, app_test2, ..., <user>_dashboard (20 total; no <user>_mind). Cancel, toolbar All scopes -> URL /memory (no scope=), NEW MEMORY again -> Scope `global`. Screenshot F1.png.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4405: toolbar Scope <user>_mind -> URL scope=<user>_mind. NEW MEMORY dialog: 7 TYPE radios (fact checked), Importance select `6`, hint `Recall may bring in entries of 6 or more by itself.`, MEMORY textarea placeholder `What should Claude remember?`, WRITE ENTRY disabled while empty. Scope select value `global`; options global, demo_app, ..., <user>_dashboard (20 total; no <user>_mind). Cancel, toolbar All scopes -> URL /memory (no scope=), NEW MEMORY again -> Scope `global`. Screenshot F1.png.
       ```
 - [x] **F2. Write an entry with an explicit scope.** Choose `<user>_dashboard` in `Scope` and `5` in
       `Importance` (below the floor, so recall leaves it out), and type:

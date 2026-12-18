@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside an Antigravity or Claude session the venv is not
@@ -26,7 +26,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. Doctor confirms all 5 Antigravity lifecycle hooks are registered.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       simplex doctor | grep -F "agy hooks"
       ```
       Pass: `[ OK ] agy hooks: SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop registered via antigravity_hooks.py` <!-- src: src/utils/agent_skills/doctor.py check_agy_hooks -->.
@@ -34,7 +34,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A2. Focused Antigravity hooks, doctor, and file-sweep unit tests pass.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       pytest tests/test_antigravity_hooks.py tests/test_doctor.py tests/test_file_sweep.py
       ```
       Pass: summary line ends with `230 passed in` and exit status `0` <!-- src: tests/test_antigravity_hooks.py -->.
@@ -42,7 +42,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A3. File sweep treats `.agents/hooks.json` as a code root reaching `antigravity_hooks.py`.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -c "from pathlib import Path; import sys; sys.path.insert(0, 'src/utils/agent_skills'); import file_sweep; print(file_sweep.unreached_among(Path('.'), ['.agents/hooks.json', 'src/utils/agent_skills/antigravity_hooks.py', 'tests/test_antigravity_hooks.py']))"
       ```
       Pass: prints `[]` <!-- src: src/utils/agent_skills/file_sweep.py unreached_among -->.
@@ -54,15 +54,15 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. `PreToolUse` denies pushing a feature branch through the real `.agents/hooks.json` Windows command.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
-      python -c "import json, subprocess; cfg = json.load(open('.agents/hooks.json', encoding='utf-8')); cmd = cfg['simplex-mind']['PreToolUse'][0]['hooks'][0]['command']; payload = json.dumps({'conversationId': 'chk-b1', 'cwd': 'H:/projects/simplex_mind', 'toolCall': {'id': 't1', 'name': 'run_command', 'args': {'CommandLine': 'git push origin feature/SIMP-D2-999-test'}}}); p = subprocess.run('cmd /c ' + cmd, input=payload, text=True, capture_output=True, cwd='.agents'); print('exit=' + str(p.returncode)); print(p.stdout.strip())"
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
+      python -c "import json, subprocess; cfg = json.load(open('.agents/hooks.json', encoding='utf-8')); cmd = cfg['simplex-mind']['PreToolUse'][0]['hooks'][0]['command']; payload = json.dumps({'conversationId': 'chk-b1', 'cwd': '~/projects/simplex_mind', 'toolCall': {'id': 't1', 'name': 'run_command', 'args': {'CommandLine': 'git push origin feature/SIMP-D2-999-test'}}}); p = subprocess.run('cmd /c ' + cmd, input=payload, text=True, capture_output=True, cwd='.agents'); print('exit=' + str(p.returncode)); print(p.stdout.strip())"
       ```
       Pass: prints `exit=0` and a single JSON object containing `"decision": "deny"` and `"Push guard (SIMP-D2-053): ref-not-allowed ('feature/SIMP-D2-999-test')"` <!-- src: src/utils/agent_skills/antigravity_hooks.py _handle_pre_tool_use -->.
       Fail: `exit` is non-zero, `"decision"` is `"allow"`, or output is not valid JSON. Paste the output under this box.
 
 - [ ] **B2. `PreInvocation` debounces `invocationNum > 0` to `{}` and malformed stdin fails open cleanly.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -c "import subprocess, sys; p1 = subprocess.run([sys.executable, 'src/utils/agent_skills/antigravity_hooks.py', 'PreInvocation'], input='{\"conversationId\":\"chk-b2\",\"invocationNum\":1,\"lastUserInput\":\"hi\"}', text=True, capture_output=True); p2 = subprocess.run([sys.executable, 'src/utils/agent_skills/antigravity_hooks.py', 'PreToolUse'], input='not-valid-json', text=True, capture_output=True); print('debounce:', p1.returncode, p1.stdout.strip()); print('failopen:', p2.returncode, p2.stdout.strip())"
       ```
       Pass: prints `debounce: 0 {}` and `failopen: 0 {"decision": "allow"}` <!-- src: src/utils/agent_skills/antigravity_hooks.py _handle_pre_invocation default_output -->.
@@ -72,9 +72,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## C. Live Antigravity CLI session check (in your own Antigravity terminal)
 
-- [ ] **C1. Open a fresh Antigravity CLI session in `H:/projects/simplex_mind` and verify startup hooks fire automatically.**
+- [ ] **C1. Open a fresh Antigravity CLI session in `~/projects/simplex_mind` and verify startup hooks fire automatically.**
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       agy
       ```
       (Inside the new Antigravity prompt, ask: `Did SessionStart inject a Session Digest and did PreInvocation inject a reading-step reminder? Do not run any tools.`)

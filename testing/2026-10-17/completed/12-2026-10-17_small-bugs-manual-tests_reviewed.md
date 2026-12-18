@@ -137,7 +137,7 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x1000, sandbox port 4405: + IN PROGRESS, + <user>_mind, FILTERS closed -> button `FILTERS · 2`; tags rendered `STATUS: In progress ×` and `PROJECT: <user>_mind ×` (group span text-transform uppercase, value own case); URL ?status=in_progress&project=<user>_mind; list `1 OF 179 ISSUES`, the one row `SIMP-D1-074 MAJOR IN PROGRESS Pixel 6 Pro stuck at Android Recovery...`. Screenshot A3.png.
+      [agent] PASS: headless Chrome 1440x1000, sandbox port 4405: + IN PROGRESS, + <user>_mind, FILTERS closed -> button `FILTERS · 2`; tags rendered `STATUS: In progress ×` and `PROJECT: <user>_mind ×` (group span text-transform uppercase, value own case); URL ?status=in_progress&project=<user>_mind; list `1 OF 179 ISSUES`, the one row `SIMP-D1-074 MAJOR IN PROGRESS device-A stuck at Android Recovery...`. Screenshot A3.png.
       ```
 - [x] **A4. Removing a tag removes the filter.** Click the `×` of `STATUS: In progress`.
       Pass:
@@ -186,12 +186,12 @@ height. The first time you paste into the DevTools Console, Chrome asks you to t
 
 ## B. Project chips keep the project's own case (DASH-D1-045, tab 2)
 
-Before this fix, every Project chip read in capitals: `+ SIMPLEX_MIND`, `+ APP_TEST2`. Now the
+Before this fix, every Project chip read in capitals: `+ SIMPLEX_MIND`, `+ DEMO_APP`. Now the
 project names read as they are registered (all of yours are lowercase), while the group labels and
 every other chip stay in capitals.
 
 - [x] **B1. Issues.** Click `Issues` and then `FILTERS`.
-      Pass: the `PROJECT` group reads `+ <user>_mind`, `+ app_test2` and your other projects in
+      Pass: the `PROJECT` group reads `+ <user>_mind`, `+ demo_app` and your other projects in
       lowercase. The label `PROJECT` and the `STATUS` chips (`+ OPEN`, `+ IN PROGRESS`) are in
       capitals. Close `FILTERS`.
       <!-- src: web/src/issues/model.ts issueFilters (Project: projectValues(names)); web/src/screens/filters.tsx projectValues (ownCase: true), FilterRow shown (ownCase -> keepOwnCase) -->
@@ -199,7 +199,7 @@ every other chip stay in capitals.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4405, Issues > FILTERS: 20 PROJECT chips, none with a capital (`+ <user>_mind`, `+ app_test2`, ...); STATUS chips `+ OPEN`, `+ IN PROGRESS`, ... in capitals.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4405, Issues > FILTERS: 20 PROJECT chips, none with a capital (`+ <user>_mind`, `+ demo_app`, ...); STATUS chips `+ OPEN`, `+ IN PROGRESS`, ... in capitals.
       ```
 - [x] **B2. Verify.** Click `Verify` in the SideNav. In the `FIXED · WAITING FOR YOU` head, click
       the filter button (the funnel icon beside the sort). Then do the same in the
@@ -234,7 +234,7 @@ every other chip stay in capitals.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4405, Rounds: picker PROJECT chips `+ app_test2 · 21, + capitalisman · 1, + florida_property_tax · 7, + <user>_dashboard · 48, + <user>_mind · 57` (lowercase); after clicking SIMP-D2-099 the round PROJECT chip is lowercase as well; RESULT `+ HAS FAILURES · 0, + ALL PASSED · 1` in capitals. Screenshot B4.png.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4405, Rounds: picker PROJECT chips `+ demo_app · 21, + demo_sim · 1, + demo_civic · 7, + <user>_dashboard · 48, + <user>_mind · 57` (lowercase); after clicking SIMP-D2-099 the round PROJECT chip is lowercase as well; RESULT `+ HAS FAILURES · 0, + ALL PASSED · 1` in capitals. Screenshot B4.png.
       ```
 - [x] **B5. Sessions, and the Overview's recent sessions.** Click `Sessions`. Then click `Overview`
       and look at the `RECENT SESSIONS` card.
@@ -249,7 +249,7 @@ every other chip stay in capitals.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4405: Sessions PROJECT row 16 chips, project ones lowercase (`+ make_big · 24`, ...; `+ <user>_dashboard` present), `+ NO PROJECT · 243` in capitals; STATUS `+ RUNNING · 0, + DONE · 346` in capitals. Overview (RECENT SESSIONS card): the same 16 PROJECT chips, project names lowercase, `+ NO PROJECT · 243` in capitals.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4405: Sessions PROJECT row 16 chips, project ones lowercase (`+ demo_scale · 24`, ...; `+ <user>_dashboard` present), `+ NO PROJECT · 243` in capitals; STATUS `+ RUNNING · 0, + DONE · 346` in capitals. Overview (RECENT SESSIONS card): the same 16 PROJECT chips, project names lowercase, `+ NO PROJECT · 243` in capitals.
       ```
 - [x] **B6. Notes.** Click `Notes` in the SideNav.
       Pass: the `PROJECT` group starts with a filled `All` tag (lit while no project is chosen), then
@@ -263,7 +263,7 @@ every other chip stay in capitals.
       [agent] PASS: headless Chrome 1440x900, sandbox port 4405, Notes: an `All` tag (span.spx-tag) leads the PROJECT group, then 20 project chips, none with a capital (`+ <user>_mind`, ...); PINNED `+ PINNED, + NOT PINNED` and PROMOTED `+ TO ISSUE, + TO MEMORY, + NOT PROMOTED` in capitals. Whether `All` looks filled was not judged.
       ```
 - [x] **B7. Docs & notes.** Click `Docs & notes` in the SideNav.
-      Pass: the `PROJECT` chips read in lowercase (`+ <user>_mind`, `+ app_test2`). The `GROUP`
+      Pass: the `PROJECT` chips read in lowercase (`+ <user>_mind`, `+ demo_app`). The `GROUP`
       chips (`+ SPECS`, `+ RECORDS`) and the `ATTACHED` chips (`+ TO AN ISSUE`, `+ NOT ATTACHED`)
       are in capitals.
       <!-- src: web/src/docs/model.ts docFilters (Project: projectValues(names); Group DOC_GROUPS headings; Attached "To an issue", "Not attached") -->
@@ -273,7 +273,7 @@ every other chip stay in capitals.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4405, Docs & notes: 13 PROJECT chips, none with a capital (`+ <user>_mind, + app_test2, ...`); GROUP `+ SPECS, + NOTES, + RECORDS, + SESSION LOGS` and ATTACHED `+ TO AN ISSUE, + NOT ATTACHED` in capitals.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4405, Docs & notes: 13 PROJECT chips, none with a capital (`+ <user>_mind, + demo_app, ...`); GROUP `+ SPECS, + NOTES, + RECORDS, + SESSION LOGS` and ATTACHED `+ TO AN ISSUE, + NOT ATTACHED` in capitals.
       ```
 
 ## C. A checklist's path through a symlinked folder (DASH-D1-044, terminal)
