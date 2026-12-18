@@ -77,13 +77,13 @@ export function PacketCard({ issue, project, context = null, templates, template
   const copy = useCopy();
   const text = wrapped(chosenTemplate(templates, templateId), issuePacket(issue, project, context));
   return (
-    <Card label="Packet for Claude Code" labelRight={<Badge>Draft</Badge>} padded={false} data-testid="packet-card">
+    <Card label="Packet for agent" labelRight={<Badge>Draft</Badge>} padded={false} data-testid="packet-card">
       <div style={{ padding: 12, borderBottom: "1px solid var(--border-soft)" }}>
         <TemplateSelect templates={templates} value={templateId} onChange={onTemplate} />
       </div>
       <PacketText text={text} testId="packet" />
       <div style={{ display: "flex", gap: 10, padding: 12, borderTop: "1px solid var(--border-soft)", flexWrap: "wrap" }}>
-        <Button size="sm" icon={<Icon icon={Send} size={14} />} disabled title={SEND_LATER}>Send to Claude Code</Button>
+        <Button size="sm" icon={<Icon icon={Send} size={14} />} disabled title={SEND_LATER}>Send to agent</Button>
         <Button size="sm" variant="ghost" icon={<Icon icon={Copy} size={14} />} onClick={() => { void copy(text, PACKET_COPIED); }}>Copy</Button>
       </div>
     </Card>

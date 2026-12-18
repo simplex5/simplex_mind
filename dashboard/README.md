@@ -1,6 +1,6 @@
 # simplex_mind dashboard
 
-A local browser dashboard for working with Claude Code over the simplex_mind brain: its tickets,
+A local browser dashboard for working with AI coding agents over the simplex_mind brain: its tickets,
 memory, manual-test checklists and conversation history. It keeps no store of its own; it is a
 window onto the data simplex_mind already has, served on `127.0.0.1` only.
 

@@ -348,7 +348,7 @@ export function IssuesScreen() {
       <TopBar crumbs={["simplex_mind", "Review", "Issues", ...(single ? [single] : [])]}
         actions={<>
           <Button size="sm" variant="secondary" icon={<Icon icon={Plus} size={14} />} onClick={newIssue}>New issue</Button>
-          <Button size="sm" icon={<Icon icon={Send} size={14} />} onClick={() => setBatchOpen(true)}>Send open to Claude</Button>
+          <Button size="sm" icon={<Icon icon={Send} size={14} />} onClick={() => setBatchOpen(true)}>Send open to agent</Button>
         </>} />
       <div style={{ padding: "18px 20px 0", display: "flex", flexWrap: "wrap", gap: "16px 32px", alignItems: "flex-end" }}>
         <div style={{ minWidth: 0 }}>

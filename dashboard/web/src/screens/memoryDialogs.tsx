@@ -107,7 +107,7 @@ export function NewMemoryDialog({ open, scopes, defaultScope, floor, onClose, on
         <span style={{ ...kitMono, textTransform: "none", color: "var(--text-faint)" }}>{importanceHint(floor)}</span>
         <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           <span style={kitMono}>Memory</span>
-          <textarea aria-label="Memory" value={content} disabled={busy} placeholder="What should Claude remember?" onChange={(e) => setContent(e.target.value)} style={monoArea}></textarea>
+          <textarea aria-label="Memory" value={content} disabled={busy} placeholder="What should the agent remember?" onChange={(e) => setContent(e.target.value)} style={monoArea}></textarea>
         </label>
         <Refusal text={refusal} testId="new-memory-refusal" />
       </div>

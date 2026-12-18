@@ -476,7 +476,7 @@ describe("the footer: Verified and Still broken (R-D29)", () => {
   });
 
   it("a 409 shows the sentence in place, the brain's full text under a disclosure, and changes nothing", async () => {
-    const refusal = "SIMP-T9-003 has an open finding F1: resolve it first: fixed, accepted as a limit, or moved to its own ticket (ask Claude), then verify again";
+    const refusal = "SIMP-T9-003 has an open finding F1: resolve it first: fixed, accepted as a limit, or moved to its own ticket (ask your agent), then verify again";
     const detail = "[closure-guard] SIMP-T9-003 has 1 open finding(s) — 'done' is denied until each one is resolved (SIMP-D2-155):\n  F1 still clips\nExits, per finding: --resolve-finding N --as fixed";
     const srv = server(QUEUE);
     srv.verify = () => json({ error: refusal, detail }, 409);

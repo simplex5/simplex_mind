@@ -14,7 +14,7 @@ import { SEVERITIES, SEVERITY_TONE } from "./model";
 import { batchBody, BATCH_LINE, SEND_LATER } from "./packet";
 import { chosenTemplate, type Templates, TemplateSelect, wrapped } from "./PacketCard";
 
-export const BATCH_TITLE = "Send open issues to Claude Code";
+export const BATCH_TITLE = "Send open issues to agent";
 export const NO_OPEN_ISSUES = "No open issues in this list";
 export const BATCH_CONTEXT_LOADING = "Reading captured context…";
 /** Opens the line naming the issues whose captured context could not be read; their packets go without it. */

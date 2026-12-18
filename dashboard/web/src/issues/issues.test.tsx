@@ -1277,10 +1277,10 @@ describe("the packet column", () => {
     expect(within(card).getByText("Draft")).toBeTruthy();
     const body = issuePacket(one, PROJECTS[1]);
     await waitFor(() => expect(screen.getByTestId("packet").textContent).toBe(withTemplate(TEMPLATES[0] as PromptTemplate, body)));
-    const send = within(card).getByRole("button", { name: "Send to Claude Code" }) as HTMLButtonElement;
+    const send = within(card).getByRole("button", { name: "Send to agent" }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     expect(send.title).toBe(SEND_LATER);
-    expect(SEND_LATER).toBe("Sending arrives with the Claude runner (DASH-D1-037)");
+    expect(SEND_LATER).toBe("Sending arrives with the agent runner (DASH-D1-037)");
     fireEvent.change(within(card).getByLabelText("Template"), { target: { value: "explain" } });
     expect(screen.getByTestId("packet").textContent).toBe(withTemplate(TEMPLATES[3] as PromptTemplate, body));
     fireEvent.click(within(card).getByRole("button", { name: "Copy" }));
@@ -1335,7 +1335,7 @@ describe("Send open to Claude: the batch dialog", () => {
     server(OPEN);
     open("/review/issues?project=alpha");
     await screen.findByTestId("issue-row-ALPH-T9-001");
-    const go = screen.getByRole("button", { name: "Send open to Claude" }) as HTMLButtonElement;
+    const go = screen.getByRole("button", { name: "Send open to agent" }) as HTMLButtonElement;
     expect(go.disabled).toBe(false);
     fireEvent.click(go);
     const dialog = screen.getByRole("dialog");
@@ -1366,7 +1366,7 @@ describe("Send open to Claude: the batch dialog", () => {
     server(OPEN);
     open("/review/issues?project=alpha");
     await screen.findByTestId("issue-row-ALPH-T9-001");
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     const dialog = screen.getByRole("dialog");
     for (const id of ["ALPH-T9-001", "ALPH-T9-002", "ALPH-T9-003"]) fireEvent.click(within(dialog).getByLabelText("Include " + id));
     expect((within(dialog).getByRole("button", { name: "Copy 0 in this order" }) as HTMLButtonElement).disabled).toBe(true);
@@ -1378,7 +1378,7 @@ describe("Send open to Claude: the batch dialog", () => {
     server(OPEN);
     open("/review/issues?project=alpha");
     await screen.findByTestId("issue-row-ALPH-T9-001");
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     const dialog = screen.getByRole("dialog");
     expect(dialog.style.width).toBe(BATCH_WIDTH);
     const foot = dialog.querySelector(".spx-dialog__foot") as HTMLElement;
@@ -1390,7 +1390,7 @@ describe("Send open to Claude: the batch dialog", () => {
     server(OPEN);
     open("/review/issues?project=alpha");
     await screen.findByTestId("issue-row-ALPH-T9-001");
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     const dialog = screen.getByRole("dialog");
     const sort = within(dialog).getByLabelText("Sort") as HTMLSelectElement;
     expect(sort.value).toBe("severity");
@@ -1414,7 +1414,7 @@ describe("Send open to Claude: the batch dialog", () => {
     server(OPEN);
     open("/review/issues?project=alpha&severity=major,minor");
     await screen.findByTestId("issue-row-ALPH-T9-001");
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     expect(rows()).toEqual(["ALPH-T9-003", "ALPH-T9-001"]);
   });
 

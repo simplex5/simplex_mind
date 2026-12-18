@@ -249,7 +249,7 @@ describe("The warn box (DASH-D1-034)", () => {
   it("names the session it was saved in, linked to the Sessions page, and the scope recall may bring it into", async () => {
     await openReview("/memory?view=review&id=" + M(1));
     const box = await screen.findByTestId("review-box");
-    expect(within(box).getByTestId("review-line").textContent).toBe("Claude saved this in 5e55107a. Recall may bring it into any session when a prompt matches it, after the session's project's own memories. Is it right?");
+    expect(within(box).getByTestId("review-line").textContent).toBe("The agent saved this in 5e55107a. Recall may bring it into any session when a prompt matches it, after the session's project's own memories. Is it right?");
     const link = within(box).getByTestId("review-session");
     expect(link.getAttribute("href")).toBe("/sessions?id=" + SESSION);
     expect(link.getAttribute("title")).toBe(SESSION);
@@ -260,7 +260,7 @@ describe("The warn box (DASH-D1-034)", () => {
   it("says 'a session' when the brain recorded none; an entry below recall's floor says recall does not bring it in", async () => {
     await openReview("/memory?view=review&id=" + M(2));
     const box = await screen.findByTestId("review-box");
-    expect(within(box).getByTestId("review-line").textContent).toBe("Claude saved this in a session. Recall does not bring it in on its own at importance 4 (the floor is 6); it stays searchable. Is it right?");
+    expect(within(box).getByTestId("review-line").textContent).toBe("The agent saved this in a session. Recall does not bring it in on its own at importance 4 (the floor is 6); it stays searchable. Is it right?");
     expect(within(box).queryByTestId("review-session")).toBeNull();
     expect(within(box).getAllByRole("button").map((b) => b.textContent)).toEqual(["Correct", "Fix it", "Wrong"]);
   });
@@ -268,7 +268,7 @@ describe("The warn box (DASH-D1-034)", () => {
   it("names a project scope when recall may bring the entry in", async () => {
     await openReview("/memory?view=review&id=" + M(4));
     const box = await screen.findByTestId("review-box");
-    expect(within(box).getByTestId("review-line").textContent).toBe("Claude saved this in a session. Recall may bring it into beta sessions when a prompt matches it; elsewhere only if a prompt names beta or matches very strongly. Is it right?");
+    expect(within(box).getByTestId("review-line").textContent).toBe("The agent saved this in a session. Recall may bring it into beta sessions when a prompt matches it; elsewhere only if a prompt names beta or matches very strongly. Is it right?");
   });
 
   it("says recall stops showing an event older than its limit", async () => {
@@ -276,7 +276,7 @@ describe("The warn box (DASH-D1-034)", () => {
     brain.rows.set(M(4), { ...(brain.rows.get(M(4)) as MemoryEntryFull), created_at: daysAgo(30) });
     await act(async () => { fireEvent.click(screen.getByTestId("review-row-" + M(4))); });
     const box = await screen.findByTestId("review-box");
-    expect(within(box).getByTestId("review-line").textContent).toBe("Claude saved this in a session. Recall stops showing events after 14 days, and this one is older; it stays searchable. Is it right?");
+    expect(within(box).getByTestId("review-line").textContent).toBe("The agent saved this in a session. Recall stops showing events after 14 days, and this one is older; it stays searchable. Is it right?");
   });
 
   it("is not shown for the user's own entry", async () => {
@@ -394,7 +394,7 @@ describe("A distiller candidate (DASH-D1-034)", () => {
     await act(async () => { fireEvent.click(screen.getByTestId("review-row-c-c0ffee01")); });
     expect(window.location.search).toBe("?view=review&id=c-c0ffee01");
     const card = screen.getByTestId("candidate-detail");
-    expect(within(card).getByTestId("review-line").textContent).toBe("Claude proposed this in aaaabbbb. Approved, recall may bring it into alpha sessions when a prompt matches it; elsewhere only if a prompt names alpha or matches very strongly. Is it right?");
+    expect(within(card).getByTestId("review-line").textContent).toBe("The agent proposed this in aaaabbbb. Approved, recall may bring it into alpha sessions when a prompt matches it; elsewhere only if a prompt names alpha or matches very strongly. Is it right?");
     expect(within(card).getByTestId("candidate-content").textContent).toBe("Candidate about alpha releases");
     expect(within(card).getByTestId("candidate-dup").textContent).toBe("Near-duplicate of " + M(2) + " (70% overlap): Alpha decision");
     expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["Approve", "Reject"]);
@@ -412,7 +412,7 @@ describe("A distiller candidate (DASH-D1-034)", () => {
     await openReview();
     await act(async () => { fireEvent.click(screen.getByTestId("review-row-c-c0ffee02")); });
     const card = screen.getByTestId("candidate-detail");
-    expect(within(card).getByTestId("review-line").textContent).toBe("Claude proposed this in aaaabbbb. Approved, recall does not bring it in on its own at importance 2 (the floor is 6); it stays searchable. Is it right?");
+    expect(within(card).getByTestId("review-line").textContent).toBe("The agent proposed this in aaaabbbb. Approved, recall does not bring it in on its own at importance 2 (the floor is 6); it stays searchable. Is it right?");
   });
 
   it("Reject sends reject, closes the item and the candidate leaves the list", async () => {
@@ -584,7 +584,7 @@ describe("The recall wording (DASH-D1-034, ruling memory #409)", () => {
 
   it("the Archive line, one per state: only an entry recall may bring in stops being recalled", () => {
     const kept = " Nothing is deleted; you can restore it from Archived.";
-    expect(archiveLine({ recall: "eligible", recall_limits: limits, importance: 7, scope: "alpha" })).toBe("It stops being recalled into Claude's sessions." + kept);
+    expect(archiveLine({ recall: "eligible", recall_limits: limits, importance: 7, scope: "alpha" })).toBe("It stops being recalled into agent sessions." + kept);
     expect(archiveLine({ recall: "below_importance", recall_limits: limits, importance: 4, scope: "alpha" }))
       .toBe("Recall already leaves it out at importance 4 (the floor is 6); archiving takes it off the active list." + kept);
     expect(archiveLine({ recall: "old_event", recall_limits: { min_importance: 6, event_max_age_days: 30 }, importance: 8, scope: "alpha" }))

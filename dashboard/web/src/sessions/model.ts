@@ -16,7 +16,7 @@ export const NO_PROJECT = "none";
 /** The brain command that stores the headers of sessions ingested before headers existed (a write: the user's to run). */
 export const REBUILD_HEADERS = "simplex history ingest --rebuild-headers";
 /** What the composer, Pause, Save to memory and Stop wait for. */
-export const RUNNER_TITLE = "Starting and steering Claude sessions is the Claude runner's (DASH-D1-037), not built yet";
+export const RUNNER_TITLE = "Starting and steering agent sessions is the agent runner's (DASH-D1-037), not built yet";
 
 /** A status Badge's tone and text (Shell.jsx statusTone / statusLabel). */
 export const STATUS_TONE = { running: "accent", done: "neutral" } as const;

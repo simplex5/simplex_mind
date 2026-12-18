@@ -12,7 +12,7 @@ import { clockTime, isFailed, orderConsole } from "./context";
 export const BATCH_LINE = "Fix these in order. Finish and test each one before starting the next.";
 export const BATCH_SEPARATOR = "---";
 /** Until the Claude runner exists, Send is shown disabled and Copy does the work (ruling R-D19). */
-export const SEND_LATER = "Sending arrives with the Claude runner (DASH-D1-037)";
+export const SEND_LATER = "Sending arrives with the agent runner (DASH-D1-037)";
 
 /** A pin coordinate as the description writes it: a whole number bare, else one decimal. */
 function pct(v: number): string {

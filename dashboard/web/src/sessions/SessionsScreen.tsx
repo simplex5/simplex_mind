@@ -168,7 +168,7 @@ function RawTab({ id, call }: { id: string; call: string | null }) {
 function Composer() {
   return (
     <div title={RUNNER_TITLE} data-testid="composer" style={{ display: "flex", gap: 10, alignItems: "flex-end", flex: "none" }}>
-      <div style={{ flex: 1 }}><Input aria-label="Message" placeholder="Message Claude Code…" disabled /></div>
+      <div style={{ flex: 1 }}><Input aria-label="Message" placeholder="Message agent…" disabled /></div>
       <Button icon={<Icon icon={CornerDownLeft} />} disabled title={RUNNER_TITLE}>Send</Button>
     </div>
   );
@@ -248,7 +248,7 @@ function DetailsColumn({ detail, error, wide, query }: { detail: SessionDetail |
       <Card label="Session" labelRight={<Badge tone={STATUS_TONE[s.status]} dot>{STATUS_LABEL[s.status]}</Badge>} titleBlock={{ left: <span title={s.id}>{shortId(s.id)}</span>, right: s.project ?? "no project" }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <SpecTable rows={[
-            { label: "Agent", value: "Claude Code" },
+            { label: "Agent", value: "CLI agent" },
             { label: "Subagents", value: <Wrap title={d.subagents.map((a) => a.type + " · " + a.agents).join("\n")}>{subagents}</Wrap> },
             { label: "Model", value: model ? <Wrap title={d.models.map((m) => m.model + " · " + m.responses).join("\n")}>{model.model + (d.models.length > 1 ? " +" + (d.models.length - 1) : "")}</Wrap> : "—" },
             { label: "Branch", value: <Wrap>{d.branch ?? "—"}</Wrap> },

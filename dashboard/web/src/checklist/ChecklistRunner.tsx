@@ -533,7 +533,7 @@ export function ChecklistRunner({ project, date, name }: ChecklistRunnerProps) {
           )}
           {written && (
             <div ref={well} data-testid="line-for-claude" style={{ display: "flex", gap: 10, alignItems: "center", background: "var(--surface-sunken)", border: "2px solid var(--border-default)", padding: "10px 12px" }}>
-              <span style={{ ...kitMono, flex: "none" }}>Paste to Claude</span>
+              <span style={{ ...kitMono, flex: "none" }}>Paste to agent</span>
               <code style={{ flex: 1, minWidth: 0, fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--inverse-text)", wordBreak: "break-all" }}>{written.line_for_claude}</code>
               <Button size="sm" variant="ghost" icon={<Icon icon={Copy} />} onClick={() => { void copy(written.line_for_claude, "Line copied"); }}>Copy</Button>
             </div>

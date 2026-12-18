@@ -67,7 +67,7 @@ TITLE_CHARS = 120
 WINDOW_DEFAULT = 200_000
 WINDOW_LARGE = 1_000_000
 WINDOW_SOURCE = ("The context window is not recorded in the conversation history: 200k is the size the brain's "
-                 "statusline assumes when Claude Code reports none (scripts/statusline.sh), and 1M once a "
+                 "statusline assumes when the CLI reports none, and 1M once a "
                  "response was larger than 200k, which only the 1M window allows.")
 SESSION_CACHE = 16
 EVENT_KINDS = ("user", "agent", "tool", "ok", "warn", "error")

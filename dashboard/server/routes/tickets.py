@@ -243,7 +243,7 @@ def patch_ticket(req: Request) -> tuple[int, dict]:
     ticket_id = req.params["id"]
     if status == tdb.MERGED_STATUS:
         raise Fail(409, f"{ticket_id} cannot be moved to merged from the Board: merging is done with the "
-                        f"brain's merge tool (ask Claude)")
+                        f"brain's merge tool (ask your agent)")
     pr = fresh_resolver()
     name = pr.infer_project_from_prefix(ticket_id)
     # as get_ticket: an unknown prefix, or a project with no tickets.db, is simply not found
@@ -252,7 +252,7 @@ def patch_ticket(req: Request) -> tuple[int, dict]:
     ticket = checked(tdb.get_ticket(ticket_id, target=name), status=404)["ticket"]
     if ticket.get("status") == tdb.MERGED_STATUS:
         raise Fail(409, f"{ticket_id} is merged into {ticket.get('merged_into')}: a merged ticket does not "
-                        f"move on the Board (undoing a merge is the brain's merge tool's, ask Claude)")
+                        f"move on the Board (undoing a merge is the brain's merge tool's, ask your agent)")
     if broken is not None:
         name, ticket = load_issue(pr, ticket_id)
         if ticket.get("status") != VERIFY_FROM:

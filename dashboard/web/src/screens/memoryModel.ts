@@ -35,7 +35,7 @@ const KEPT = "Nothing is deleted; you can restore it from Archived.";
  */
 export function archiveLine(e: RecallOf): string {
   const limits = e.recall_limits;
-  if (e.recall === "eligible") return "It stops being recalled into Claude's sessions. " + KEPT;
+  if (e.recall === "eligible") return "It stops being recalled into agent sessions. " + KEPT;
   if (limits && e.recall === "below_importance")
     return "Recall already leaves it out at importance " + e.importance + " (the floor is " + limits.min_importance + "); archiving takes it off the active list. " + KEPT;
   if (limits && e.recall === "old_event")

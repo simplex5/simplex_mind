@@ -31,7 +31,7 @@ import {
 export const VERIFY_POLL_MS = 5000;
 /** The queue stands beside the detail from this width (README §2b); below it stacks on top. */
 export const QUEUE_BESIDE_MIN_WIDTH = 1100;
-export const QUEUE_EMPTY = "Nothing to re-test. Issues land here when Claude marks them fixed.";
+export const QUEUE_EMPTY = "Nothing to re-test. Issues land here when the agent marks them fixed.";
 export const QUEUE_NONE_MATCH = "No fixed issues match these filters";
 export const STEPS_EMPTY = "No failed steps in the pending checklists";
 export const STEPS_NONE_MATCH = "No failed steps match these filters";
@@ -174,7 +174,7 @@ function Detail({ issue, captures, issues, onVerdict }: { issue: Issue; captures
             {issue.repro.length > 0 && <ol style={{ margin: 0, paddingLeft: 20, color: "var(--text-muted)", fontSize: 13 }}>{issue.repro.map((s, k) => <li key={k}>{s}</li>)}</ol>}
           </div>
         </Card>
-        <Card quiet label="What Claude changed" data-testid="changed-card">
+        <Card quiet label="What the agent changed" data-testid="changed-card">
           {spend.error ? <ErrorNote what="session history" error={spend.error} />
             : history === null ? <span style={{ fontSize: 13, color: "var(--text-faint)" }}>Loading…</span>
             : fix ? (

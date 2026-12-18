@@ -527,7 +527,7 @@ def test_an_open_findings_refusal_is_409_with_a_sentence_and_the_brains_text_and
     code, got = world.call("POST", f"/api/issues/{tid}/verify", {"result": "verified", "note": "fine"})
     assert code == 409 and set(got) == {"error", "detail"}
     assert got["error"] == (f"{tid} has an open finding F1: resolve it first: fixed, accepted as a limit, or moved "
-                            f"to its own ticket (ask Claude), then verify again")
+                            f"to its own ticket (ask your agent), then verify again")
     assert "--resolve-finding" not in got["error"] and "--resolve-finding" in got["detail"]
     assert got["detail"].startswith("[closure-guard]") and "F1" in got["detail"] and "still clips at 1100px" in got["detail"]
     after = world.ticket(tid)
@@ -546,7 +546,7 @@ def test_the_sentence_names_only_the_open_findings(world):
         assert world.tdb.add_finding(tid, text, target="alpha")["success"]
     code, got = world.call("POST", f"/api/issues/{tid}/verify", {"result": "verified"})
     assert code == 409 and got["error"] == (f"{tid} has open findings F4, F5: resolve them first: fixed, accepted as a limit, "
-                                       f"or moved to their own ticket (ask Claude), then verify again")
+                                       f"or moved to their own ticket (ask your agent), then verify again")
 
 
 def test_any_other_refusal_is_409_with_the_brains_own_text(world, monkeypatch):

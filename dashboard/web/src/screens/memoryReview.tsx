@@ -117,7 +117,7 @@ export function ReviewBox({ sessionId, entry, proposed = false, children }: { se
   return (
     <div data-testid="review-box" style={{ border: "2px dashed var(--warn)", padding: "10px 12px", display: "flex", flexDirection: "column", gap: 10 }}>
       <div data-testid="review-line" style={{ fontSize: 13.5 }}>
-        {proposed ? "Claude proposed this in " : "Claude saved this in "}<SessionRef id={sessionId} />
+        {proposed ? "The agent proposed this in " : "The agent saved this in "}<SessionRef id={sessionId} />
         {". " + (recall ? recall + " " : "") + "Is it right?"}
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{children}</div>

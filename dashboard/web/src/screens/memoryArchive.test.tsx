@@ -105,7 +105,7 @@ describe("Archive a memory (DASH-D1-012)", () => {
     fireEvent.click(within(detail).getByRole("button", { name: "Archive" }));
     expect(within(dialog() as HTMLElement).getByText("Archive memory " + M(2) + "?")).toBeTruthy();
     // 2 is importance 7, which recall may bring in: archiving stops it being recalled
-    expect(within(dialog() as HTMLElement).getByText("It stops being recalled into Claude's sessions. Nothing is deleted; you can restore it from Archived.")).toBeTruthy();
+    expect(within(dialog() as HTMLElement).getByText("It stops being recalled into agent sessions. Nothing is deleted; you can restore it from Archived.")).toBeTruthy();
     fireEvent.click(within(dialog() as HTMLElement).getByRole("button", { name: "Cancel" }));
     expect(dialog()).toBeNull();
     expect(writes(calls)).toEqual([]);

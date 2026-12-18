@@ -240,7 +240,7 @@ describe("while the capture list is not known", () => {
     listHeld("pending", [SHOT]);
     open("/review/issues");
     await screen.findByTestId("issue-row-" + SHOT.id);
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     const copy = await screen.findByRole("button", { name: "Copy 1 in this order" }) as HTMLButtonElement;
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
     expect(copy.disabled).toBe(true);
@@ -251,7 +251,7 @@ describe("while the capture list is not known", () => {
     listHeld("pending", [issue("ALPH-T9-001")]);
     open("/review/issues");
     await screen.findByTestId("issue-row-ALPH-T9-001");
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     const copy = await screen.findByRole("button", { name: "Copy 1 in this order" }) as HTMLButtonElement;
     expect(copy.disabled).toBe(false);
   });
@@ -388,7 +388,7 @@ describe("the batch packet (Send open to Claude)", () => {
     open("/review/issues");
     await screen.findByTestId("issue-row-" + A.id);
     await waitFor(() => expect(srv.paths).toContain("GET /api/captures"));
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     const copy = await screen.findByRole("button", { name: "Copy 5 in this order" }) as HTMLButtonElement;
     await waitFor(() => expect(copy.disabled).toBe(false));
     fireEvent.click(copy);
@@ -416,9 +416,9 @@ describe("the batch packet (Send open to Claude)", () => {
     }));
     open("/review/issues");
     await screen.findByTestId("issue-row-" + A.id);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Send open to Claude" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send open to agent" })).toBeTruthy());
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    fireEvent.click(screen.getByRole("button", { name: "Send open to Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send open to agent" }));
     const copy = await screen.findByRole("button", { name: "Copy 2 in this order" }) as HTMLButtonElement;
     await waitFor(() => expect(screen.getByTestId("batch-context-failed").textContent).toBe(BATCH_CONTEXT_FAILED + B.id));
     expect(copy.disabled).toBe(true);

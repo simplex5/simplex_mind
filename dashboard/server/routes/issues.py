@@ -796,7 +796,7 @@ def open_findings_refusal(tdb, ticket_id: str, target: str, error: str) -> dict 
     one = len(seqs) == 1
     return {"error": f"{ticket_id} has {'an open finding' if one else 'open findings'} {', '.join(seqs)}: "
                      f"resolve {'it' if one else 'them'} first: fixed, accepted as a limit, or moved to "
-                     f"{'its' if one else 'their'} own ticket (ask Claude), then verify again",
+                     f"{'its' if one else 'their'} own ticket (ask your agent), then verify again",
             "detail": error}
 
 

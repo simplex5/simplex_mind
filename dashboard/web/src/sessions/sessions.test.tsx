@@ -262,7 +262,7 @@ describe("Session", () => {
     const d = await screen.findByTestId("session-details");
     const value = (label: string) => within(d).getByText(label).nextElementSibling?.textContent;
     expect([value("Agent"), value("Subagents"), value("Model"), value("Branch"), value("Tool calls"), value("Files changed"), value("Tokens")])
-      .toEqual(["Claude Code", "2", "claude-opus-5-5 +1", "alpha-branch", "3", "2", "2.5M"]);
+      .toEqual(["CLI agent", "2", "claude-opus-5-5 +1", "alpha-branch", "3", "2", "2.5M"]);
     expect(within(d).getByTestId("not-recorded-tests").textContent).toBe("Tests: not recorded. No test result is kept.");
     expect(within(d).getByText("603.2 / 1000 k")).toBeTruthy();
     expect(within(d).getByRole("meter").getAttribute("aria-valuenow")).toBe("603.2");
