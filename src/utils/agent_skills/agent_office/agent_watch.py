@@ -40,6 +40,14 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+try:
+    from .._common import connect_db as _connect_db
+except ImportError:
+    _skills_root = str(Path(__file__).resolve().parents[1])
+    if _skills_root not in sys.path:
+        sys.path.insert(0, _skills_root)
+    from _common import connect_db as _connect_db
+
 AGENT_DIR = "subagents"
 AGENT_PREFIX = "agent-"
 META_SUFFIX = ".meta.json"
@@ -550,7 +558,7 @@ class AgentWatcher:
             return
         cutoff = now - self.alive_window
         try:
-            con = sqlite3.connect(f"file:{self.hermes_db.as_posix()}?mode=ro", uri=True, timeout=1)
+            con = _connect_db(f"file:{self.hermes_db.as_posix()}?mode=ro", uri=True, timeout=1)
         except sqlite3.Error as e:
             self.errors += 1
             self.last_error = f"{type(e).__name__} on hermes state.db"
@@ -628,9 +636,9 @@ class AgentWatcher:
                 agent = self.agents.pop(key)
                 if agent.alive:
                     self._complete(agent, "gone", events)
-        except sqlite3.Error as e:
+        except sqlite3.Error:
             self.errors += 1
-            self.last_error = f"{type(e).__name__} on hermes state.db"
+            self.last_error = "sqlite3.Error on hermes state.db"
         finally:
             con.close()
 
