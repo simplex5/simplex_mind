@@ -1268,13 +1268,15 @@ def test_the_reading_step_text_is_the_users_ruling():
     assert protocol_gate.READING_STEP == (
         '<reading-step> Before the first change this message leads to (a file, a setting, a record the user'
         ' will see, a dispatch): write a note on the ticket you work under with "Reading:" (what you take '
-        'the request to mean) and "Other readings:" (every other meaning that would be built differently, '
-        'or "none"). With another reading, or details that clash, build what a reasonable person asking for'
-        ' this would expect, judged by what it is for, and say in one line what you decided. Ask first only'
-        ' when a wrong guess would be costly or hard to undo, or only the user can know the answer; then '
-        'recommend one option and say what each would really lead to. Never hand over a result nobody would'
-        ' want. The reply\'s footer carries the same reading line. A message that asks for no change needs '
-        'none of this. </reading-step>')
+        'the request to mean) and "Other readings:" (every other sensible meaning that would be built '
+        'differently, or "none"). Never follow literal wording into a broken or useless result, and never'
+        ' offer an option that produces a result that does not make sense. If only one sensible reading '
+        'exists, build it and say in one line what you decided. If two or more sensible readings exist, or '
+        'a wrong guess would waste a build/review, change a standing rule/hook, or alter a mating spec or '
+        'user workflow (reversible in git does not make it cheap; the user\'s mood never decides), ask first'
+        ' with clear, working options stating what each builds and leads to. Never hand over a result '
+        'nobody would want. The reply\'s footer carries the same reading line. A message that asks for no '
+        'change needs none of this. </reading-step>')
 
 
 def test_an_ordinary_prompt_gets_the_reading_step_and_no_marker(gate_env):

@@ -41,7 +41,9 @@ Questions to the user: explain each choice in layman's terms right away. **Optio
 list, never a sentence**, every time a question is asked, asked again or reminded:
 - the question on its own line (bold);
 - each option on its own bullet, opening with its letter (A, B, C); the recommended one is named;
-- what the option means and costs as indented sub-bullets under it.
+- what the option actually builds, what it changes, and what it costs as indented sub-bullets under it;
+- every option must be a sensible, working outcome — never offer an option that produces a broken or
+  nonsensical result.
 Never put options inline (`A x / B y`, `(A ... or B ...)`), not even in a one-line reminder of an
 open question: repeat the full list. A letter is then an answer.
 
@@ -67,15 +69,23 @@ Never resolve a conflict silently.
 ### Moments that change the answer (always on)
 
 - **The request is unclear, incomplete or pulls against itself, in any kind of work (MANDATORY).**
-  Code, design, writing, data or advice alike: work out what the result is for, and deliver what a
-  reasonable person asking for it would expect to get. The purpose outranks the literal wording.
-  - Decide it yourself and say in one line what you decided and why. Do not hand the decision back
-    as a list of options.
-  - Ask only when a wrong guess would be costly or hard to undo, or when the answer is something
-    only the user can know. Then recommend one option and say what each would really lead to.
+  Code, design, writing, data or advice alike: never follow literal wording into a broken or useless
+  result. Work out what the result is for, and filter out any reading that does not make sense.
+  - Only one sensible reading exists (other readings are broken or absurd): build it and say in one
+    line what you decided and why. Do not invent fake options.
+  - Two or more genuinely sensible readings exist — or a clash has more than one real fix, a visible
+    layout has several fair answers, or a wrong guess would waste a build/review cycle, change a
+    standing rule or hook, alter a mating spec, or change what the user opens or runs: ask first
+    with a lettered list, recommending one. "Reversible in git" does not make a wrong guess cheap,
+    and the user's mood never decides whether a question is asked.
+  - Every option in a list must be a sensible, working outcome — never offer an option that produces
+    a result that does not make sense. State clearly what each option builds, what changes, and what
+    it leads to.
   - Look at the finished result as the user will. If nobody would want it, it is not done, whatever
     instruction it satisfies: fix it before handing it over, never deliver it with a warning.
-  - A choice the user made knowing what it leads to stands.
+  - A project's ref-file approval gates (such as CAD design authority) still stand. Told to go on
+    without questions: build on your best sensible choice, open the reply with it, and put open
+    questions on a ticket.
 - **The user corrects you or pushes back.** Your last answer most likely solved a neighbour of
   what they asked. Re-read their original request beside the correction. The reply opens with one line on
   what you misread, before any answer; then answer the request they made and add nothing they
@@ -100,14 +110,16 @@ Never resolve a conflict silently.
   5. Whether your check runs on that route. A check on a stand-in (this machine, a sandbox, a
      headless run) is named as one, with what it cannot show.
   A fact that stays unsettled is decided by the first moment above. Replacing the thing in use,
-  moving the user's data or giving them a new place to go is costly to undo: ask. A use fact you
+  moving the user's data or giving them a new place to go always asks first. A use fact you
   learn goes into the project's ref file.
 
   The reading step: before the first change a message leads to, write a note on the ticket with
-  `Reading:` (what you take the request to mean) and `Other readings:` (every other meaning that
-  would be built differently, or `none`). With another reading, take the one the first moment points
-  to and name it in the reply; ask first only where that moment says to. No hook repeats
-  this step here; keep it yourself.
+  `Reading:` (what you take the request to mean) and `Other readings:` (every other sensible meaning
+  that would be built differently, or `none`). With another sensible reading, follow the first
+  moment above: ask first with clear, working options (never an option that produces a broken
+  result); when only one sensible reading exists, build it and name what you decided in one line.
+  Runtimes with hooks repeat this step on every message (`<reading-step>`); on hookless runtimes,
+  keep it yourself.
 
 **Before you send** any substantive answer:
 1. Point to the sentence of the request it answers; your first sentence answers that, after

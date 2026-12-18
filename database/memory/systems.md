@@ -161,8 +161,10 @@ substitution. Since SIMP-D1-217 the digest carries a `## Latest tickets` section
 tickets with a one-line brief each, and the count waiting on the user), and the hook's visible systemMessage is that
 greeting with the RESUME line, above the ref-file marker. Read-only DBs, throttled (cadence nag ≤ every 10 prompts, others once/session),
 always fail-open. Since SIMP-D1-297 the gate also puts the `<reading-step>` block on every prompt outside
-Talk mode (not a demand, no marker): note `Reading:` and `Other readings:` on the ticket before the first change,
-decide sensibly, and ask only when a wrong guess is costly (2026-12-18). Born from the 2026-07-26 breakdown: a ~5-hour session wrote zero memory.db
+Talk mode (not a demand, no marker): note `Reading:` and `Other readings:` (sensible meanings only)
+on the ticket before the first change, build directly when only one sensible reading exists, ask with
+clear working options (never suggesting a broken result) when 2+ sensible readings or real costs exist,
+and never hand over a result nobody would want (refined 2026-12-18, SIMP-D2-283). Born from the 2026-07-26 breakdown: a ~5-hour session wrote zero memory.db
 entries while following the ticket protocol perfectly — response-shaped instructions fire,
 condition-shaped ones don't. CLAUDE.md carries the matching routing rules (two memory systems,
 reports are outputs never state, instruction precedence, wrap-up trigger replacing the
