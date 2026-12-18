@@ -813,6 +813,105 @@ def test_index_health_handles_corrupt_and_partial_db_cleanly(tmp_path):
     assert h_partial["indexed_count"] == 0
 
 
+def test_sync_index_self_heals_corrupt_and_partial_db(tmp_path, monkeypatch, capsys):
+    root = _seed_repo(tmp_path)
+    db = fi.db_path_for(root)
+    db.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Corrupt non-SQLite DB bytes + stray sidecars -> sync_index self-heals cleanly
+    db.write_bytes(b"corrupt non-sqlite garbage bytes" * 20)
+    Path(f"{db}-wal").write_bytes(b"stale wal")
+    Path(f"{db}-shm").write_bytes(b"stale shm")
+    res_corrupt = fi.sync_index(root)
+    assert res_corrupt["skipped"] is False
+    assert res_corrupt["config_rebuilt"] is True
+    assert res_corrupt["tracked"] == 7
+    assert fi.index_health(root)["status"] == "ok"
+
+    # 2. Partial-schema DB (`files` missing required columns) -> sync_index self-heals cleanly
+    fi._unlink_db_family(db)
+    con = sqlite3.connect(db)
+    try:
+        con.execute("CREATE TABLE files (path TEXT)")
+        con.commit()
+    finally:
+        con.close()
+    res_partial = fi.sync_index(root)
+    assert res_partial["skipped"] is False
+    assert res_partial["config_rebuilt"] is True
+    assert res_partial["tracked"] == 7
+    assert fi.index_health(root)["status"] == "ok"
+
+    # 3. CLI main() catches unhandled sqlite3.Error cleanly (exit 1, stderr ERROR, no traceback)
+    def _boom_sqlite(*args, **kwargs):
+        raise sqlite3.DatabaseError("simulated disk I/O error")
+
+    monkeypatch.setattr(fi, "sync_index", _boom_sqlite)
+    rc_code = fi.main(["sync", "--root", str(root)])
+    assert rc_code == 1
+    assert "ERROR simulated disk I/O error" in capsys.readouterr().err
+
+
+def test_index_health_staleness_precedes_unhealthy(tmp_path):
+    root = _seed_repo(tmp_path)
+    _write(root, "README.md", "# Guide\n\nContains FORBIDDEN phrase.\n")
+    fi.sync_index(root)
+
+    # Fresh DB with a recorded fail hit -> unhealthy
+    h_before = fi.index_health(root)
+    assert h_before["status"] == "unhealthy"
+    assert h_before["fail_hits"] == 1
+
+    # Fix the violation on disk without re-syncing -> stale (not trapped in unhealthy)
+    _write(root, "README.md", "# Guide\n\nClean text now.\n")
+    h_after_fix = fi.index_health(root)
+    assert h_after_fix["status"] == "stale"
+    assert h_after_fix["stale_count"] == 1
+    assert h_after_fix["fail_hits"] == 1
+
+    # After sync_index -> ok
+    fi.sync_index(root)
+    h_clean = fi.index_health(root)
+    assert h_clean["status"] == "ok"
+    assert h_clean["fail_hits"] == 0
+
+
+def test_summarize_files_dry_run_without_db_does_not_create_db(tmp_path, monkeypatch):
+    root = _seed_repo(tmp_path)
+    db = fi.db_path_for(root)
+    assert not db.exists()
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("subprocess.run must never be called during dry_run")
+
+    monkeypatch.setattr(subprocess, "run", _boom)
+
+    # Role filter + binary exclusion (assets/logo.png is binary and must be excluded)
+    res_role = fi.summarize_files(root, role="user-docs", dry_run=True)
+    assert res_role == {
+        "dry_run": True,
+        "selected": ["PRIVACY.md", "README.md"],
+        "count": 2,
+        "skipped_already_llm": 0,
+    }
+    assert not db.exists()
+
+    # Path filter + limit + binary skip across whole repo
+    res_all = fi.summarize_files(root, limit=100, dry_run=True)
+    assert "assets/logo.png" not in res_all["selected"]
+    assert "src/app.py" in res_all["selected"]
+    assert not db.exists()
+
+    res_path = fi.summarize_files(root, paths=["src/app.py", "assets/logo.png"], dry_run=True)
+    assert res_path["selected"] == ["src/app.py"]
+    assert res_path["count"] == 1
+    assert not db.exists()
+
+    res_lim = fi.summarize_files(root, limit=1, dry_run=True)
+    assert res_lim["count"] == 1
+    assert not db.exists()
+
+
 # ── related_files_for_paths ──────────────────────────────────────────────────
 
 

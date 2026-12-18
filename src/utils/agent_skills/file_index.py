@@ -93,10 +93,14 @@ def _open_db(path: Path, *, read_only: bool = False) -> sqlite3.Connection:
         return con
     p.parent.mkdir(parents=True, exist_ok=True)
     con = connect_db(p, timeout=10)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
-    con.execute("PRAGMA foreign_keys=ON")
-    con.execute("PRAGMA busy_timeout=5000")
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute("PRAGMA busy_timeout=5000")
+    except Exception:
+        con.close()
+        raise
     return con
 
 
@@ -734,6 +738,52 @@ def _tracked_excluding_db(root: Path, target_db: Path) -> list[str]:
     return [f for f in files if f not in db_family]
 
 
+def _unlink_db_family(target_db: Path) -> None:
+    """Remove `target_db` and any SQLite WAL/SHM/journal sidecar files."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        Path(f"{target_db}{suffix}").unlink(missing_ok=True)
+
+
+def _open_or_rebuild_db(
+    target_db: Path,
+) -> tuple[sqlite3.Connection, dict[str, dict], Optional[str], bool]:
+    """Open `target_db` for sync, self-healing corrupt or partial-schema DBs by
+    removing the broken file(s) and rebuilding a clean schema from scratch."""
+    con: Optional[sqlite3.Connection] = None
+    try:
+        con = _open_db(target_db, read_only=False)
+        ensure_schema(con)
+        stored_config_hash = _get_meta(con, "config_hash")
+        existing = {
+            row["path"]: {
+                "role": row["role"],
+                "audience": row["audience"],
+                "content_hash": row["content_hash"],
+                "summary": row["summary"],
+                "summary_source": row["summary_source"],
+            }
+            for row in con.execute(
+                "SELECT path, role, audience, content_hash, summary, summary_source FROM files"
+            ).fetchall()
+        }
+        # Probe secondary tables so partial schemas on any table trigger a clean rebuild.
+        con.execute("SELECT path, tag, source, match_count FROM file_tags LIMIT 0")
+        con.execute("SELECT path, partner, chain_id FROM file_chains LIMIT 0")
+        con.execute("SELECT path, rule_id, severity, line, snippet FROM file_audit_hits LIMIT 0")
+        return con, existing, stored_config_hash, False
+    except sqlite3.Error:
+        if con is not None:
+            con.close()
+        _unlink_db_family(target_db)
+        con = _open_db(target_db, read_only=False)
+        try:
+            ensure_schema(con)
+        except Exception:
+            con.close()
+            raise
+        return con, {}, None, True
+
+
 def sync_index(
     root: Path = REPO_ROOT,
     *,
@@ -769,24 +819,9 @@ def sync_index(
     head_sha = _head_sha(root)
     now = utc_now_iso_z()
 
-    con = _open_db(target_db, read_only=False)
+    con, existing, stored_config_hash, rebuilt = _open_or_rebuild_db(target_db)
     try:
-        ensure_schema(con)
-        stored_config_hash = _get_meta(con, "config_hash")
-        config_rebuilt = bool(force or stored_config_hash != config_hash)
-
-        existing = {
-            row["path"]: {
-                "role": row["role"],
-                "audience": row["audience"],
-                "content_hash": row["content_hash"],
-                "summary": row["summary"],
-                "summary_source": row["summary_source"],
-            }
-            for row in con.execute(
-                "SELECT path, role, audience, content_hash, summary, summary_source FROM files"
-            ).fetchall()
-        }
+        config_rebuilt = bool(force or rebuilt or stored_config_hash != config_hash)
 
         added = 0
         updated = 0
@@ -1182,13 +1217,45 @@ def summarize_files(
 
     root = Path(root)
     target_db = db_path_for(root, db_path)
+    norm_filter_paths = (
+        {repo_consistency._norm_path(p) for p in paths if p and p.strip()}
+        if paths
+        else None
+    )
+
+    if dry_run and not target_db.is_file():
+        cfg_path = root / repo_consistency.CONFIG_REL
+        if not cfg_path.is_file():
+            return {"dry_run": True, "selected": [], "count": 0, "skipped_already_llm": 0}
+        cfg = repo_consistency.load_config(root)
+        tracked = _tracked_excluding_db(root, target_db)
+        file_roles, _unclassified = repo_consistency.classify_files(tracked, cfg)
+        eligible_paths: list[str] = []
+        for rel in sorted(tracked):
+            if norm_filter_paths is not None and rel not in norm_filter_paths:
+                continue
+            file_role = file_roles.get(rel, "")
+            if role is not None and file_role != role:
+                continue
+            try:
+                raw = (root / rel).read_bytes()
+            except OSError:
+                continue
+            if _is_binary_bytes(rel, raw):
+                continue
+            eligible_paths.append(rel)
+        if limit is not None:
+            eligible_paths = eligible_paths[:limit]
+        return {
+            "dry_run": True,
+            "selected": eligible_paths,
+            "count": len(eligible_paths),
+            "skipped_already_llm": 0,
+        }
+
     if not dry_run:
         sync_index(root, db_path=target_db)
-    elif not target_db.is_file():
-        sync_index(root, db_path=target_db)
     if not target_db.is_file():
-        if dry_run:
-            return {"dry_run": True, "selected": [], "count": 0, "skipped_already_llm": 0}
         return {
             "dry_run": False,
             "backend": None,
@@ -1198,12 +1265,6 @@ def summarize_files(
             "summarized": [],
             "errors": [],
         }
-
-    norm_filter_paths = (
-        {repo_consistency._norm_path(p) for p in paths if p and p.strip()}
-        if paths
-        else None
-    )
 
     con = _open_db(target_db, read_only=dry_run)
     try:
@@ -1457,10 +1518,10 @@ def index_health(root: Path = REPO_ROOT, *, db_path: Optional[Path] = None) -> d
     unclassified_count = sum(1 for role, _, _, _ in db_files.values() if role == "")
     llm_summary_count = sum(1 for _, _, _, src in db_files.values() if src == "llm")
 
-    if fail_hits > 0 or unclassified_count > 0:
-        status = "unhealthy"
-    elif missing_paths or extra_paths or stale_count > 0 or config_stale:
+    if missing_paths or extra_paths or stale_count > 0 or config_stale:
         status = "stale"
+    elif fail_hits > 0 or unclassified_count > 0:
+        status = "unhealthy"
     else:
         status = "ok"
 
@@ -1761,7 +1822,7 @@ def main(argv=None) -> int:
             return _cmd_tag(args)
         if args.command == "summarize":
             return _cmd_summarize(args)
-    except (FileNotFoundError, ValueError, RuntimeError) as e:
+    except (FileNotFoundError, ValueError, RuntimeError, sqlite3.Error) as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 1
     return 0

@@ -134,7 +134,7 @@ The `rule_guard.py` hook refuses a command a rule file covers until that file is
 | 210 | run a ticket command beyond the ones under Ticket Protocol (list filters, groups, epics, re-type, size) | `docs/rules/210-ticket-commands.md` |
 | 220 | close or park a ticket the guard refused, resolve or promote a finding, merge tickets | `docs/rules/220-ticket-closing.md` |
 | 310 | supersede, retire, restore, search or re-scope a memory, or touch recall or the memory tree | `docs/rules/310-memory-tools.md` |
-| 320 | handle `PENDING MEMORY CANDIDATES` or `PENDING RETIRE CANDIDATES`, run the distiller, bench or recall eval, set up or pull a project's committed databases, edit MEMORY.md | `docs/rules/320-memory-upkeep.md` |
+| 320 | handle `PENDING MEMORY CANDIDATES` or `PENDING RETIRE CANDIDATES`, run the distiller, bench, recall eval or `simplex files summarize`, set up or pull a project's committed databases, edit MEMORY.md | `docs/rules/320-memory-upkeep.md` |
 | 410 | work a Careful ticket that changes what the user runs, reads or sees, or get a marked checklist back | `docs/rules/410-checklists.md`, then the `checklist-authoring` and `checklist-pass` skills |
 | 420 | launch an implementer, reviewer, rechecker or prototyper, or touch a ticket with a fast mark | `docs/rules/420-delegated-work.md`, then the `delegated-work` skill |
 | 510 | search, read or purge conversation history beyond the two commands below | `docs/rules/510-conversation-history.md` |
@@ -295,8 +295,8 @@ decisions, preferences learned and systems changed.
   search when the prompt depends on past decisions.
 - Pending memory candidates and retire candidates are proposed to the user, never approved on your
   own (rule 320).
-- `simplex distill`, `simplex bench` and `simplex memory eval judge` spend money: only when the
-  user asks.
+- `simplex distill`, `simplex bench`, `simplex memory eval judge` and `simplex files summarize` spend
+  money: only when the user asks.
 
 ---
 

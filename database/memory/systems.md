@@ -103,8 +103,8 @@ and Hermes Agent; fail-open with `hooks.db` degraded logging) and after `git_com
 non-blocking `WARN tag-audit` hints for shared critical tags before commit). Manual tags (`simplex files tag`)
 survive all syncs; optional on-demand headless LLM summaries/tags (`simplex files summarize`, via `headless_llm.py`,
 gated under rule 320 in `rule_guard.py`) survive syncs until a file's content hash changes. `simplex doctor`
-monitors freshness and audit health via `check_file_index` (WARN when missing/stale, FAIL on fail hits or
-unclassified files) and checks `database/file_index.db` in `check_db_integrity` when present.
+monitors freshness and audit health via `check_file_index` (WARN when missing, stale, or unclassified; FAIL on
+fail hits) and checks `database/file_index.db` in `check_db_integrity` when present.
 
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
 SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): project-agnostic

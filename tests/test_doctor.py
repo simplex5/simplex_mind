@@ -2237,21 +2237,30 @@ def test_file_index_check_states(tmp_path):
     assert "1 stale" in res["detail"]
     assert "simplex files sync" in res["remedy"]
 
-    # 5. FAIL on fail-severity audit hit
+    # 5. FAIL on fail-severity audit hit in a fresh DB (remedy names both audit and sync)
     bad_hit_root = _file_index_repo(tmp_path / "fail_hit", include_fail_hit=True)
     file_index.sync_index(bad_hit_root)
     res = doctor.check_file_index(bad_hit_root)
     assert res["level"] == doctor.FAIL
     assert "1 fail hit(s)" in res["detail"]
     assert "simplex files audit" in res["remedy"]
+    assert "simplex files sync" in res["remedy"]
 
-    # 6. FAIL on unclassified file
+    # Fixing the fail violation on disk immediately flips check_file_index to WARN (stale)
+    (bad_hit_root / "src" / "app.py").write_text("'''App module.'''\nx = 'fixed'\n", encoding="utf-8")
+    res_fixed = doctor.check_file_index(bad_hit_root)
+    assert res_fixed["level"] == doctor.WARN
+    assert "1 stale" in res_fixed["detail"]
+    assert "simplex files sync" in res_fixed["remedy"]
+
+    # 6. WARN (not FAIL) on unclassified-only file in a fresh DB (matches check_repo_consistency)
     unclass_root = _file_index_repo(tmp_path / "unclass", include_unclassified=True)
     file_index.sync_index(unclass_root)
     res = doctor.check_file_index(unclass_root)
-    assert res["level"] == doctor.FAIL
+    assert res["level"] == doctor.WARN
     assert "1 unclassified file(s)" in res["detail"]
     assert "simplex files audit" in res["remedy"]
+    assert "simplex files sync" in res["remedy"]
 
 
 def test_db_integrity_checks_file_index_db_when_present(tmp_path):

@@ -574,8 +574,8 @@ def check_repo_consistency(root: Path) -> dict:
 
 def check_file_index(root: Path) -> dict:
     """Per-file SQLite index DB health (SIMP-D1-326): OK when no consistency config
-    exists or database/file_index.db is fresh and clean; WARN when missing or stale;
-    FAIL on fail-severity audit hits or unclassified files in the index."""
+    exists or database/file_index.db is fresh and clean; WARN when missing, stale,
+    or holding unclassified files; FAIL on fail-severity audit hits in a fresh index."""
     name = "file index"
     if not (root / "docs" / "repo_consistency.yaml").is_file():
         return _result(name, OK, "no consistency config")
@@ -600,7 +600,13 @@ def check_file_index(root: Path) -> dict:
             parts.append(f"{health['unclassified_count']} unclassified file(s)")
         if health["warn_hits"]:
             parts.append(f"{health['warn_hits']} warn hit(s)")
-        return _result(name, FAIL, "; ".join(parts) or "index unhealthy", "run: simplex files audit")
+        level = FAIL if health["fail_hits"] > 0 else WARN
+        return _result(
+            name,
+            level,
+            "; ".join(parts) or "index unhealthy",
+            "run: simplex files audit && simplex files sync",
+        )
     if status == "stale":
         parts = []
         if health["missing_paths"]:
