@@ -456,6 +456,59 @@ def _consistency_warnings(
     return lines
 
 
+def _file_index_warnings(staged_paths: list[str]) -> list[str]:
+    """Non-blocking WARN tag-audit hints from `database/file_index.db` for staged
+    files sharing critical tags with other tracked files (SIMP-D1-326). Never
+    blocks a commit; fails open on error."""
+    if not staged_paths or not (_PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return []
+    try:
+        try:
+            from . import file_index
+        except ImportError:
+            import file_index
+        related = file_index.related_files_for_paths(_PROJECT_ROOT, staged_paths, max_per_tag=15)
+    except Exception as e:  # fail open: warnings never block commits
+        print(f"[git_commit] [file-index-warn degraded: {type(e).__name__}: {e}]")
+        return []
+    shared_by_tag = (related.get("shared_by_tag") or {}) if isinstance(related, dict) else {}
+    if not shared_by_tag:
+        return []
+    sorted_tags = sorted(
+        ((tag, peers) for tag, peers in shared_by_tag.items() if peers),
+        key=lambda item: (len(item[1]), item[0]),
+    )
+    if not sorted_tags:
+        return []
+    lines: list[str] = []
+    for tag, peers in sorted_tags[:5]:
+        count_str = f"{len(peers)}+" if len(peers) >= 15 else str(len(peers))
+        sample = ", ".join(peers[:3])
+        lines.append(
+            f"WARN tag-audit ({tag}): {count_str} related file(s) (e.g. {sample}) "
+            f"— inspect: simplex files query --tag {tag}"
+        )
+    if len(sorted_tags) > 5:
+        rest = ", ".join(t for t, _ in sorted_tags[5:])
+        lines.append(f"WARN tag-audit: +{len(sorted_tags) - 5} more shared tag(s): {rest}")
+    return lines
+
+
+def _refresh_file_index() -> None:
+    """Post-commit incremental refresh of `database/file_index.db` (SIMP-D1-326).
+    Fails open so a commit that already succeeded never fails."""
+    if not (_PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return
+    try:
+        try:
+            from . import file_index
+        except ImportError:
+            import file_index
+        file_index.sync_index(_PROJECT_ROOT)
+    except Exception as e:  # fail open: commit already succeeded
+        print(f"[git_commit] [file-index-sync degraded: {type(e).__name__}: {e}]")
+
+
 def _staged_added_lines() -> list[tuple[str, int, str]]:
     """(path, line number in the new file, text) for every added line of the
     staged change. Removed lines never count."""
@@ -657,9 +710,12 @@ def cmd_commit(args: argparse.Namespace) -> None:
             print(f"[git_commit] {lead}{FILE_GATE_EXITS}", file=sys.stderr)
         sys.exit(1)
 
-    # Repo consistency warnings (SIMP-D1-325, SIMP-M-D1-408): warn only, never block.
+    # Repo consistency & file-index tag warnings (SIMP-D1-325, SIMP-D1-326): warn only, never block.
     if staged_out:
-        for warn_line in _consistency_warnings(_staged_paths(), _staged_added_lines()):
+        staged_paths = _staged_paths()
+        for warn_line in _consistency_warnings(staged_paths, _staged_added_lines()):
+            print(f"[git_commit] {warn_line}")
+        for warn_line in _file_index_warnings(staged_paths):
             print(f"[git_commit] {warn_line}")
 
     result = _git("commit", "-m", args.message, check=False)
@@ -667,6 +723,7 @@ def cmd_commit(args: argparse.Namespace) -> None:
         # Extract short summary from git output
         first_line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
         print(f"[git_commit] Committed: {first_line}")
+        _refresh_file_index()
     else:
         msg = result.stdout.strip() or result.stderr.strip()
         if "nothing to commit" in msg or "nothing added to commit" in msg:

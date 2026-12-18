@@ -387,6 +387,7 @@ chains:
     description: "Headless LLM backend changes should update PRIVACY.md and rules 320/420"
     when_changed:
       - "src/utils/agent_skills/headless_llm.py"
+      - "src/utils/agent_skills/file_index.py"
       - "src/utils/agent_skills/memory/distiller.py"
       - "src/utils/agent_skills/memory/recall_eval.py"
       - "src/utils/agent_skills/agent_bench.py"

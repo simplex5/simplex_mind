@@ -100,6 +100,9 @@ TRIGGERS = [
     ("Bash", {"command": "simplex bench --list-tasks"}, "docs/rules/320-memory-upkeep.md"),
     ("Bash", {"command": "simplex memory eval sample"}, "docs/rules/320-memory-upkeep.md"),
     ("Bash", {"command": "simplex project db status"}, "docs/rules/320-memory-upkeep.md"),
+    ("Bash", {"command": "simplex files summarize --dry-run"}, "docs/rules/320-memory-upkeep.md"),
+    ("Bash", {"command": "python src/utils/agent_skills/file_index.py summarize --limit 5"},
+     "docs/rules/320-memory-upkeep.md"),
     ("Monitor", {"command": "python memory/memory_sweep.py"}, "docs/rules/320-memory-upkeep.md"),
     ("Bash", {"command": "simplex project use demo"}, "docs/rules/120-projects.md"),
     ("Bash", {"command": "simplex project add demo --path /x --prefix DEM"}, "docs/rules/120-projects.md"),
@@ -434,3 +437,19 @@ def test_unread_rule_files_is_the_hooks_own_decision(env):
     env.read("docs/rules/420-delegated-work.md")
     assert rule_guard.unread_rule_files("s1", "Agent", launch) == []
     assert env.run(launch, tool_name="Agent") == (0, None)
+
+
+@pytest.mark.parametrize("command", [
+    "simplex files sync",
+    "simplex files sync --force --json",
+    "simplex files query --tag claude-ref",
+    "simplex files tag a.py --add x",
+    "python src/utils/agent_skills/file_index.py sync",
+    "venv/bin/python src/utils/agent_skills/file_index.py query --tag claude-ref",
+    "venv/Scripts/python.exe src/utils/agent_skills/file_index.py tag a.py --add x",
+    "git add src/utils/agent_skills/file_index.py",
+    'git commit -m "simplex files summarize --dry-run"',
+])
+def test_file_index_local_commands_run_free(env, command):
+    """SIMP-D1-326: sync, query, and tag are local/free and never trigger rule 320 or 640."""
+    assert env.sh(command) == (0, None)

@@ -2193,3 +2193,84 @@ def test_hook_cli_help_is_cli_agnostic(capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert "within the hook-text limit" in out
     assert "Claude Code" not in out
+
+
+# ── SIMP-D1-326: SessionStart incremental file_index.db refresh ──────────────
+
+def _write_minimal_consistency_yaml(root):
+    import yaml
+
+    (root / "docs").mkdir(exist_ok=True)
+    cfg = {
+        "version": 1,
+        "roles": [
+            {"name": "docs", "audience": "internal", "patterns": ["docs/**"]},
+            {"name": "other", "audience": "internal", "patterns": ["**"]},
+        ],
+        "rules": [],
+        "chains": [],
+        "critical_terms": [
+            {"tag": "claude", "pattern": "claude", "ignore_case": True, "match_path": True},
+        ],
+    }
+    (root / "docs" / "repo_consistency.yaml").write_text(
+        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
+    )
+
+
+def test_session_start_hook_refreshes_file_index_db(isolated_digest, monkeypatch, capsys):
+    _write_minimal_consistency_yaml(isolated_digest)
+    db_path = isolated_digest / "database" / "file_index.db"
+    assert not db_path.exists()
+
+    raw = _json.dumps({"session_id": "s-idx-1", "hook_event_name": "SessionStart", "source": "startup"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    envelope = _json.loads(capsys.readouterr().out)
+    assert envelope["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert db_path.is_file()
+
+
+def test_plain_digest_does_not_call_file_index_sync(isolated_digest, monkeypatch, capsys):
+    import file_index
+
+    _write_minimal_consistency_yaml(isolated_digest)
+    called = []
+    monkeypatch.setattr(file_index, "sync_index", lambda *a, **k: called.append((a, k)))
+    capsys.readouterr()
+    session_digest.main([])
+    out = capsys.readouterr().out
+    assert "# Session Digest" in out
+    assert called == []
+
+
+def test_session_start_hook_file_index_failure_fails_open_and_logs_degraded(isolated_digest, monkeypatch, capsys):
+    import sqlite3
+    import file_index
+    from memory import hook_state
+
+    _write_minimal_consistency_yaml(isolated_digest)
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(file_index, "sync_index", boom)
+    raw = _json.dumps({"session_id": "s-idx-fail", "hook_event_name": "SessionStart", "source": "startup"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    envelope = _json.loads(capsys.readouterr().out)
+    assert envelope["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+
+    con = sqlite3.connect(hook_state.DB_PATH)
+    try:
+        rows = con.execute(
+            "SELECT outcome, reason FROM hook_events "
+            "WHERE hook = 'session_digest' AND session_id = 's-idx-fail' AND check_name = 'file_index'"
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(rows) == 1
+    assert rows[0][0] == "degraded"
+    assert "RuntimeError: boom" in rows[0][1]

@@ -572,6 +572,55 @@ def check_repo_consistency(root: Path) -> dict:
     return _result(name, OK, f"{report['total_files']} tracked files classified, 0 violations")
 
 
+def check_file_index(root: Path) -> dict:
+    """Per-file SQLite index DB health (SIMP-D1-326): OK when no consistency config
+    exists or database/file_index.db is fresh and clean; WARN when missing or stale;
+    FAIL on fail-severity audit hits or unclassified files in the index."""
+    name = "file index"
+    if not (root / "docs" / "repo_consistency.yaml").is_file():
+        return _result(name, OK, "no consistency config")
+    try:
+        from . import file_index
+    except ImportError:
+        import file_index
+    health = file_index.index_health(root)
+    status = health["status"]
+    if status == "missing":
+        return _result(
+            name,
+            WARN,
+            f"database/file_index.db not built yet ({health['tracked_count']} tracked files)",
+            "run: simplex files sync",
+        )
+    if status == "unhealthy":
+        parts = []
+        if health["fail_hits"]:
+            parts.append(f"{health['fail_hits']} fail hit(s)")
+        if health["unclassified_count"]:
+            parts.append(f"{health['unclassified_count']} unclassified file(s)")
+        if health["warn_hits"]:
+            parts.append(f"{health['warn_hits']} warn hit(s)")
+        return _result(name, FAIL, "; ".join(parts) or "index unhealthy", "run: simplex files audit")
+    if status == "stale":
+        parts = []
+        if health["missing_paths"]:
+            parts.append(f"{len(health['missing_paths'])} missing")
+        if health["extra_paths"]:
+            parts.append(f"{len(health['extra_paths'])} extra")
+        if health["stale_count"]:
+            parts.append(f"{health['stale_count']} stale")
+        if health["config_stale"]:
+            parts.append("config changed")
+        return _result(name, WARN, "; ".join(parts) or "index out of date", "run: simplex files sync")
+    return _result(
+        name,
+        OK,
+        f"{health['indexed_count']} tracked files indexed, "
+        f"{health['tag_count']} tag rows ({health['manual_tag_count']} manual), "
+        f"{health['llm_summary_count']} LLM summaries",
+    )
+
+
 def _memory_sweep_ran(root: Path) -> bool:
     """True when the weekly memory sweep, which runs the file sweep, has a
     last_run (check_memory_sweep reports its own state and errors)."""
@@ -672,6 +721,7 @@ def check_db_integrity(root: Path) -> dict:
         root / "database" / "tickets.db",
         root / "database" / "conversation_history.db",
         root / "database" / "hooks.db",
+        root / "database" / "file_index.db",
     ]
     issues, checked = [], 0
     for db in dbs:
@@ -1738,6 +1788,7 @@ CHECKS = [
     check_memory_sweep,
     check_file_sweep,
     check_repo_consistency,
+    check_file_index,
     check_venv,
     check_hooks,
     check_rule_index,

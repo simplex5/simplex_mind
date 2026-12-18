@@ -219,7 +219,9 @@ RULES = (
         (_simplex("distill"), ()), (_script("distiller"), ()),
         (_simplex("bench"), ()), (_script("agent_bench"), ()),
         (_simplex("memory eval"), ()), (_script("recall_eval"), ()),
-        (_simplex("project db"), ()))},
+        (_simplex("project db"), ()),
+        (_simplex("files summarize"), ()),
+        (_script("file_index"), (_word("summarize"),)))},
     {"id": "120", "file": "docs/rules/120-projects.md", "commands": (
         (_simplex("project use"), ()), (_simplex("project add"), ()), (_simplex("project clean"), ()))},
     {"id": "410", "file": "docs/rules/410-checklists.md", "commands": (

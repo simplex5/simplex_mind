@@ -54,6 +54,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── tickets.db                     ← the brain's SIMP tickets (a project's are in <project>/database/tickets.db)
 │   ├── conversation_history.db        ← conversation transcripts and token usage
 │   ├── hooks.db                       ← hook state, event log, verification evidence, agent launch log (runtime, git-ignored)
+│   ├── file_index.db                  ← local per-file SQLite index of tracked files, roles, summaries, critical-word tags, chains, and audit hits (git-ignored)
 │   ├── file_keep.json                 ← the file sweep's folder rules, runtime paths and keep entries (committed; rule 640)
 │   ├── file_sweep_state.json          ← the file sweep's queue, last run and machine-local keeps (git-ignored)
 │   ├── backups/                       ← `simplex backup` snapshots (git-ignored)
@@ -67,6 +68,8 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── project_relay/                 ← the project hook relay: claude_code.py is the hook entry, generated.py reads database/generated.json
     ├── pixelbrowse.py                 ← the pixelbrowse skill's runner: pixelshot with a browser found on every OS
     ├── file_sweep.py                  ← `simplex files`: which files nothing uses, the weekly queue, the archive mover (rule 640)
+    ├── repo_consistency.py            ← `simplex files roles|chains|audit`: tracked-file roles, consistency rules, and file-chain couplings (`docs/repo_consistency.yaml`)
+    ├── file_index.py                  ← `simplex files sync|query|tag|summarize`: per-file SQLite index DB (`database/file_index.db`), deterministic auto-tagging/summaries, and on-demand LLM summarization
     ├── evidence_capture.py            ← PostToolUse hook: edits, test, lint and build runs, commits, rule-file reads → hooks.db
     ├── verification_stop.py           ← Stop hook: [verify-gate] when code edits outlive the last passing test run
     ├── doctor_stop.py                 ← Stop hook: [doctor: healthy, N warnings] or [doctor: DEGRADED - ...] after every reply with no project active, and after a brain edit in a project session

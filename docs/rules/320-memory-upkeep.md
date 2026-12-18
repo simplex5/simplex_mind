@@ -22,6 +22,13 @@ Run each only when the user asks.
   prints the estimate and calls nothing; `sample`, `pool` and `report` make no model call. Everything it
   writes (copies of the user's messages, pools, judge runs, the report page) goes to
   `database/memory/eval/`: git-ignored, never cleaned automatically (PRIVACY.md).
+- **`simplex files summarize`** runs headless LLM summarization over selected files in
+  `database/file_index.db` via `headless_llm.py` (`--backend auto|claude|agy|hermes|codex`,
+  `SIMPLEX_HEADLESS_BACKEND`, or `headless_backend` in `database/config.json`), storing richer LLM
+  summaries and semantic tags that survive incremental syncs until a file's content hash changes. It is
+  strictly manual/on-demand (never run by hooks or cron); `--dry-run` previews eligible files without
+  calling a model or mutating the DB, and `--limit` caps files per run (default 10). `simplex files
+  sync`, `query`, and `tag` are local and free.
 
 ## Retire sweep
 
