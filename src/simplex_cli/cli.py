@@ -425,7 +425,7 @@ def _project_use(args: list) -> int:
             print(f"OK generated for {name}{counts}")
     elif already:
         print(f"OK active_project already {name}"
-              + (f"; generated files refreshed{counts} — start a new session (/clear or a fresh claude) "
+              + (f"; generated files refreshed{counts} — start a new session (/clear or a fresh session) "
                  "for them to take effect" if has_manifest else ""))
         _switch_tab(project_resolver, name, name)
     else:
@@ -434,7 +434,7 @@ def _project_use(args: list) -> int:
             print(f"OK generated for {name}{counts}")
     if not has_manifest and before.get("project") == name and _had_outputs(before):
         # its manifest is gone, so use() removed what it generated earlier
-        print(f"OK removed the generated files of {name} — start a new session (/clear or a fresh claude)")
+        print(f"OK removed the generated files of {name} — start a new session (/clear or a fresh session)")
     if not has_manifest:
         print(f"OK {name} has no manifest ({DEFAULT_MANIFEST}): nothing to generate")
     branch = project_resolver._get_current_branch()
@@ -571,9 +571,9 @@ def _project_list() -> int:
     # Two labelled lines (SIMP-D2-213): the machine setting and this tab's own project can
     # differ since a tab keeps its project across /clear (SIMP-D2-211).
     if not setting:
-        print("active_project: none (branch mode) - the setting: a new claude starts on it")
+        print("active_project: none (branch mode) - the setting: a new session starts on it")
     elif project_resolver.is_valid_project_name(setting):
-        print(f"active_project: {setting} - the setting: a new claude starts on it")
+        print(f"active_project: {setting} - the setting: a new session starts on it")
     else:
         print(f"active_project: {setting} (ignored: not a registered project or not a slug)")
     active = project_resolver.get_active_project()
@@ -868,7 +868,7 @@ def _project_add(args: list) -> int:
             out.append(f"git -C {where} add {' '.join(shlex.quote(f) for f in wrote)} && "
                        f"git -C {where} commit -m \"{_ADD_COMMIT_MESSAGE}\"")
     out.append(f"Next: simplex project use {name} (inside a session: ! simplex project use {name}, then /clear; "
-               "or start a fresh claude after it)")
+               "or start a fresh session after it)")
     for line in out:
         print(line)
     return 0

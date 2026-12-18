@@ -819,11 +819,16 @@ def test_readiness_checks_run_after_the_generation_record():
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    """A fake home folder: Path.home() points into tmp_path."""
+    """A fake home folder: Path.home() and user-home env vars point into tmp_path."""
     from pathlib import Path
     fake = tmp_path / "home"
     fake.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake))
+    monkeypatch.setenv("HOME", str(fake))
+    monkeypatch.setenv("USERPROFILE", str(fake))
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delenv("HERMES_DATA_DIR_SUFFIX", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(fake / "AppData" / "Local"))
     return fake
 
 
@@ -964,8 +969,14 @@ def test_project_manifest_warns_on_every_missing_need(fake_repo, fake_projects, 
     (fake_projects["proj_dir"] / "simplex-systems.md").unlink()
     res = doctor.check_project_manifest(root)
     assert (res["level"], res["detail"]) == (
-        doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills (+1 more)")
-    assert res["remedy"] == "install the skill kit into ~/.claude/skills/kit"
+        doctor.WARN,
+        "alpha - required skill kit not found in user skills "
+        "(~/.claude/skills, ~/.hermes/skills, ~/.gemini/antigravity-cli/skills) (+1 more)",
+    )
+    assert res["remedy"] == (
+        "install the skill kit into your AI CLI's skills folder "
+        "(e.g. ~/.claude/skills/kit, ~/.hermes/skills/kit, or ~/.gemini/antigravity-cli/skills/kit)"
+    )
 
 
 def test_project_manifest_required_skill_needs_its_skill_md(fake_repo, fake_projects, home, monkeypatch):
@@ -974,7 +985,52 @@ def test_project_manifest_required_skill_needs_its_skill_md(fake_repo, fake_proj
     _full_project(fake_projects, home, monkeypatch)
     (home / ".claude" / "skills" / "kit" / "SKILL.md").unlink()
     res = doctor.check_project_manifest(root)
-    assert (res["level"], res["detail"]) == (doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills")
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN,
+        "alpha - required skill kit not found in user skills "
+        "(~/.claude/skills, ~/.hermes/skills, ~/.gemini/antigravity-cli/skills)",
+    )
+
+
+@pytest.mark.parametrize("location", ["hermes-top", "hermes-category", "antigravity"])
+def test_project_manifest_accepts_required_skill_in_hermes_or_antigravity(
+        fake_repo, fake_projects, home, monkeypatch, location):
+    """SIMP-D1-330: requires.skills passes when installed only under Hermes (top-level or
+    one category folder deep) or Antigravity CLI, with ~/.claude/skills absent."""
+    import shutil
+    import sys
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    shutil.rmtree(home / ".claude" / "skills")
+    if location == "hermes-top":
+        target = doctor._hermes_skills_dir() / "kit"
+        if sys.platform != "win32":
+            assert doctor._hermes_skills_dir() == home / ".hermes" / "skills"
+    elif location == "hermes-category":
+        target = doctor._hermes_skills_dir() / "productivity" / "kit"
+    else:
+        target = home / ".gemini" / "antigravity-cli" / "skills" / "kit"
+    target.mkdir(parents=True)
+    # Folder without SKILL.md is still missing
+    assert doctor.check_project_manifest(root)["level"] == doctor.WARN
+    (target / "SKILL.md").write_text("x\n", encoding="utf-8")
+    res = doctor.check_project_manifest(root)
+    assert res["level"] == doctor.OK
+
+
+def test_project_manifest_accepts_required_skill_under_custom_hermes_home(
+        fake_repo, fake_projects, home, tmp_path, monkeypatch):
+    """SIMP-D1-330: requires.skills respects an explicit HERMES_HOME override."""
+    import shutil
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    shutil.rmtree(home / ".claude" / "skills")
+    custom = tmp_path / "custom-hermes"
+    (custom / "skills" / "productivity" / "kit").mkdir(parents=True)
+    (custom / "skills" / "productivity" / "kit" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(custom))
+    res = doctor.check_project_manifest(root)
+    assert res["level"] == doctor.OK
 
 
 def test_project_manifest_warns_when_the_project_python_is_gone(fake_repo, fake_projects, home, monkeypatch):
@@ -1054,12 +1110,13 @@ def test_project_manifest_compares_the_relays_program_path(fake_repo, fake_proje
     res = doctor.check_project_manifest(root)
     assert (res["level"], res["detail"]) == (
         doctor.WARN, f"alpha - relay resolved {program} to {other}, doctor to {resolved}")
-    assert res["remedy"] == f"make {program} resolve to one path on Claude Code's PATH and the shell's"
+    assert res["remedy"] == f"make {program} resolve to one path on the agent hook's PATH and the shell's"
     why = f"program {program} not found on the hook's PATH"
     _relay_row(root, monkeypatch, "stop/prog", f"project=alpha path={why}: could not start: {why}")
     res = doctor.check_project_manifest(root)
     assert (res["level"], res["detail"]) == (
         doctor.WARN, f"alpha - relay could not start {program} ({why}), doctor finds {resolved}")
+    assert res["remedy"] == f"put {program} on the agent hook's PATH"
 
 
 # check_brain_python

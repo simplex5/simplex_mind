@@ -380,7 +380,7 @@ def test_other_projects_agent_is_refused_and_logged(env, projects):
     assert out["systemMessage"] == text
     assert text in _reason(out)
     assert ("start a session in beta: run `simplex project use beta` in this session, then /clear (or start a "
-            "fresh claude).") in _reason(out)
+            "fresh session).") in _reason(out)
     (row,) = env.launches()
     assert (row["agent_type"], row["outcome"], row["reason"]) == ("beta--builder", "refused", "other-project")
     assert (row["model"], row["effort"]) == ("opus", "high")

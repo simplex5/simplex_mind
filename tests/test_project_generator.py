@@ -69,6 +69,11 @@ def gen(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setattr(generator, "BRAIN_ROOT", brain)
     monkeypatch.setattr(generator, "HOME", home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delenv("HERMES_DATA_DIR_SUFFIX", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     dirs = {name: tmp_path / f"proj_{name}" for name in ("alpha", "beta", "shared", "gamma")}
     for d in dirs.values():
         d.mkdir()
@@ -808,6 +813,45 @@ def test_a_required_skill_folder_without_skill_md_is_missing(gen):
     """SIMP-D2-184: a skill is a folder holding SKILL.md; an empty folder is not one."""
     (gen["home"] / ".claude/skills/vendor-skill").mkdir(parents=True)
     assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")
+
+
+@pytest.mark.parametrize("location", ["hermes-top", "hermes-category", "antigravity"])
+def test_required_skill_installed_in_hermes_or_antigravity_clears_warning(gen, location):
+    """SIMP-D1-330: simplex project use accepts required skills installed only under
+    Hermes (top-level or one category folder deep) or Antigravity CLI."""
+    import sys
+    if location == "hermes-top":
+        target = generator.hermes_skills_dir() / "vendor-skill"
+        if sys.platform != "win32":
+            assert generator.hermes_skills_dir() == gen["home"] / ".hermes" / "skills"
+    elif location == "hermes-category":
+        target = generator.hermes_skills_dir() / "productivity" / "vendor-skill"
+    else:
+        target = gen["home"] / ".gemini" / "antigravity-cli" / "skills" / "vendor-skill"
+    target.mkdir(parents=True)
+    # Empty folder without SKILL.md still warns
+    assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")
+    (target / "SKILL.md").write_text("x\n", encoding="utf-8")
+    assert "WARN required skill vendor-skill not found" not in _use(gen, "alpha")
+
+
+def test_required_skill_respects_custom_hermes_home_and_monkeypatched_home(gen, tmp_path, monkeypatch):
+    """SIMP-D1-330: respects HERMES_HOME override and generator.HOME monkeypatching."""
+    custom = tmp_path / "custom-hermes"
+    (custom / "skills" / "productivity" / "vendor-skill").mkdir(parents=True)
+    (custom / "skills" / "productivity" / "vendor-skill" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(custom))
+    assert "WARN required skill vendor-skill not found" not in _use(gen, "alpha")
+
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    other_home = tmp_path / "other-home"
+    monkeypatch.setattr(generator, "HOME", other_home)
+    other_hermes = generator.hermes_skills_dir()
+    assert other_home in other_hermes.parents
+    assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")
+    (other_hermes / "vendor-skill").mkdir(parents=True)
+    (other_hermes / "vendor-skill" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    assert "WARN required skill vendor-skill not found" not in _use(gen, "alpha")
 
 
 # ── C12a (SIMP-D1-131): side by side, shared entries, v1 records, the lock, the exclude block ──

@@ -957,7 +957,7 @@ def _relay_path(root: Path, project: str, checks):
 
     Accepted limit: the caller judges a failed relay start from the logged
     path's shape (not absolute = the reason it could not start). A relative
-    folder on Claude Code's PATH can therefore read as "could not start", and a
+    folder on the agent hook's PATH can therefore read as "could not start", and a
     launch that found the program but then failed reads OK."""
     db = root / "database" / "hooks.db"
     if not checks or not db.exists():
@@ -988,6 +988,18 @@ def _relay_path(root: Path, project: str, checks):
 def _manifest_file(project: dict) -> str:
     named = project.get("manifest")
     return str(Path(str(project.get("path", ""))).expanduser() / (named or "simplex.yaml"))
+
+
+def _hermes_skills_dir() -> Path:
+    """Hermes's user skills folder ($HERMES_HOME/skills, else platform default)."""
+    from project_relay import generator
+    return generator.hermes_skills_dir(home=Path.home())
+
+
+def _required_skill_installed(skill: str) -> bool:
+    """True when `skill`'s SKILL.md exists under Claude Code, Hermes, or Antigravity user skills."""
+    from project_relay import generator
+    return generator.required_skill_installed(skill, home=Path.home())
 
 
 def check_project_manifest(root: Path) -> dict:
@@ -1039,14 +1051,19 @@ def check_project_manifest(root: Path) -> dict:
         last = _relay_path(root, setting, checks)
         if last and not os.path.isabs(last):       # path= then holds why it could not start
             problems.append((f"relay could not start {program} ({last}), doctor finds {resolved}",
-                             f"put {program} on Claude Code's PATH"))
+                             f"put {program} on the agent hook's PATH"))
         elif last and os.path.normcase(last) != os.path.normcase(resolved):
             problems.append((f"relay resolved {program} to {last}, doctor to {resolved}",
-                             f"make {program} resolve to one path on Claude Code's PATH and the shell's"))
+                             f"make {program} resolve to one path on the agent hook's PATH and the shell's"))
     for skill in spec.requires.skills:
-        if not (Path.home() / ".claude" / "skills" / skill / "SKILL.md").is_file():     # SIMP-D2-184
-            problems.append((f"required skill {skill} not found in ~/.claude/skills",
-                             f"install the skill {skill} into ~/.claude/skills/{skill}"))
+        if not _required_skill_installed(skill):     # SIMP-D2-184, SIMP-D1-330
+            problems.append((
+                f"required skill {skill} not found in user skills "
+                "(~/.claude/skills, ~/.hermes/skills, ~/.gemini/antigravity-cli/skills)",
+                f"install the skill {skill} into your AI CLI's skills folder "
+                f"(e.g. ~/.claude/skills/{skill}, ~/.hermes/skills/{skill}, or "
+                f"~/.gemini/antigravity-cli/skills/{skill})",
+            ))
     for program in spec.requires.programs:
         if not shutil.which(program):
             problems.append((f"required program {program} not found on PATH", f"install {program}"))

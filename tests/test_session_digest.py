@@ -1101,7 +1101,7 @@ def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_size
     ctx = out["hookSpecificOutput"]["additionalContext"]
     shown = animal_sized.as_posix()
     assert session_digest.hook_text_len(ctx) <= session_digest.HOOK_TEXT_BUDGET
-    directive = (f"[ref-file: {shown} — 434 lines, not injected: too large for Claude Code's "
+    directive = (f"[ref-file: {shown} — 434 lines, not injected: too large for the "
                  f"10,000-character hook limit] Read the whole file now with the Read tool, before "
                  f"anything else, and follow it for the rest of the session; these are the active "
                  f"project's standing instructions. The protocol gate repeats this demand on every "
@@ -2184,3 +2184,12 @@ def test_a_failed_hermes_record_write_is_traced_as_such(setting_env, monkeypatch
     _hermes_hook(monkeypatch, capsys, "h-8")
     assert hook_state.read_hermes_record("h-8") == ("none", {})
     assert _trace_rows("h-8")[-1][1].endswith("why=hermes-record-write-failed")
+
+
+def test_hook_cli_help_is_cli_agnostic(capsys):
+    with pytest.raises(SystemExit) as exc:
+        session_digest.main(["--help"])
+    assert exc.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "within the hook-text limit" in out
+    assert "Claude Code" not in out

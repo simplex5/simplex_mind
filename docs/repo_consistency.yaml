@@ -263,6 +263,20 @@ rules:
     roles:
       - office-app
 
+  - id: runtime-prompts-cli-agnostic
+    description: "Onboarding, CLI, hook, and doctor prompts must stay CLI-agnostic (SIMP-D1-330)"
+    severity: warn
+    pattern: "restart Claude Code|tell Claude|fresh claude|a new claude|Claude Code's 10,000-character hook limit|Claude Code's PATH"
+    ignore_case: false
+    skip_comments: true
+    paths:
+      - "scripts/bootstrap.sh"
+      - "src/simplex_cli/cli.py"
+      - "src/utils/agent_skills/doctor.py"
+      - "src/utils/agent_skills/agent_guard.py"
+      - "src/utils/agent_skills/memory/session_digest.py"
+      - "src/utils/agent_skills/memory/protocol_gate.py"
+
 chains:
   - id: instruction-mirrors
     description: "AGENTS.md and CLAUDE.md mirror standing brain instructions"

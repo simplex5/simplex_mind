@@ -583,6 +583,56 @@ def _norm(path: str) -> str:
     return path.casefold() if _WINDOWS else path
 
 
+def hermes_skills_dir(home: Optional[Path] = None) -> Path:
+    """Hermes's user skills folder ($HERMES_HOME/skills, else platform default).
+
+    When `home` is given (including `generator.HOME` monkeypatched in tests) and
+    `HERMES_HOME` is unset, resolve the platform default relative to `home` when
+    it differs from `Path.home()` so host `~/.hermes/skills` cannot leak.
+    """
+    explicit_home = HOME if home is None else home
+    try:
+        try:
+            from hermes_bridge.hermes_home import hermes_home
+        except ImportError:
+            from ..hermes_bridge.hermes_home import hermes_home
+        try:
+            current_home = Path.home()
+        except Exception:
+            current_home = None
+        if not os.environ.get("HERMES_HOME", "").strip() and current_home is not None and explicit_home != current_home:
+            suffix = os.environ.get("HERMES_DATA_DIR_SUFFIX", "")
+            if _WINDOWS:
+                return explicit_home / "AppData" / "Local" / ("hermes" + suffix) / "skills"
+            return explicit_home / (".hermes" + suffix) / "skills"
+        return hermes_home() / "skills"
+    except Exception:
+        return explicit_home / ".hermes" / "skills"
+
+
+def required_skill_installed(skill: str, home: Optional[Path] = None) -> bool:
+    """True when `skill`'s SKILL.md exists under Claude Code, Hermes, or Antigravity user skills."""
+    base = HOME if home is None else home
+    if (base / ".claude" / "skills" / skill / "SKILL.md").is_file():
+        return True
+    if (base / ".gemini" / "antigravity-cli" / "skills" / skill / "SKILL.md").is_file():
+        return True
+    hermes_skills = hermes_skills_dir(home=base)
+    if (hermes_skills / skill / "SKILL.md").is_file():
+        return True
+    try:
+        entries = list(hermes_skills.iterdir()) if hermes_skills.is_dir() else []
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if entry.is_dir() and (entry / skill / "SKILL.md").is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _warnings(spec, plan: _Plan) -> None:
     """Ruling 9: a same-named server in Claude Code's local scope for this
     folder, a required skill or program that is not there. Never edits."""
@@ -598,7 +648,7 @@ def _warnings(spec, plan: _Plan) -> None:
             plan.warnings.append(f"WARN MCP server {server.name} is also registered in Claude Code's local scope "
                                  f"for this folder; remove it there: claude mcp remove --scope local {server.name}")
     for name in spec.requires.skills:
-        if not (HOME / ".claude" / "skills" / name / "SKILL.md").is_file():     # a skill holds SKILL.md (SIMP-D2-184)
+        if not required_skill_installed(name):     # a skill holds SKILL.md (SIMP-D2-184, SIMP-D1-330)
             plan.warnings.append(f"WARN required skill {name} not found")
     for name in spec.requires.programs:
         if not shutil.which(name):

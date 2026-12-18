@@ -185,7 +185,7 @@ def test_branch_drift_fires_every_prompt_while_drifted(gate_env, on_branch):
     on_branch("other-branch")
     rc, out = gate_env.run("bd1")
     # SIMP-D2-160: the marker carries the remedy and the risk, not only the condition
-    assert ("[branch-drift: session started on alpha-branch, now on other-branch — restart Claude Code,"
+    assert ("[branch-drift: session started on alpha-branch, now on other-branch — start a new session,"
             " or tickets and memory may be filed under the wrong project]") in out["systemMessage"]
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "BRANCH DRIFT" in ctx and "alpha-branch" in ctx and "other-branch" in ctx
@@ -908,12 +908,12 @@ def test_setting_drift_fires_every_prompt_for_each_mismatch(gate_env, fake_proje
         rc, out = gate_env.run("sd1")
         assert rc == 0
         assert (f"[setting-drift: session started with {start or 'no project'}, setting now "
-                f"{live or 'none'} — start a new session (/clear or a fresh claude; a resumed session "
+                f"{live or 'none'} — start a new session (/clear or a fresh session; a resumed session "
                 f"keeps its project)]") in out["systemMessage"]
         assert "setting_drift" in out["systemMessage"] and "setting-invalid" not in out["systemMessage"]
         ctx = out["hookSpecificOutput"]["additionalContext"]
         assert "SETTING DRIFT" in ctx and ("Start a new session to pick up the new setting (/clear or a "
-                                           "fresh claude; a resumed session keeps its project).") in ctx
+                                           "fresh session; a resumed session keeps its project).") in ctx
         assert "Restart Claude Code" not in ctx
         if start:
             assert f"keep routing tickets and memory to this session's project '{start}'" in ctx
@@ -965,7 +965,7 @@ def test_stamp_and_invalid_setting_is_drift_to_none_plus_invalid_once(gate_env):
     project_resolver.set_active_setting("gone")
     rc, out = gate_env.run("si3")
     drift = ("[setting-drift: session started with alpha, setting now none — start a new session "
-             "(/clear or a fresh claude; a resumed session keeps its project)]")
+             "(/clear or a fresh session; a resumed session keeps its project)]")
     assert drift in out["systemMessage"] and INVALID_MARKER in out["systemMessage"]
     assert hook_state.get_state("protocol_gate", "si3")["setting_drift"] == ["alpha", None, "setting"]
     rc, out = gate_env.run("si3")
@@ -985,7 +985,7 @@ def test_branch_drift_in_setting_mode_says_routing_stays_with_the_stamp(gate_env
     assert "BRANCH DRIFT" in ctx and "route by the CURRENT" not in ctx
     assert ("Ticket and memory routing stays with this session's project 'alpha', but the brain "
             "code that runs changed with the checkout") in ctx
-    assert "Return to 'alpha-branch', or start a new session (/clear or a fresh claude;" in ctx
+    assert "Return to 'alpha-branch', or start a new session (/clear or a fresh session;" in ctx
     assert ("[branch-drift: session started on alpha-branch, now on other-branch — start a new session;"
             " tickets and memory stay with this session's project alpha]") in out["systemMessage"]
     assert "filed under the wrong project" not in out["systemMessage"]
@@ -1004,7 +1004,7 @@ def test_branch_drift_wording_unchanged_in_branch_mode(gate_env, on_branch):
         "'alpha-branch', or start a new session on 'other-branch'. Until then pass explicit "
         "--target/--scope on every write and expect recall to differ.") in ctx
     assert "setting-drift" not in out["systemMessage"]
-    assert (" [branch-drift: session started on alpha-branch, now on other-branch — restart Claude Code,"
+    assert (" [branch-drift: session started on alpha-branch, now on other-branch — start a new session,"
             " or tickets and memory may be filed under the wrong project]") in out["systemMessage"]
 
 
@@ -1039,7 +1039,7 @@ def test_an_unread_ref_file_is_demanded_on_every_prompt(gate_env):
         assert rc == 0
         assert out["systemMessage"].startswith("[protocol-gate: ref_unread]")
         assert f"[ref-file-unread: {REF_UNREAD_PATH}]" in out["systemMessage"]
-        assert (f"- REF FILE NOT READ: {REF_UNREAD_PATH} (434 lines) was too large for Claude Code's "
+        assert (f"- REF FILE NOT READ: {REF_UNREAD_PATH} (434 lines) was too large for the "
                 f"10,000-character hook limit, so it was not injected at session start. Read the whole "
                 f"file now with the Read tool, before anything else, and follow it for the rest of the "
                 f"session.") in out["hookSpecificOutput"]["additionalContext"]

@@ -695,3 +695,63 @@ def test_doctor_check_repo_consistency_parses_config_once(tmp_path, monkeypatch)
     res = doctor.check_repo_consistency(tmp_path)
     assert res["level"] == doctor.OK
     assert calls == 1
+
+
+def test_repo_runtime_prompts_cli_agnostic_flags_banned_phrases_and_is_clean_on_repo(tmp_path):
+    cfg = rc.load_config(REPO_ROOT)
+    assert rc.audit(REPO_ROOT, rule_id="runtime-prompts-cli-agnostic")["hits"] == []
+
+    _write(
+        tmp_path,
+        "scripts/bootstrap.sh",
+        'echo "Next: restart Claude Code in this folder"\n'
+        'echo "To add a project, tell Claude its path"\n'
+        '# comment: restart Claude Code and tell Claude\n',
+    )
+    _write(
+        tmp_path,
+        "src/simplex_cli/cli.py",
+        'print("start a fresh claude")\n'
+        'print("the setting: a new claude starts on it")\n'
+        '# a new claude comment\n',
+    )
+    _write(
+        tmp_path,
+        "src/utils/agent_skills/doctor.py",
+        'msg = "put tool on Claude Code\'s PATH"\n',
+    )
+    _write(
+        tmp_path,
+        "src/utils/agent_skills/agent_guard.py",
+        'msg = "then /clear (or start a fresh claude)."\n',
+    )
+    _write(
+        tmp_path,
+        "src/utils/agent_skills/memory/session_digest.py",
+        'SHORTENED = "fit Claude Code\'s 10,000-character hook limit"\n',
+    )
+    _write(
+        tmp_path,
+        "src/utils/agent_skills/memory/protocol_gate.py",
+        'msg = "branch-drift — restart Claude Code"\n',
+    )
+    # Out-of-scope Claude-specific translator stays untouched by this rule
+    _write(
+        tmp_path,
+        "src/utils/agent_skills/project_relay/claude_code.py",
+        'CUT_NOTE = "cut to fit Claude Code\'s 10,000-character hook limit"\n',
+    )
+
+    files = rc.tracked_files(tmp_path)
+    file_roles, _ = rc.classify_files(files, cfg)
+    hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="runtime-prompts-cli-agnostic")
+    assert sorted((h["path"], h["line"], h["severity"]) for h in hits) == [
+        ("scripts/bootstrap.sh", 1, "warn"),
+        ("scripts/bootstrap.sh", 2, "warn"),
+        ("src/simplex_cli/cli.py", 1, "warn"),
+        ("src/simplex_cli/cli.py", 2, "warn"),
+        ("src/utils/agent_skills/agent_guard.py", 1, "warn"),
+        ("src/utils/agent_skills/doctor.py", 1, "warn"),
+        ("src/utils/agent_skills/memory/protocol_gate.py", 1, "warn"),
+        ("src/utils/agent_skills/memory/session_digest.py", 1, "warn"),
+    ]

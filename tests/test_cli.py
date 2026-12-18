@@ -361,7 +361,7 @@ def test_project_use_of_the_active_project_regenerates(fake_projects, on_branch,
     assert cli.main(["project", "use", "alpha"]) == 0
     assert capsys.readouterr().out == ("OK active_project already alpha; generated files refreshed: "
                                        "1 agent(s), 0 skill(s), 0 MCP server(s), 0 plugin(s) — start a new "
-                                       "session (/clear or a fresh claude) for them to take effect\n" + OUTSIDE)
+                                       "session (/clear or a fresh session) for them to take effect\n" + OUTSIDE)
     assert "name: alpha--builder" in _agent().read_text(encoding="utf-8")
     assert _config().read_bytes() == config
 
@@ -379,7 +379,7 @@ def test_project_use_after_the_manifest_is_gone_says_its_files_were_removed(fake
     assert cli.main(["project", "use", "alpha"]) == 0
     assert capsys.readouterr().out == (
         "OK active_project already alpha\n" + OUTSIDE +
-        "OK removed the generated files of alpha — start a new session (/clear or a fresh claude)\n" + NO_MANIFEST)
+        "OK removed the generated files of alpha — start a new session (/clear or a fresh session)\n" + NO_MANIFEST)
     assert not _agent().exists()
     assert cli.main(["project", "use", "alpha"]) == 0          # nothing left to remove: no such line
     assert capsys.readouterr().out == "OK active_project already alpha\n" + OUTSIDE + NO_MANIFEST
@@ -411,7 +411,7 @@ def test_project_use_with_an_unreadable_record_afterwards_never_says_no_manifest
                           "(unreadable: OSError); …); the counts are unavailable\n")
     if already:
         assert out.endswith("OK active_project already alpha; generated files refreshed — start a new session "
-                            "(/clear or a fresh claude) for them to take effect\n" + OUTSIDE)
+                            "(/clear or a fresh session) for them to take effect\n" + OUTSIDE)
     else:
         assert out.endswith(OUTSIDE + "OK generated for alpha\n")
     assert _agent().is_file()
@@ -636,7 +636,7 @@ def test_project_list_marks_active(fake_projects, on_branch, capsys):
     assert "* alpha" in out
     assert "simplex_mind" in out
     lines = out.splitlines()
-    assert lines[0] == "active_project: none (branch mode) - the setting: a new claude starts on it"
+    assert lines[0] == "active_project: none (branch mode) - the setting: a new session starts on it"
     assert lines[1] == "* = this tab's project: alpha"
 
 
@@ -645,7 +645,7 @@ def test_project_list_header_names_the_setting_and_stars_it(fake_projects, on_br
     project_resolver.set_active_setting("alpha")
     assert cli.main(["project", "list"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "active_project: alpha - the setting: a new claude starts on it"
+    assert lines[0] == "active_project: alpha - the setting: a new session starts on it"
     assert lines[1] == "* = this tab's project: alpha"
     assert any(line.startswith("* alpha") for line in lines[2:])
 
@@ -659,7 +659,7 @@ def test_project_list_labels_a_tab_whose_project_differs_from_the_setting(
                         lambda *a, **k: {"name": "simplex_mind"})
     assert cli.main(["project", "list"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "active_project: alpha - the setting: a new claude starts on it"
+    assert lines[0] == "active_project: alpha - the setting: a new session starts on it"
     assert lines[1] == "* = this tab's project: simplex_mind"
     starred = [line for line in lines[2:] if line.startswith("*")]
     assert len(starred) == 1 and starred[0].startswith("* simplex_mind")
@@ -753,7 +753,7 @@ def test_project_add_appends_a_branchless_entry_keeping_every_other_byte(add_env
         f"OK wrote {gamma / 'database' / 'tickets.db'}\n"
         f"WARN {gamma} is not a git repo\n"
         "Next: simplex project use gamma (inside a session: ! simplex project use gamma, then /clear; or start "
-        "a fresh claude after it)\n")
+        "a fresh session after it)\n")
 
 
 def test_project_add_creates_the_project_files(add_env, no_checkout, capsys):
@@ -881,7 +881,7 @@ def test_project_add_in_a_git_repo_names_the_commit_and_the_missing_ignore(add_e
     assert (f"git -C {where} add AGENTS.md.ref simplex-systems.md && "
             f"git -C {where} commit -m \"docs: simplex_mind project files\"\n") in out
     assert out.endswith("Next: simplex project use gamma (inside a session: ! simplex project use gamma, then "
-                        "/clear; or start a fresh claude after it)\n")
+                        "/clear; or start a fresh session after it)\n")
 
 
 def test_project_add_in_a_repo_that_ignores_database_names_only_the_files_it_wrote(add_env, no_checkout, capsys):

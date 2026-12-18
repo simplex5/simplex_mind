@@ -265,7 +265,7 @@ if [ $rc -eq 0 ]; then
 else
     echo "simplex_mind setup finished, but the health check above reports a FAIL — fix that line first."
 fi
-echo "Next: restart Claude Code in this folder so the hooks and the venv take effect."
-echo "      To add a project, tell Claude its path (see SETUP.md \"Add a project\"); for a project"
+echo "Next: restart your AI CLI in this folder so the hooks and the venv take effect."
+echo "      To add a project, tell the agent its path (see SETUP.md \"Add a project\"); for a project"
 echo "      already in use on another machine, see SETUP.md \"Use an existing project on this machine\"."
 exit $rc

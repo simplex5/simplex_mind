@@ -29,7 +29,7 @@ Fifteen checks per prompt, read-only on every protocol database:
    (prompt-cache law forbids re-injecting it), so demand a re-read once.
    When the file was too large to inject (5b), the demand says so instead.
 5b. Ref file unread (SIMP-D2-176) — SessionStart left the ref file out
-   because it was too large for Claude Code's 10,000-character hook limit
+   because it was too large for the 10,000-character hook limit
    (hooks.db REF_FILE_HOOK mode 'read') and evidence capture has recorded no
    whole Read of it yet -> demand the read EVERY prompt, with a
    `[ref-file-unread: …]` marker. A new SessionStart (a compaction included)
@@ -483,7 +483,7 @@ def check_ref_unread(session_id: str, state: dict) -> str:
         )
     return (
         f"- REF FILE NOT READ: {ref.get('path')} ({ref.get('lines')} lines) was too large for "
-        f"Claude Code's 10,000-character hook limit, so it was not injected at session start. "
+        f"the 10,000-character hook limit, so it was not injected at session start. "
         f"Read the whole file now with the Read tool, before anything else, and follow it for "
         f"the rest of the session."
     )
@@ -528,7 +528,7 @@ def check_branch_drift(state: dict, stamped: str = None, hermes: bool = False) -
             f"session's project '{stamped}', but the brain code that runs changed with the "
             f"checkout, while your context (and any subagent definitions loaded at launch) belong "
             f"to '{start_branch}'. Return to '{start_branch}', or start a new session (/clear or a "
-            f"fresh claude; a resumed session keeps its project and its starting branch)."
+            f"fresh session; a resumed session keeps its project and its starting branch)."
         )
     return (
         f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
@@ -593,7 +593,7 @@ def check_setting_drift(state: dict, stamped: str = None, process_key: str = Non
         f"- SETTING DRIFT: the active_project setting changed after this session started "
         f"(started with {start or 'no project'}, setting now {live or 'none'}). The session's "
         f"context (its ref file, its agents) belongs to its start. {routing} Start a new "
-        f"session to pick up the new setting (/clear or a fresh claude; a resumed session "
+        f"session to pick up the new setting (/clear or a fresh session; a resumed session "
         f"keeps its project)."
     )
 
@@ -1194,7 +1194,7 @@ def main() -> int:
                     f" tickets and memory stay with this session's project {stamped}]")
             else:
                 out["systemMessage"] += (
-                    f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
+                    f" [branch-drift: session started on {a}, now on {b} — start a new session,"
                     f" or tickets and memory may be filed under the wrong project]")
         if any(n == "setting_drift" for n, _ in demands):
             a, b, by = (list(state.get("setting_drift") or []) + [None, None, None])[:3]
@@ -1203,7 +1203,7 @@ def main() -> int:
             else:
                 out["systemMessage"] += (
                     f" [setting-drift: session started with {a or 'no project'}, setting now"
-                    f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
+                    f" {b or 'none'} — start a new session (/clear or a fresh session; a resumed"
                     f" session keeps its project)]")
         if any(n == "setting_invalid" for n, _ in demands):
             out["systemMessage"] += (

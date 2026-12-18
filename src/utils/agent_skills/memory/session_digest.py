@@ -1157,7 +1157,7 @@ def render(include_ref: bool = True):
 # Claude Code's 10,000-character cap on a hook string (SIMP-D2-176): the
 # limit, the budget and the length rule live in _common, shared with the
 # project hook relay.
-SHORTENED_LINE = ("(digest shortened to fit Claude Code's 10,000-character hook limit — "
+SHORTENED_LINE = ("(digest shortened to fit the 10,000-character hook limit — "
                   "run `simplex digest` to see all of it)")
 # What gives way, in order, when the hook text is over budget: a _compose
 # keyword and the _collect list it cuts.
@@ -1170,8 +1170,8 @@ SHRINK_ORDER = (("awaiting", lambda d: d["tickets"].get("pending_user") or []),
 
 def ref_read_directive(path: Path, lines: int) -> str:
     """The line that replaces an oversized ref file near the digest's top."""
-    return (f"[ref-file: {path.as_posix()} — {lines} lines, not injected: too large for Claude "
-            f"Code's 10,000-character hook limit] Read the whole file now with the Read tool, "
+    return (f"[ref-file: {path.as_posix()} — {lines} lines, not injected: too large for the "
+            f"10,000-character hook limit] Read the whole file now with the Read tool, "
             f"before anything else, and follow it for the rest of the session; these are the "
             f"active project's standing instructions. The protocol gate repeats this demand on "
             f"every prompt until the read is recorded.")
@@ -1493,7 +1493,7 @@ def main(argv=None):
     ap.add_argument('--hook', action='store_true',
                     help='SessionStart hook mode: JSON envelope with additionalContext + a '
                          'visible systemMessage (the Latest tickets greeting, the ref-file '
-                         'marker last), within Claude Code\'s hook-text limit (plain text otherwise)')
+                         'marker last), within the hook-text limit (plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
         global _hook_data, _session_source, _stamp_why

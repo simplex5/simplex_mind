@@ -34,7 +34,7 @@ projects:
 - A tab (one running Claude Code) keeps its project across `/clear` and a compaction. It is recognised
   by `CLAUDE_PID`, which Claude Code does not document; without it a `/clear` takes the setting, and the
   SessionStart row in hooks.db says `pid=missing`.
-- A fresh `claude` starts on the last project switched to; a resumed session keeps its own.
+- A fresh session (in Claude Code or Antigravity CLI) starts on the last project switched to; a resumed session keeps its own.
 - On `master` or `develop` with no setting, no project is active.
 - A Hermes session keeps its own project: a record in hooks.db keyed on its `HERMES_SESSION_ID`, never
   the shared setting. A new Hermes session starts with no project; a delegated child follows its parent's
