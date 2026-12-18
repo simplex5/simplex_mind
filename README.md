@@ -58,7 +58,7 @@ the model's context window:
 
 - **One external brain repo, isolated projects:** `simplex_mind` sits beside your project repos
   and never touches their git history. Each registered project keeps one agent-agnostic ref file
-  (`CLAUDE.md.ref`), an optional `simplex.yaml` manifest (custom agents, skills, hooks, and MCP
+  (`AGENTS.md.ref`, or legacy `CLAUDE.md.ref`), an optional `simplex.yaml` manifest (custom agents, skills, hooks, and MCP
   servers), and its own `<project>/database/tickets.db` and `memory.db`. Separate Claude Code
   tabs and Hermes sessions each track their own active project independently.
 - **Bounded, just-in-time context:** at session start, a hook injects a capped digest (latest
@@ -129,7 +129,7 @@ the model's context window:
 ├── simplex_archive/              ← files the file sweep moved out of the brain (a plain folder: never a repo, never uploaded)
 │
 ├── my-project/                   ← a project: its own repo, branches freely
-│   ├── CLAUDE.md.ref             ← its one instruction file, read by every agent
+│   ├── AGENTS.md.ref             ← its one instruction file, read by every agent
 │   ├── simplex-systems.md        ← its systems inventory
 │   ├── simplex.yaml              ← optional manifest: its own agents, skills, hooks, MCP servers
 │   └── database/                 ← its tickets.db and memory.db
@@ -309,8 +309,9 @@ leaves every other line alone: transcript ingest every 5 minutes and the weekly 
 
 Full agent-guided flow: [SETUP.md#add-a-project](SETUP.md#add-a-project).
 
-1. Register it: `simplex project add <name> --path <dir> --prefix <PFX>` (add
-   `--ref-file <file>` when the ref file is not `CLAUDE.md.ref`). This writes the local
+1. Register it: `simplex project add <name> --path <dir> --prefix <PFX>` (default ref file
+   `AGENTS.md.ref`; an existing `CLAUDE.md.ref` is kept automatically, or pass `--ref-file <file>`
+   for another name). This writes the local
    `projects.yaml` entry and creates the ref file, `simplex-systems.md` and the ticket database
    in the project's folder when missing. It makes no brain branch and no commit.
 2. Fill in the ref file with the project's facts. Add a `simplex.yaml` only when the project

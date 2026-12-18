@@ -248,7 +248,8 @@ line names a project that still has a second one.
 
 **Step 3 — Register it** (writes the local `projects.yaml` entry with no `branch:`, and creates the ref file,
 `simplex-systems.md` and the project's ticket database in its folder when they are missing; it never makes a brain
-branch and never commits). `--ref-file` names the ref file when it is not `CLAUDE.md.ref`; a path starting with `~` is
+branch and never commits). `--ref-file` names the ref file when it is not `AGENTS.md.ref` (an existing `CLAUDE.md.ref`
+in the folder is detected and kept automatically); a path starting with `~` is
 kept as typed, any other is written absolute:
 
 ```bash
@@ -276,8 +277,8 @@ Systems the project ships go in its `simplex-systems.md`, which the digest reads
 
 **A computer that already has memories in the combined file** (before SIMP-D1-180): run `simplex memory split` once to see the plan, then `simplex memory split --apply`; run `simplex memory split` before pulling a commit_db project on that computer. When that project's store has already arrived through a pull, the split merges this computer's memories of that project into it (the table says `merged`). A project with `commit_db: true`: after cloning it, run `simplex project db setup <name> --apply` on this computer.
 
-**Step 7 — Fill in the ref file** (`<project>/CLAUDE.md.ref`, or the name `--ref-file` gave; step 3 wrote a
-template; `ref_file` names it).
+**Step 7 — Fill in the ref file** (`<project>/AGENTS.md.ref`, or the name `--ref-file` / auto-detected legacy
+`CLAUDE.md.ref` gave; step 3 wrote a template; `ref_file` names it).
 
 > **Write it agent-agnostic.** `ref_file` is a single key, so this one file is read by *every*
 > agent: Antigravity CLI, Codex, Cursor, Windsurf, Hermes, Claude Code. The name is conventional,
@@ -319,7 +320,8 @@ new session's digest shows `Project: my-project` and `[ref-file: … injected �
 
 For a project already on the project layer elsewhere (its repo holds its ref file and `simplex-systems.md`, maybe a
 `simplex.yaml`): clone its repo, then run step 3 with its path, its **existing** prefix and, when its ref file is not
-`CLAUDE.md.ref`, `--ref-file <its ref file>` (the files there are kept; only the entry and a ticket database are
+`AGENTS.md.ref` or `CLAUDE.md.ref`, `--ref-file <its ref file>` (existing `AGENTS.md.ref` and `CLAUDE.md.ref` files are
+detected and kept automatically; only the entry and a ticket database are
 added), then step 10. Its tickets on other machines stay in their own databases; ticket ids carry the machine's
 segment, so they never collide.
 

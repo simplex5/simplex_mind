@@ -587,6 +587,8 @@ def _project_list() -> int:
 _PREFIX_RE = re.compile(r"[A-Z]{3,5}")            # whole prefix (fullmatch)
 _PROJECTS_KEY_RE = re.compile(r"projects:(?P<rest>[^\r\n]*)")
 _ADD_COMMIT_MESSAGE = "docs: simplex_mind project files"
+_DEFAULT_REF_FILE = "AGENTS.md.ref"
+_LEGACY_REF_FILE = "CLAUDE.md.ref"
 _REF_TEMPLATE = """\
 # {name}: project reference
 
@@ -752,7 +754,10 @@ def _project_add(args: list) -> int:
     parser.add_argument("name", help="the project's name, a slug")
     parser.add_argument("--path", required=True, help="the project's folder (an existing directory)")
     parser.add_argument("--prefix", required=True, help="its ticket prefix, 3 to 5 uppercase letters")
-    parser.add_argument("--ref-file", default="CLAUDE.md.ref", help="its ref file's name (default CLAUDE.md.ref)")
+    parser.add_argument(
+        "--ref-file", default=None,
+        help=f"its ref file's name (default {_DEFAULT_REF_FILE}; keeps existing {_LEGACY_REF_FILE})",
+    )
     try:
         opts = parser.parse_args(args)
     except SystemExit as e:
@@ -765,6 +770,14 @@ def _project_add(args: list) -> int:
     # where a relative path would name the brain's own files (SIMP-D1-139).
     if not given_path.startswith("~"):
         given_path = os.path.abspath(given_path)
+    if ref is None:
+        probe_folder = Path(given_path).expanduser()
+        if (probe_folder.is_dir()
+                and not (probe_folder / _DEFAULT_REF_FILE).exists()
+                and (probe_folder / _LEGACY_REF_FILE).exists()):
+            ref = _LEGACY_REF_FILE
+        else:
+            ref = _DEFAULT_REF_FILE
     yaml_path = project_resolver._PROJECTS_YAML
     errors = _add_refusals(project_resolver, name, given_path, prefix, ref)
     before = None
