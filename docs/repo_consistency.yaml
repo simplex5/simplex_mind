@@ -374,9 +374,10 @@ chains:
     symmetric: true
 
   - id: consistency-config
-    description: "Changes to repo_consistency.py should update docs/repo_consistency.yaml and rule 610"
+    description: "Changes to repo_consistency.py or file_index.py should update docs/repo_consistency.yaml and rule 610"
     when_changed:
       - "src/utils/agent_skills/repo_consistency.py"
+      - "src/utils/agent_skills/file_index.py"
     check_also:
       - "docs/repo_consistency.yaml"
       - "docs/rules/610-cli.md"
@@ -394,3 +395,142 @@ chains:
       - "docs/rules/320-memory-upkeep.md"
       - "docs/rules/420-delegated-work.md"
     symmetric: false
+
+critical_terms:
+  - tag: claude
+    pattern: "claude"
+    ignore_case: true
+    match_path: true
+    description: "Claude Code runtime, instructions, hooks, adapters, or references"
+
+  - tag: claude-ref
+    pattern: "CLAUDE\\.md\\.ref"
+    ignore_case: true
+    match_path: true
+    description: "Legacy CLAUDE.md.ref project reference filename or mentions"
+
+  - tag: agents-ref
+    pattern: "AGENTS\\.md\\.ref"
+    ignore_case: true
+    match_path: true
+    description: "CLI-agnostic AGENTS.md.ref project reference filename or mentions"
+
+  - tag: hermes
+    pattern: "hermes"
+    ignore_case: true
+    match_path: true
+    description: "Hermes Agent runtime, bridge, hooks, skills, or state references"
+
+  - tag: antigravity
+    pattern: "antigravity|\\bagy\\b|agy_|\\.agents/"
+    ignore_case: true
+    match_path: true
+    description: "Antigravity CLI runtime, hooks, statusline, and .agents/ mirror"
+
+  - tag: codex
+    pattern: "\\bcodex\\b"
+    ignore_case: true
+    match_path: true
+    description: "Codex CLI runtime or headless backend references"
+
+  - tag: headless-cli
+    pattern: "headless_llm|headless[_ -](?:cli|backend|llm)|claude\\s+-p|agy\\s+-p|hermes\\s+chat.*--oneshot"
+    ignore_case: true
+    match_path: true
+    description: "Configurable headless LLM CLI invocation layer and spending tools"
+
+  - tag: mcp
+    pattern: "\\.mcp\\.json|\\bmcp\\b|mcp__"
+    ignore_case: true
+    match_path: true
+    description: "MCP server definitions, tool names, or permission configuration"
+
+  - tag: hook
+    pattern: "hooks?\\.json|hooks\\.db|PreToolUse|PostToolUse|SessionStart|UserPromptSubmit|hook_state|protocol_gate|antigravity_hooks"
+    ignore_case: true
+    match_path: true
+    description: "Lifecycle hooks, hook state DB, and runtime hook adapters"
+
+  - tag: database
+    pattern: "database/|\\.db\\b|connect_db|sqlite3?"
+    ignore_case: true
+    match_path: true
+    description: "Local SQLite databases, migrations, and database paths"
+
+  - tag: sqlite
+    pattern: "sqlite3?|connect_db|journal_mode"
+    ignore_case: true
+    match_path: true
+    description: "SQLite connection helpers, WAL mode, and schema management"
+
+  - tag: dashboard
+    pattern: "dashboard"
+    ignore_case: true
+    match_path: true
+    description: "Browser dashboard UI, HTTP server, launcher, and browser extension"
+
+  - tag: office
+    pattern: "agent_office|simplex office|(?:^|/)office/"
+    ignore_case: true
+    match_path: true
+    description: "Agent Office visual monitor and transcript watcher"
+
+  - tag: statusline
+    pattern: "statusline"
+    ignore_case: true
+    match_path: true
+    description: "Statusline scripts and TUI status widgets"
+
+  - tag: checklist
+    pattern: "checklist"
+    ignore_case: true
+    match_path: true
+    description: "Manual-test checklist authoring, audit, marks, and completion"
+
+  - tag: subagent
+    pattern: "subagent|implementer-[sml]|code-reviewer-[sml]|delegated-work|agent_guard"
+    ignore_case: true
+    match_path: true
+    description: "Subagent delegation, role definitions, and agent guards"
+
+  - tag: privacy
+    pattern: "privacy|private_paths|private_names"
+    ignore_case: true
+    match_path: true
+    description: "Privacy rules, private path guards, and data handling docs"
+
+  - tag: bootstrap
+    pattern: "bootstrap|onboarding_complete|init\\.py"
+    ignore_case: true
+    match_path: true
+    description: "Machine bootstrap, initialization, and onboarding checks"
+
+  - tag: tickets
+    pattern: "tickets\\.db|ticket_create|ticket_update|ticket_list|ticket_read|ticket_merge|ticket_gate|ticket_db"
+    ignore_case: true
+    match_path: true
+    description: "Ticket database, CLI tools, and pre-edit ticket gate"
+
+  - tag: memory
+    pattern: "memory\\.db|memory_write|memory_read|memory_db|memory_recall|hybrid_search|memory_tree|memory_sync|memory_sweep|distiller"
+    ignore_case: true
+    match_path: true
+    description: "Memory database, recall, tree, distiller, and sync tools"
+
+  - tag: config
+    pattern: "config\\.json|projects\\.yaml|simplex\\.yaml"
+    ignore_case: true
+    match_path: true
+    description: "Local machine config, project registry, and project manifests"
+
+  - tag: project-layer
+    pattern: "project_relay|project_resolver|active_project|project-layer|simplex project"
+    ignore_case: true
+    match_path: true
+    description: "Project-layer resolver, generator, changeover, and hook relay"
+
+  - tag: repo-consistency
+    pattern: "repo_consistency|file_index|file_sweep|critical_terms"
+    ignore_case: true
+    match_path: true
+    description: "Repo consistency rules, file sweep, and per-file index DB"

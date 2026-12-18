@@ -61,6 +61,14 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     for mod in (conversation_db, sys.modules.get("conversation_db")):
         if mod is not None:
             monkeypatch.setattr(mod, "DB_PATH", tmp_path / "isolated-conversation_history.db")
+    import file_index
+    for mod in (
+        file_index,
+        sys.modules.get("utils.agent_skills.file_index"),
+        sys.modules.get("src.utils.agent_skills.file_index"),
+    ):
+        if mod is not None:
+            monkeypatch.setattr(mod, "DB_PATH", tmp_path / "isolated-file_index.db")
     monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "isolated-memory.db")
     monkeypatch.setattr(memory_db, "_schema_ready", False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "isolated-hooks.db")

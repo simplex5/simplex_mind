@@ -99,6 +99,10 @@ COMMANDS = {
     ("files", "roles"): ("repo_consistency", ["roles"]),
     ("files", "chains"): ("repo_consistency", ["chains"]),
     ("files", "audit"): ("repo_consistency", ["audit"]),
+    ("files", "sync"): ("file_index", ["sync"]),
+    ("files", "query"): ("file_index", ["query"]),
+    ("files", "tag"): ("file_index", ["tag"]),
+    ("files", "summarize"): ("file_index", ["summarize"]),
 }
 
 
