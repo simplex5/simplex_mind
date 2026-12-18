@@ -214,18 +214,78 @@ def _fake_run(answers, calls):
     return fake
 
 
+def _fake_run_capture(answers, calls):
+    def fake(cmd, cwd, env, stdin_text=None):
+        calls.append({"cmd": cmd, "cwd": cwd, "env": dict(env), "stdin_text": stdin_text})
+        code, stdout, stderr = answers.pop(0)
+        return subprocess.CompletedProcess(cmd, code, stdout, stderr)
+    return fake
+
+
+def _write_agy_hooks(root, session_start_cmd=None):
+    hooks_dir = root / ".agents"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    if session_start_cmd is None:
+        session_start_cmd = (
+            r"..\venv\Scripts\python.exe ..\src\utils\agent_skills\antigravity_hooks.py SessionStart"
+            " || ../venv/bin/python ../src/utils/agent_skills/antigravity_hooks.py SessionStart"
+            r" || py ..\src\utils\agent_skills\antigravity_hooks.py SessionStart"
+            " || python3 ../src/utils/agent_skills/antigravity_hooks.py SessionStart"
+            " || python ../src/utils/agent_skills/antigravity_hooks.py SessionStart"
+        )
+    data = {"simplex-mind": {"SessionStart": [{"type": "command", "command": session_start_cmd, "timeout": 30}]}}
+    (hooks_dir / "hooks.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+_BARE_AGY_OK = json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": "ONBOARDING INCOMPLETE: fresh clone"}}]})
+_BOOT_AGY_OK = json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": "# Session Digest"}}]})
+
+
 @pytest.mark.parametrize("code,text,ok,detail", [
     (1, "[FAIL] onboarding: fresh clone detected", True, ""),
     (0, "RESULT: HEALTHY", False, "doctor exited 0 on a bare checkout"),
     (1, "[FAIL] onboarding: config.json missing", False, "doctor did not say fresh clone")])
 def test_fresh_clone_step_needs_a_nonzero_doctor_that_says_fresh_clone(monkeypatch, tmp_path, code, text,
                                                                        ok, detail):
-    calls = []
+    _write_agy_hooks(tmp_path)
+    calls, cap_calls = [], []
     monkeypatch.setattr(local_ci, "_run", _fake_run([(0, ""), (code, text)], calls))
-    res = local_ci.step_fresh_clone({"clone": tmp_path, "env": {}})
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, _BARE_AGY_OK, "fallback stderr\n")], cap_calls))
+    res = local_ci.step_fresh_clone({"clone": tmp_path, "env": {"PYTHONPATH": "/x", "HERMES_HOME": "/h"}})
     assert (res.ok, res.detail) == (ok, detail)
     assert calls[0][1:] == ["src/utils/agent_skills/memory/session_digest.py", "--hook"]
     assert calls[1][1:] == ["-m", "simplex_cli", "doctor"]
+    assert len(cap_calls) == 1
+    assert cap_calls[0]["cwd"] == tmp_path / ".agents"
+    assert "PYTHONPATH" not in cap_calls[0]["env"]
+    assert cap_calls[0]["env"]["HERMES_HOME"] == "/h"
+
+
+def test_fresh_clone_step_agy_hooks_failures(monkeypatch, tmp_path):
+    # Missing .agents/hooks.json
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "")], []))
+    res = local_ci.step_fresh_clone({"clone": tmp_path, "env": {}})
+    assert not res.ok and ".agents/hooks.json" in res.detail
+
+    # Non-zero exit from agy SessionStart
+    _write_agy_hooks(tmp_path)
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "")], []))
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(1, "", "err")], []))
+    res = local_ci.step_fresh_clone({"clone": tmp_path, "env": {}})
+    assert (res.ok, res.detail) == (False, "agy SessionStart hook failed on bare clone")
+
+    # Invalid JSON / non-dict JSON
+    for bad_stdout in ("not json", "[]"):
+        monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "")], []))
+        monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, bad_stdout, "")], []))
+        res = local_ci.step_fresh_clone({"clone": tmp_path, "env": {}})
+        assert (res.ok, res.detail) == (False, "agy SessionStart hook emitted invalid JSON")
+
+    # Valid JSON missing ONBOARDING INCOMPLETE
+    monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "")], []))
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, "{}", "")], []))
+    res = local_ci.step_fresh_clone({"clone": tmp_path, "env": {}})
+    assert (res.ok, res.detail) == (False, "agy SessionStart hook missed ONBOARDING INCOMPLETE")
 
 
 def _install_command():
@@ -317,10 +377,21 @@ def test_bootstrap_step_is_opt_in(monkeypatch):
 def test_bootstrap_step_runs_the_cloud_job_in_its_own_clone(monkeypatch, tmp_path):
     monkeypatch.setattr(local_ci.platform, "system", lambda: "Linux")
     clone = tmp_path / "bootstrap"
+    _write_agy_hooks(clone)
     monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: dest)
-    calls = []
-    answers = [(0, "")] * 3 + [(0, str(clone / "venv") + "\n"), (0, "# >>> block"), (0, "READINESS: PASS\n")]
+    calls, cap_calls = [], []
+    answers = [
+        (0, ""),
+        (0, ""),
+        (0, ""),
+        (0, str(clone / "venv") + "\n"),
+        (0, str(clone / "venv") + "\n"),
+        (0, "OK 20 Antigravity brain agent(s) in sync\n"),
+        (0, "# >>> block"),
+        (0, "READINESS: PASS\n"),
+    ]
     monkeypatch.setattr(local_ci, "_run", _fake_run(list(answers), calls))
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, _BOOT_AGY_OK, "")], cap_calls))
     ctx = {"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": tmp_path}
     res = local_ci.step_bootstrap(ctx)
     assert res.ok and not res.skipped
@@ -329,9 +400,12 @@ def test_bootstrap_step_runs_the_cloud_job_in_its_own_clone(monkeypatch, tmp_pat
     assert calls[2] == [str(clone / "venv" / "bin" / "python"), "src/utils/agent_skills/doctor.py"]
     assert calls[3] == ["sh", "-c", local_ci._HOOK_INTERPRETER]
     assert "venv/bin/python" in calls[3][2]
-    assert calls[4] == ["bash", "scripts/setup_cron.sh", "--print"]
-    assert calls[5] == ["bash", "scripts/readiness_check.sh"]
-    assert len(calls) == 6
+    assert calls[4] == ["../venv/bin/python", "-c", "import sys, yaml, fastembed; print(sys.prefix)"]
+    assert calls[5] == [str(clone / "venv" / "bin" / "python"), "-m", "simplex_cli", "agents", "sync", "--check"]
+    assert calls[6] == ["bash", "scripts/setup_cron.sh", "--print"]
+    assert calls[7] == ["bash", "scripts/readiness_check.sh"]
+    assert len(calls) == 8
+    assert len(cap_calls) == 1 and cap_calls[0]["cwd"] == clone / ".agents"
     calls.clear()                                            # the hook interpreter is not the venv
     monkeypatch.setattr(local_ci, "_run", _fake_run([(0, "")] * 3 + [(0, "/usr\n")], calls))
     res = local_ci.step_bootstrap(ctx)
@@ -339,6 +413,7 @@ def test_bootstrap_step_runs_the_cloud_job_in_its_own_clone(monkeypatch, tmp_pat
     calls.clear()                                            # the readiness check fails: its verdict line
     answers[-1] = (1, "==> doctor\nREADINESS: FAIL - relay with readiness-demo on\n")
     monkeypatch.setattr(local_ci, "_run", _fake_run(list(answers), calls))
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, _BOOT_AGY_OK, "")], []))
     res = local_ci.step_bootstrap(ctx)
     assert (res.ok, res.detail) == (False, "READINESS: FAIL - relay with readiness-demo on")
     assert "$ readiness_check.sh (exit 1)" in res.output
@@ -349,10 +424,20 @@ def test_bootstrap_step_on_windows_uses_git_bash_and_the_venv_scripts_python(mon
     git_bash = r"C:\Program Files\Git\bin\bash.exe"
     monkeypatch.setattr(local_ci, "_bash", lambda: git_bash)
     clone = tmp_path / "bootstrap"
+    _write_agy_hooks(clone)
     monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: dest)
-    calls = []
-    answers = [(0, "")] * 3 + [(0, str(clone / "venv") + "\r\n"), (0, "READINESS: PASS\r\n")]
+    calls, cap_calls = [], []
+    answers = [
+        (0, ""),
+        (0, ""),
+        (0, ""),
+        (0, str(clone / "venv") + "\r\n"),
+        (0, str(clone / "venv") + "\r\n"),
+        (0, "OK\r\n"),
+        (0, "READINESS: PASS\r\n"),
+    ]
     monkeypatch.setattr(local_ci, "_run", _fake_run(list(answers), calls))
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, _BOOT_AGY_OK, "")], cap_calls))
     res = local_ci.step_bootstrap({"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": tmp_path})
     assert res.ok and not res.skipped
     boot = [git_bash, "scripts/bootstrap.sh", "--machine", "C1", "--no-cron", "--stay-on-branch"]
@@ -360,8 +445,60 @@ def test_bootstrap_step_on_windows_uses_git_bash_and_the_venv_scripts_python(mon
     assert calls[2] == [str(clone / "venv" / "Scripts" / "python.exe"), "src/utils/agent_skills/doctor.py"]
     assert calls[3] == [git_bash, "-c", local_ci._HOOK_INTERPRETER_WINDOWS]
     assert 'venv/Scripts/python.exe"; [ -f "$P" ] || P=py;' in calls[3][2]
-    assert calls[4] == [git_bash, "scripts/readiness_check.sh"]      # no setup_cron.sh --print on Windows
-    assert len(calls) == 5
+    assert calls[4] == ["cmd", "/c", r"..\venv\Scripts\python.exe", "-c",
+                        "import sys, yaml, fastembed; print(sys.prefix)"]
+    assert calls[5] == [str(clone / "venv" / "Scripts" / "python.exe"), "-m", "simplex_cli", "agents", "sync", "--check"]
+    assert calls[6] == [git_bash, "scripts/readiness_check.sh"]      # no setup_cron.sh --print on Windows
+    assert len(calls) == 7
+    assert len(cap_calls) == 1 and cap_calls[0]["cmd"][:2] == ["cmd", "/c"]
+
+
+def test_bootstrap_step_agy_and_agents_sync_failures(monkeypatch, tmp_path):
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Linux")
+    clone = tmp_path / "bootstrap"
+    monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: dest)
+    ctx = {"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": tmp_path}
+    base_ok = [(0, "")] * 3 + [(0, str(clone / "venv") + "\n")]
+
+    # Missing .agents/hooks.json
+    monkeypatch.setattr(local_ci, "_run", _fake_run(list(base_ok), []))
+    res = local_ci.step_bootstrap(ctx)
+    assert (res.ok, res.detail) == (False, ".agents/hooks.json missing")
+
+    # Venv arm after system fallback
+    _write_agy_hooks(clone, "python ../src/utils/agent_skills/antigravity_hooks.py SessionStart || ../venv/bin/python x")
+    monkeypatch.setattr(local_ci, "_run", _fake_run(list(base_ok), []))
+    res = local_ci.step_bootstrap(ctx)
+    assert (res.ok, res.detail) == (False, "agy hooks.json missing venv-first arm")
+
+    # Venv probe returns non-venv prefix
+    _write_agy_hooks(clone)
+    monkeypatch.setattr(local_ci, "_run", _fake_run(list(base_ok) + [(0, "/usr\n")], []))
+    res = local_ci.step_bootstrap(ctx)
+    assert (res.ok, res.detail) == (False, "agy hook interpreter is not the venv")
+
+    # Live SessionStart non-zero exit / invalid JSON / missing Session Digest / still ONBOARDING INCOMPLETE
+    for cap_ans, want in [
+        ((1, "", "err"), "agy SessionStart hook failed after bootstrap"),
+        ((0, "bad-json", ""), "agy SessionStart hook emitted invalid JSON"),
+        ((0, "{}", ""), "agy SessionStart hook missed Session Digest"),
+        ((0, json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": "# Session Digest\nONBOARDING INCOMPLETE"}}]}), ""),
+         "agy SessionStart hook still reports ONBOARDING INCOMPLETE"),
+    ]:
+        monkeypatch.setattr(local_ci, "_run", _fake_run(list(base_ok) + [(0, str(clone / "venv") + "\n")], []))
+        monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([cap_ans], []))
+        res = local_ci.step_bootstrap(ctx)
+        assert (res.ok, res.detail) == (False, want)
+
+    # agents sync --check fails
+    monkeypatch.setattr(
+        local_ci,
+        "_run",
+        _fake_run(list(base_ok) + [(0, str(clone / "venv") + "\n"), (1, "DRIFT\n")], []),
+    )
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, _BOOT_AGY_OK, "")], []))
+    res = local_ci.step_bootstrap(ctx)
+    assert (res.ok, res.detail) == (False, "agents sync --check exit 1")
 
 
 def test_windows_hook_probe_matches_the_settings_hooks():
@@ -487,6 +624,40 @@ def test_steps_run_without_the_sessions_project_and_env_file(repo, monkeypatch):
     assert "ANTIGRAVITY_CONVERSATION_ID" not in seen
     assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[0].endswith("src")
     assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[1] == "/elsewhere"
+
+
+def test_clone_env_and_bootstrap_isolate_hermes_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "host-hermes"))
+    monkeypatch.setenv("HERMES_DATA_DIR_SUFFIX", "_dev")
+    clone = tmp_path / "brain"
+    env = local_ci._clone_env(clone)
+    assert env["HERMES_HOME"] == str(tmp_path / "hermes-home")
+    assert (tmp_path / "hermes-home").is_dir()
+    assert "HERMES_DATA_DIR_SUFFIX" not in env
+
+    custom = tmp_path / "custom-hermes"
+    env2 = local_ci._clone_env(clone, hermes_home=custom)
+    assert env2["HERMES_HOME"] == str(custom) and custom.is_dir()
+
+    monkeypatch.setattr(local_ci.platform, "system", lambda: "Linux")
+    boot_tmp = tmp_path / "boot-tmp"
+    boot_clone = boot_tmp / "bootstrap"
+    _write_agy_hooks(boot_clone)
+    monkeypatch.setattr(local_ci, "clone_at", lambda root, sha, dest: dest)
+    seen_envs = []
+
+    def fake_run(cmd, cwd, env, stdin_text=None):
+        seen_envs.append(dict(env))
+        text = str(boot_clone / "venv") + "\n" if len(seen_envs) in (4, 5) else ""
+        return subprocess.CompletedProcess(cmd, 0, text, None)
+
+    monkeypatch.setattr(local_ci, "_run", fake_run)
+    monkeypatch.setattr(local_ci, "_run_capture", _fake_run_capture([(0, _BOOT_AGY_OK, "")], []))
+    res = local_ci.step_bootstrap({"bootstrap": True, "repo_root": tmp_path, "sha": "abc", "tmp": boot_tmp})
+    assert res.ok
+    assert all(e["HERMES_HOME"] == str(boot_tmp / "hermes-home") for e in seen_envs)
+    assert all("HERMES_DATA_DIR_SUFFIX" not in e for e in seen_envs)
+    assert (boot_tmp / "hermes-home").is_dir()
 
 
 def test_a_temp_folder_that_cannot_be_deleted_is_named_in_a_warn(monkeypatch, tmp_path):

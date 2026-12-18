@@ -813,7 +813,8 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
     assert names[-1] == "check_hermes"               # SIMP-D1-319: optional Hermes wiring check
-    assert len(doctor.CHECKS) == 41   # SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert names[names.index("check_agy_hooks") + 1] == "check_agy_config"
+    assert len(doctor.CHECKS) == 42   # SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 
@@ -1590,6 +1591,60 @@ def test_agy_hooks_states(fake_repo):
     }), encoding="utf-8")
     ok = doctor.check_agy_hooks(root)
     assert ok["level"] == doctor.OK and "antigravity_hooks.py" in ok["detail"]
+
+
+def test_agy_config_states(fake_repo):
+    import json
+    root = fake_repo()
+
+    # Absent on bare repo -> OK
+    bare = doctor.check_agy_config(root)
+    assert bare["level"] == doctor.OK and "not on this branch" in bare["detail"]
+
+    # Trigger active check by creating .agents/ (no skills.json) -> WARN
+    (root / ".agents").mkdir(parents=True, exist_ok=True)
+    missing_skills = doctor.check_agy_config(root)
+    assert missing_skills["level"] == doctor.WARN and ".agents/skills.json missing" in missing_skills["detail"]
+
+    # Invalid JSON -> FAIL
+    skills_file = root / ".agents" / "skills.json"
+    skills_file.write_text("{not valid json", encoding="utf-8")
+    bad_json = doctor.check_agy_config(root)
+    assert bad_json["level"] == doctor.FAIL
+
+    # Missing .claude/skills entry -> FAIL
+    skills_file.write_text(json.dumps({"entries": [{"path": ".other/skills"}]}), encoding="utf-8")
+    missing_entry = doctor.check_agy_config(root)
+    assert missing_entry["level"] == doctor.FAIL and ".claude/skills" in missing_entry["detail"]
+
+    # Valid skills.json + small AGENTS.md without overflow -> OK
+    skills_file.write_text(json.dumps({"entries": [{"path": ".claude/skills"}]}), encoding="utf-8")
+    (root / "AGENTS.md").write_text("# small\n", encoding="utf-8")
+    small_ok = doctor.check_agy_config(root)
+    assert small_ok["level"] == doctor.OK and "no overflow needed" in small_ok["detail"]
+
+    # Large AGENTS.md (> 24,000 bytes) without overflow file -> WARN
+    (root / "AGENTS.md").write_text("x" * 24_001, encoding="utf-8")
+    missing_overflow = doctor.check_agy_config(root)
+    assert missing_overflow["level"] == doctor.WARN and "agents-overflow*.md is missing" in missing_overflow["detail"]
+
+    # Empty overflow file -> FAIL
+    rules_dir = root / ".agents" / "rules"
+    rules_dir.mkdir(parents=True, exist_ok=True)
+    overflow = rules_dir / "agents-overflow.md"
+    overflow.write_text("", encoding="utf-8")
+    empty_overflow = doctor.check_agy_config(root)
+    assert empty_overflow["level"] == doctor.FAIL and "empty" in empty_overflow["detail"]
+
+    # Oversized (> 24,000 bytes) overflow file -> FAIL
+    overflow.write_text("y" * 24_001, encoding="utf-8")
+    big_overflow = doctor.check_agy_config(root)
+    assert big_overflow["level"] == doctor.FAIL and "24001 bytes" in big_overflow["detail"]
+
+    # Valid skills.json + valid overflow chunk -> OK
+    overflow.write_text("# overflow chunk\n", encoding="utf-8")
+    valid_ok = doctor.check_agy_config(root)
+    assert valid_ok["level"] == doctor.OK and "1 overflow rule chunk(s)" in valid_ok["detail"]
 
 
 # check_memory_tree (tree_status: memory_tree.py)

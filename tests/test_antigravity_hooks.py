@@ -517,6 +517,12 @@ def test_repo_agents_hooks_json_schema_and_targets():
             assert entry["type"] == "command"
             assert "antigravity_hooks.py" in entry["command"]
             assert ev in entry["command"]
+            arms = [a.split(None, 1)[0] for a in entry["command"].split("||") if a.strip()]
+            assert r"..\venv\Scripts\python.exe" in arms and "../venv/bin/python" in arms
+            for fb in ("py", "python3", "python"):
+                assert fb in arms
+                assert arms.index(r"..\venv\Scripts\python.exe") < arms.index(fb)
+                assert arms.index("../venv/bin/python") < arms.index(fb)
 
     for ev in ("PreToolUse", "PostToolUse"):
         groups = hooks[ev]
@@ -528,3 +534,34 @@ def test_repo_agents_hooks_json_schema_and_targets():
                 assert entry["type"] == "command"
                 assert "antigravity_hooks.py" in entry["command"]
                 assert ev in entry["command"]
+                arms = [a.split(None, 1)[0] for a in entry["command"].split("||") if a.strip()]
+                assert r"..\venv\Scripts\python.exe" in arms and "../venv/bin/python" in arms
+                for fb in ("py", "python3", "python"):
+                    assert fb in arms
+                    assert arms.index(r"..\venv\Scripts\python.exe") < arms.index(fb)
+                    assert arms.index("../venv/bin/python") < arms.index(fb)
+
+
+def test_repo_agents_hooks_json_bare_clone_live_shell(tmp_path):
+    hooks_data = json.loads((REPO / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+    cmd = hooks_data["simplex-mind"]["SessionStart"][0]["command"]
+    (tmp_path / ".agents").mkdir()
+    script = tmp_path / "src" / "utils" / "agent_skills" / "antigravity_hooks.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        'import json, sys\nprint(json.dumps({"ok": True, "event": sys.argv[1]}))\n',
+        encoding="utf-8",
+    )
+    argv = ["cmd", "/c", cmd] if sys.platform == "win32" else ["sh", "-c", cmd]
+    proc = subprocess.run(
+        argv,
+        cwd=str(tmp_path / ".agents"),
+        input=json.dumps({"conversationId": "bare-test"}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    assert json.loads(proc.stdout.strip()) == {"ok": True, "event": "SessionStart"}

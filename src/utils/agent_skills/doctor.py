@@ -1476,6 +1476,56 @@ def check_agy_hooks(root: Path) -> dict:
     return _result(name, OK, "SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop registered via antigravity_hooks.py")
 
 
+_AGY_RULE_MAX_BYTES = 24_000
+
+
+def check_agy_config(root: Path) -> dict:
+    """Antigravity CLI skills and rule overflow config (SIMP-D2-287):
+    verifies .agents/skills.json (.claude/skills) and .agents/rules/agents-overflow*.md."""
+    name = "agy config"
+    if not (root / ".agents").is_dir() and not (root / "src" / "utils" / "agent_skills" / "antigravity_agents.py").is_file():
+        return _result(name, OK, "Antigravity config not on this branch")
+
+    fails, warns, remedies = [], [], []
+    skills_file = root / ".agents" / "skills.json"
+    if not skills_file.is_file():
+        warns.append(".agents/skills.json missing")
+        remedies.append("restore .agents/skills.json from git")
+    else:
+        try:
+            data = json.loads(skills_file.read_text(encoding="utf-8"))
+            entries = data.get("entries") if isinstance(data, dict) else None
+            if not isinstance(entries, list):
+                fails.append(".agents/skills.json invalid structure (expected object with entries list)")
+                remedies.append("restore .agents/skills.json from git")
+            elif not any(isinstance(e, dict) and e.get("path") == ".claude/skills" for e in entries):
+                fails.append(".agents/skills.json missing .claude/skills entry")
+                remedies.append("restore .agents/skills.json from git")
+        except (OSError, json.JSONDecodeError, ValueError) as e:
+            fails.append(f".agents/skills.json unparseable ({e})")
+            remedies.append("restore .agents/skills.json from git")
+
+    agents_md = root / "AGENTS.md"
+    agents_bytes = agents_md.stat().st_size if agents_md.is_file() else 0
+    rules_dir = root / ".agents" / "rules"
+    overflow_files = sorted(rules_dir.glob("agents-overflow*.md")) if rules_dir.is_dir() else []
+    if agents_bytes > _AGY_RULE_MAX_BYTES and not overflow_files:
+        warns.append(f"AGENTS.md exceeds {_AGY_RULE_MAX_BYTES} bytes but .agents/rules/agents-overflow*.md is missing")
+        remedies.append("run: simplex agents sync")
+    for p in overflow_files:
+        size = p.stat().st_size
+        if size == 0 or size > _AGY_RULE_MAX_BYTES:
+            fails.append(f".agents/rules/{p.name} is {'empty' if size == 0 else f'{size} bytes (> {_AGY_RULE_MAX_BYTES})'}")
+            remedies.append("run: simplex agents sync")
+
+    if fails:
+        return _result(name, FAIL, "; ".join(fails + warns), "; ".join(dict.fromkeys(remedies)))
+    if warns:
+        return _result(name, WARN, "; ".join(warns), "; ".join(dict.fromkeys(remedies)))
+    overflow_desc = f"{len(overflow_files)} overflow rule chunk(s)" if overflow_files else "no overflow needed"
+    return _result(name, OK, f".agents/skills.json (.claude/skills); {overflow_desc}")
+
+
 def _tree_upkeep_state(root: Path) -> dict:
     """The memory tree upkeep's own record (SIMP-D1-147), written by every
     real memory_tree_backfill.maintain run: {"tree_maintain": {at, summary,
@@ -1764,6 +1814,7 @@ CHECKS = [
     check_pixelbrowse,
     check_agy_statusline,
     check_agy_hooks,
+    check_agy_config,
     check_hermes,
 ]
 

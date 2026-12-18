@@ -55,7 +55,8 @@ FAIL_TAIL_LINES = 30
 # A runner has none of these; inherited from the user's shell they would steer the clone's
 # doctor and tests towards the live checkout's projects (SIMP-D1-121).
 _RUNNER_UNSET = ("SIMPLEX_PROJECT", "CLAUDE_ENV_FILE", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID",
-                 "CLAUDE_PID", "SIMPLEX_CI_DIR", "HERMES_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")
+                 "CLAUDE_PID", "SIMPLEX_CI_DIR", "HERMES_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+                 "HERMES_HOME", "HERMES_DATA_DIR_SUFFIX")
 _GH_LOGIN = "run: gh auth login"
 _GH_CHECK = "check: gh auth status, or run: gh auth login"
 API_ERROR_CHARS = 200
@@ -255,8 +256,15 @@ class StepResult:
         self.ok, self.detail, self.output, self.skipped = ok, detail, output, skipped
 
 
-def _clone_env(clone: Path) -> dict:
+def _runner_env(hermes_home: Path) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in _RUNNER_UNSET}
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    env["HERMES_HOME"] = str(hermes_home)
+    return env
+
+
+def _clone_env(clone: Path, hermes_home: Optional[Path] = None) -> dict:
+    env = _runner_env(hermes_home or clone.parent / "hermes-home")
     src = str(clone / "src")
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     return env
@@ -267,6 +275,31 @@ def _run(cmd: List[str], cwd: Path, env: dict, stdin_text: Optional[str] = None)
                           stdin=subprocess.DEVNULL if stdin_text is None else None,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                           encoding="utf-8", errors="replace")
+
+
+def _run_capture(cmd: List[str], cwd: Path, env: dict, stdin_text: Optional[str] = None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=str(cwd), env=env, input=stdin_text if stdin_text is not None else None,
+                          stdin=subprocess.DEVNULL if stdin_text is None else None,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          encoding="utf-8", errors="replace")
+
+
+def _agy_session_start_cmd(clone: Path) -> Tuple[Optional[str], Optional[str]]:
+    hooks_path = clone / ".agents" / "hooks.json"
+    if not hooks_path.is_file():
+        return None, ".agents/hooks.json missing"
+    try:
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+        cmd = data["simplex-mind"]["SessionStart"][0]["command"]
+    except (OSError, json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
+        return None, f".agents/hooks.json SessionStart unreadable ({e})"
+    if not isinstance(cmd, str) or not cmd.strip():
+        return None, ".agents/hooks.json SessionStart command empty"
+    return cmd, None
+
+
+def _shell_cmd(command: str, windows: bool) -> List[str]:
+    return ["cmd", "/c", command] if windows else ["sh", "-c", command]
 
 
 def _last_line(text: str) -> str:
@@ -331,14 +364,41 @@ def step_pytest(ctx: dict) -> StepResult:
 
 def step_fresh_clone(ctx: dict) -> StepResult:
     # The SessionStart hook first, as Claude Code runs it: it creates empty DBs, which must NOT
-    # flip the verdict to "lost config" (SIMP-L3-002). Then doctor must exit non-zero and say
-    # "fresh clone": a bare checkout that doctor calls healthy is degraded state gone invisible.
+    # flip the verdict to "lost config" (SIMP-L3-002). Next exercise the real .agents/hooks.json
+    # SessionStart command without PYTHONPATH (as Antigravity CLI runs on a bare clone). Then
+    # doctor must exit non-zero and say "fresh clone".
     clone, env = ctx["clone"], ctx["env"]
     hook = _run([sys.executable, "src/utils/agent_skills/memory/session_digest.py", "--hook"], clone, env,
                 stdin_text='{"session_id":"local-ci","source":"startup"}')
+    header = f"$ session_digest.py --hook (exit {hook.returncode})\n"
+    agy_cmd, err = _agy_session_start_cmd(clone)
+    if err:
+        return StepResult(False, err, header + err + "\n")
+    agy_env = {k: v for k, v in env.items() if k != "PYTHONPATH"}
+    agy = _run_capture(
+        _shell_cmd(agy_cmd, platform.system() == "Windows"),
+        clone / ".agents",
+        agy_env,
+        stdin_text='{"conversationId":"local-ci"}',
+    )
+    agy_stdout = agy.stdout or ""
+    agy_log = header + f"$ agy SessionStart (exit {agy.returncode})\n{agy_stdout}"
+    if agy.stderr:
+        agy_log += ("" if agy_log.endswith("\n") else "\n") + f"[stderr]\n{agy.stderr}"
+    if agy.returncode != 0:
+        return StepResult(False, "agy SessionStart hook failed on bare clone", agy_log)
+    try:
+        parsed = json.loads(agy_stdout.strip())
+    except json.JSONDecodeError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return StepResult(False, "agy SessionStart hook emitted invalid JSON", agy_log)
+    if "ONBOARDING INCOMPLETE" not in agy_stdout:
+        return StepResult(False, "agy SessionStart hook missed ONBOARDING INCOMPLETE", agy_log)
     doc = _run([sys.executable, "-m", "simplex_cli", "doctor"], clone, env)
-    output = f"$ session_digest.py --hook (exit {hook.returncode})\n$ simplex doctor (exit {doc.returncode})\n" \
-             + doc.stdout
+    if not agy_log.endswith("\n"):
+        agy_log += "\n"
+    output = agy_log + f"$ simplex doctor (exit {doc.returncode})\n" + doc.stdout
     if doc.returncode == 0:
         return StepResult(False, "doctor exited 0 on a bare checkout", output)
     if "fresh clone" not in doc.stdout.lower():
@@ -388,7 +448,7 @@ def step_bootstrap(ctx: dict) -> StepResult:
     if bash is None:   # refused before anything is cloned or run (as agent_bench refuses)
         return StepResult(False, "no Git Bash: set CLAUDE_CODE_GIT_BASH_PATH", NO_GIT_BASH)
     clone = clone_at(ctx["repo_root"], ctx["sha"], ctx["tmp"] / "bootstrap")
-    env = {k: v for k, v in os.environ.items() if k not in _RUNNER_UNSET}
+    env = _runner_env(ctx["tmp"] / "hermes-home")
     python = clone / "venv" / ("Scripts/python.exe" if windows else "bin/python")
     log = []
     stages = [("bootstrap (first run)", [bash, "scripts/bootstrap.sh", "--machine", "C1", "--no-cron",
@@ -407,6 +467,58 @@ def step_bootstrap(ctx: dict) -> StepResult:
     prefix = out.stdout.strip().splitlines()[-1].strip() if out.stdout.strip() else ""
     if out.returncode != 0 or not prefix or not _same_path(prefix, str(clone / "venv")):
         return StepResult(False, "hook interpreter is not the venv", "\n".join(log))
+
+    agy_cmd, err = _agy_session_start_cmd(clone)
+    if err:
+        log.append(f"$ agy hooks.json: {err}")
+        return StepResult(False, err, "\n".join(log))
+    venv_rel = r"..\venv\Scripts\python.exe" if windows else "../venv/bin/python"
+    arms = [a.split(None, 1)[0].strip("\"'") for a in agy_cmd.split("||") if a.strip()]
+    fallbacks = [i for i, a in enumerate(arms) if a in ("py", "python3", "python")]
+    if venv_rel not in arms or (fallbacks and arms.index(venv_rel) >= min(fallbacks)):
+        log.append(f"$ agy hooks.json command: {agy_cmd}")
+        return StepResult(False, "agy hooks.json missing venv-first arm", "\n".join(log))
+    # On Windows, CreateProcess resolves relative argv[0] against the parent's cwd rather than
+    # lpCurrentDirectory, so run the relative interpreter probe via `cmd /c` from .agents/.
+    agy_probe = (
+        ["cmd", "/c", venv_rel, "-c", "import sys, yaml, fastembed; print(sys.prefix)"]
+        if windows
+        else [venv_rel, "-c", "import sys, yaml, fastembed; print(sys.prefix)"]
+    )
+    out = _run(agy_probe, clone / ".agents", env)
+    log.append(f"$ agy hook interpreter (exit {out.returncode})\n{out.stdout}")
+    prefix = out.stdout.strip().splitlines()[-1].strip() if out.stdout.strip() else ""
+    if out.returncode != 0 or not prefix or not _same_path(prefix, str(clone / "venv")):
+        return StepResult(False, "agy hook interpreter is not the venv", "\n".join(log))
+    agy = _run_capture(
+        _shell_cmd(agy_cmd, windows),
+        clone / ".agents",
+        env,
+        stdin_text='{"conversationId":"local-ci-bootstrap"}',
+    )
+    agy_stdout = agy.stdout or ""
+    agy_entry = f"$ agy SessionStart (exit {agy.returncode})\n{agy_stdout}"
+    if agy.stderr:
+        agy_entry += ("" if agy_entry.endswith("\n") else "\n") + f"[stderr]\n{agy.stderr}"
+    log.append(agy_entry)
+    if agy.returncode != 0:
+        return StepResult(False, "agy SessionStart hook failed after bootstrap", "\n".join(log))
+    try:
+        parsed = json.loads(agy_stdout.strip())
+    except json.JSONDecodeError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return StepResult(False, "agy SessionStart hook emitted invalid JSON", "\n".join(log))
+    if "Session Digest" not in agy_stdout:
+        return StepResult(False, "agy SessionStart hook missed Session Digest", "\n".join(log))
+    if "ONBOARDING INCOMPLETE" in agy_stdout:
+        return StepResult(False, "agy SessionStart hook still reports ONBOARDING INCOMPLETE", "\n".join(log))
+
+    out = _run([str(python), "-m", "simplex_cli", "agents", "sync", "--check"], clone, env)
+    log.append(f"$ simplex agents sync --check (exit {out.returncode})\n{out.stdout}")
+    if out.returncode != 0:
+        return StepResult(False, f"agents sync --check exit {out.returncode}", "\n".join(log))
+
     if not windows:
         out = _run([bash, "scripts/setup_cron.sh", "--print"], clone, env)
         log.append(f"$ setup_cron.sh --print (exit {out.returncode})\n{out.stdout}")
