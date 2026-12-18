@@ -273,6 +273,42 @@ def test_registries_are_not_edges_and_missing_entries_fire(tmp_path):
     assert "venv" not in missing                      # a runtime path is not reported
 
 
+def test_repo_consistency_yaml_reached_without_emitting_edges(tmp_path):
+    """SIMP-D1-325: docs/repo_consistency.yaml is reached from repo_consistency.py,
+    but its contents are a no-edges registry so files listed inside it are not
+    marked reached and missing/glob patterns inside it do not fire registry-names-missing."""
+    root = make_repo(tmp_path, {
+        "src/simplex_cli/cli.py": (
+            'COMMANDS = {\n'
+            '    ("a",): ("tool_a", []),\n'
+            '    ("files", "audit"): ("repo_consistency", ["audit"]),\n'
+            '}\n'
+        ),
+        f"{SKILLS}/repo_consistency.py": 'CONFIG_REL = "docs/repo_consistency.yaml"\n',
+        "docs/repo_consistency.yaml": (
+            "version: 1\n"
+            "roles:\n"
+            "  - name: orphan\n"
+            "    audience: internal\n"
+            "    patterns:\n"
+            '      - "orphan_named_in_yaml.py"\n'
+            '      - "nonexistent_pattern_target.md"\n'
+            "chains:\n"
+            "  - id: sample\n"
+            '    when_changed: ["orphan_named_in_yaml.py"]\n'
+            '    check_also: ["orphan_partner.md"]\n'
+        ),
+        "orphan_named_in_yaml.py": "x = 1\n",
+        "orphan_partner.md": "# orphan\n",
+    })
+    cands = _cands(root)
+    assert "docs/repo_consistency.yaml" not in cands
+    assert f"{SKILLS}/repo_consistency.py" not in cands
+    assert cands["orphan_named_in_yaml.py"].rule == "unreached"
+    assert cands["orphan_partner.md"].rule == "unreached"
+    assert "nonexistent_pattern_target.md" not in cands
+
+
 LONG = [f"This is a long rule line number {i}, well past thirty characters." for i in range(8)]
 
 

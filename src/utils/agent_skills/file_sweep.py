@@ -131,8 +131,9 @@ NO_FOLDER_REACH = (".py", ".sh", ".ps1", ".md")
 
 # Registries: lists of paths that are never edges, even inside a reached file.
 # kind: "doc" (the whole file), "py-names" (module-level assignments), "md-tree"
-# (a fenced block drawn with tree characters), "toml-list" (one key of one table).
-# `check` names what registry-names-missing reads ("all" or the assignment names).
+# (a fenced block drawn with tree characters), "toml-list" (one key of one table),
+# "no-edges" (whole file excluded from edges; missing-entry check owned by the file's own tool).
+# `check` names what registry-names-missing reads ("all", "none", or the assignment names).
 REGISTRIES = [
     {"file": f"{SKILLS_REL}/manifest.md", "kind": "doc", "check": "all"},
     {"file": f"{SKILLS_REL}/git_commit.py", "kind": "py-names",
@@ -140,6 +141,7 @@ REGISTRIES = [
      "check": ("FRAMEWORK_DIRS", "FRAMEWORK_FILES", "DEVELOP_ONLY_DIRS")},
     {"file": "docs/rules/620-file-layout.md", "kind": "md-tree", "check": "all"},
     {"file": PYPROJECT_REL, "kind": "toml-list", "table": "tool.ruff", "key": "extend-exclude", "check": "all"},
+    {"file": "docs/repo_consistency.yaml", "kind": "no-edges", "check": "none"},
 ]
 
 # The files `archive` searches for lines that still name an archived path.
@@ -441,6 +443,8 @@ def _registry_scan(root: Path, reg: dict):
                     entries.append((n, written, [_norm(written)]))
                 if "]" in line:
                     in_key = False
+    elif reg["kind"] == "no-edges":
+        excluded = set(range(1, len(lines) + 1))
     return excluded, entries
 
 

@@ -96,6 +96,9 @@ COMMANDS = {
     ("files", "review"): ("file_sweep", ["review"]),
     ("files", "resolve"): ("file_sweep", ["resolve"]),
     ("files", "archive"): ("file_sweep", ["archive"]),
+    ("files", "roles"): ("repo_consistency", ["roles"]),
+    ("files", "chains"): ("repo_consistency", ["chains"]),
+    ("files", "audit"): ("repo_consistency", ["audit"]),
 }
 
 

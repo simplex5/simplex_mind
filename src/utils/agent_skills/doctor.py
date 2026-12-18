@@ -518,6 +518,60 @@ def check_file_sweep(root: Path) -> dict:
     return _result(name, OK, f"last run {day}: {state.get('last_run_summary') or ''}")
 
 
+def check_repo_consistency(root: Path) -> dict:
+    """Tracked file roles, consistency rules, and file-chain couplings (SIMP-D1-325):
+    OK when no config exists or all tracked files are classified with 0 hits; WARN on
+    warn-severity hits, unclassified files, or broken chain patterns; FAIL on fail-severity
+    hits or an invalid config."""
+    name = "repo consistency"
+    cfg_path = root / "docs" / "repo_consistency.yaml"
+    if not cfg_path.exists():
+        return _result(name, OK, "no consistency config")
+    try:
+        from . import repo_consistency
+    except ImportError:
+        import repo_consistency
+    try:
+        cfg = repo_consistency.load_config(root)
+    except Exception as e:
+        return _result(name, FAIL, f"config invalid: {e}", "fix docs/repo_consistency.yaml")
+
+    report = repo_consistency.audit(root, config=cfg)
+    fail_count = report["fail_count"]
+    warn_count = report["warn_count"]
+    unclassified = report["unclassified"]
+    broken_chains = report["broken_chains"]
+    hits = report["hits"]
+
+    if fail_count > 0:
+        fail_hits = [h for h in hits if h["severity"] == "fail"]
+        sample = ", ".join(f"{h['rule_id']} ({h['path']}:{h['line']})" for h in fail_hits[:3])
+        parts = [f"{fail_count} fail violation(s): {sample}"]
+        if warn_count:
+            parts.append(f"{warn_count} warn")
+        if unclassified:
+            parts.append(f"{len(unclassified)} unclassified")
+        if broken_chains:
+            parts.append(f"{len(broken_chains)} broken chain(s)")
+        return _result(name, FAIL, "; ".join(parts), "run: simplex files audit")
+
+    if unclassified or warn_count > 0 or broken_chains:
+        parts = []
+        if warn_count:
+            warn_hits = [h for h in hits if h["severity"] == "warn"]
+            sample = ", ".join(f"{h['rule_id']} ({h['path']}:{h['line']})" for h in warn_hits[:3])
+            parts.append(f"{warn_count} warn violation(s): {sample}")
+        if unclassified:
+            sample = ", ".join(unclassified[:3])
+            parts.append(f"{len(unclassified)} unclassified file(s): {sample}")
+        if broken_chains:
+            sample = ", ".join(f"{b['chain_id']} ({b['pattern']})" for b in broken_chains[:3])
+            parts.append(f"{len(broken_chains)} broken chain pattern(s): {sample}")
+        return _result(name, WARN, "; ".join(parts), "run: simplex files audit")
+
+    return _result(name, OK, f"{report['total_files']} tracked files classified, 0 violations")
+
+
 def _memory_sweep_ran(root: Path) -> bool:
     """True when the weekly memory sweep, which runs the file sweep, has a
     last_run (check_memory_sweep reports its own state and errors)."""
@@ -1666,6 +1720,7 @@ CHECKS = [
     check_ingest_freshness,
     check_memory_sweep,
     check_file_sweep,
+    check_repo_consistency,
     check_venv,
     check_hooks,
     check_rule_index,

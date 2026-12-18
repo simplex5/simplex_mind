@@ -83,6 +83,16 @@ The first cleanup (2026-11-30) moved 250 tracked files (finished checklist round
 subconscious pieces, one-time migrations, old hand-overs) and the user's untracked scratch to the
 archive. Rules: `docs/rules/640-file-sweep.md`.
 
+**Repo consistency** (`repo_consistency.py`, `docs/repo_consistency.yaml`, `simplex files roles|chains|audit`,
+SIMP-D1-325, 2026-12-18): a single tracked YAML file classifies 100% of tracked files into roles/audiences
+(with optional overrides), declares scoped consistency rules (fail/warn severity, `skip_comments`, allow
+patterns/paths — starting with `no-subconscious-refs`, `dashboard-ui-cli-agnostic`, and `office-ui-cli-agnostic`),
+and declares file-chain couplings (`when_changed` -> `check_also`, symmetric or asymmetric). `simplex doctor`
+(`check_repo_consistency`) surfaces `FAIL` on fail-severity hits or invalid YAML and `WARN` on warn-severity
+hits, unclassified files, or broken chains; `git_commit.py commit` stages `docs/repo_consistency.yaml` and
+prints non-blocking fail-open `WARN` lines on missed chains or added-line rule hits; `file_sweep.REGISTRIES`
+marks `docs/repo_consistency.yaml` `no-edges` so pattern entries never keep dead files alive.
+
 **Subagent roster** (`.claude/agents/`, SIMP-D2-006, 2026-07-20; effort tiers added
 SIMP-D2-008, 2026-07-22; retiered for Opus 5 SIMP-D2-009, 2026-07-25): project-agnostic
 subagent definitions (since SIMP-D1-200, 2026-11-04: `implementer` and `project-implementer` in `-s/-m/-l` size variants,

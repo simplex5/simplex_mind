@@ -1,0 +1,327 @@
+version: 1
+
+# Tracked file roles, scoped consistency rules, and file-chain couplings (SIMP-D1-325).
+# Queried by `simplex files roles | chains | audit`, `simplex doctor`, and `git_commit.py`.
+
+roles:
+  - name: archive/checklists
+    audience: archive
+    patterns:
+      - "testing/**"
+    description: "Manual-test checklists and completed review archives (develop-only)"
+
+  - name: archive/design
+    audience: archive
+    patterns:
+      - "dashboard/design/**"
+    description: "Static design handoff kits, fonts, and reference mockups"
+
+  - name: archive/docs
+    audience: archive
+    patterns:
+      - "docs/handover/**"
+      - "docs/plans/**"
+      - "dashboard/docs/handover/**"
+    description: "Historical handover notes and planning documents"
+
+  - name: build-artifact
+    audience: generated
+    patterns:
+      - "office/dist/**"
+      - "dashboard/web/dist/**"
+    description: "Committed frontend build bundles"
+
+  - name: tests/fixtures
+    audience: test
+    patterns:
+      - "dashboard/web/src/**/__fixtures__/**"
+    description: "Static test fixtures for dashboard web tests"
+
+  - name: tests
+    audience: test
+    patterns:
+      - "tests/**"
+      - "**/tests/**"
+      - "**/*.test.js"
+      - "**/*.test.ts"
+      - "**/*.test.tsx"
+      - "**/*.spec.js"
+      - "**/*.spec.ts"
+      - "**/*.spec.tsx"
+    description: "Automated Python and frontend test suites"
+
+  - name: cli-config/agents
+    audience: internal
+    patterns:
+      - ".claude/**"
+      - ".agents/**"
+      - ".hermes/**"
+    description: "CLI-specific hook configs, skills, and subagent definitions"
+
+  - name: brain-rules
+    audience: internal
+    patterns:
+      - "docs/rules/**"
+    description: "Standing operational rule files indexed from AGENTS.md / CLAUDE.md"
+
+  - name: brain-instructions
+    audience: internal
+    patterns:
+      - "AGENTS.md"
+      - "CLAUDE.md"
+    description: "Top-level brain agent instruction files"
+
+  - name: user-docs
+    audience: user-facing
+    patterns:
+      - "README.md"
+      - "SETUP.md"
+      - "SETUP-WINDOWS.md"
+      - "HUMAN_INSTRUCTIONS.md"
+      - "PRIVACY.md"
+      - "dashboard/README.md"
+      - "scripts/stress/README.md"
+    description: "User-facing README, setup, privacy, and operator documentation"
+
+  - name: project-docs
+    audience: internal
+    patterns:
+      - "docs/*.md"
+      - "docs/repo_consistency.yaml"
+    description: "Internal specifications, setup guides, and repo consistency config"
+
+  - name: brain-docs-meta
+    audience: internal
+    patterns:
+      - "database/**"
+    description: "Tracked database schema docs, memory templates, and file-sweep keep rules"
+
+  - name: dashboard-ui
+    audience: user-facing
+    patterns:
+      - "dashboard/web/src/**"
+    description: "Browser dashboard React/TypeScript UI source"
+
+  - name: dashboard-server
+    audience: internal
+    patterns:
+      - "dashboard/server/**"
+    description: "Browser dashboard Python HTTP server"
+
+  - name: dashboard-extension
+    audience: user-facing
+    patterns:
+      - "dashboard/extension/**"
+    description: "Browser extension for dashboard capture and relay"
+
+  - name: dashboard-other
+    audience: internal
+    patterns:
+      - "dashboard/**"
+    description: "Dashboard launchers, helper tools, and build config"
+
+  - name: office-assets
+    audience: user-facing
+    patterns:
+      - "office/public/**"
+    description: "Agent Office sprite and room image assets"
+
+  - name: office-app
+    audience: user-facing
+    patterns:
+      - "office/src/**"
+    description: "Agent Office web application source"
+
+  - name: office-other
+    audience: internal
+    patterns:
+      - "office/**"
+    description: "Agent Office licenses and build config"
+
+  - name: cli-adapters
+    audience: internal
+    patterns:
+      - "src/utils/agent_skills/hermes_bridge/**"
+      - "src/utils/agent_skills/antigravity_hooks.py"
+      - "src/utils/agent_skills/antigravity_agents.py"
+      - "src/utils/agent_skills/hermes_agents.py"
+    description: "CLI runtime adapters for Hermes and Antigravity"
+
+  - name: project-relay
+    audience: internal
+    patterns:
+      - "src/utils/agent_skills/project_relay/**"
+    description: "Project-layer manifest parser, generator, and hook relay"
+
+  - name: brain-memory
+    audience: internal
+    patterns:
+      - "src/utils/agent_skills/memory/**"
+    description: "Memory database, recall, tree, sweep, and digest tools"
+
+  - name: brain-tickets
+    audience: internal
+    patterns:
+      - "src/utils/agent_skills/tickets/**"
+    description: "Ticket database, CLI tools, and pretooluse ticket gate"
+
+  - name: brain-conversation
+    audience: internal
+    patterns:
+      - "src/utils/agent_skills/conversation/**"
+    description: "Conversation transcript ingest, search, and purge tools"
+
+  - name: brain-core-skills
+    audience: internal
+    patterns:
+      - "src/utils/agent_skills/**"
+    description: "Core brain skills, guards, doctor, git commit, and CI tools"
+
+  - name: brain-cli
+    audience: internal
+    patterns:
+      - "src/simplex_cli/**"
+    description: "Unified simplex CLI dispatcher package"
+
+  - name: scripts
+    audience: internal
+    patterns:
+      - "scripts/**"
+    description: "Bootstrap, cron/task installers, statuslines, and stress scripts"
+
+  - name: ci-config
+    audience: internal
+    patterns:
+      - ".github/**"
+    description: "GitHub Actions CI workflow configuration"
+
+  - name: repo-config
+    audience: internal
+    patterns:
+      - ".env.example"
+      - ".gitattributes"
+      - ".gitignore"
+      - "LICENSE"
+      - "pyproject.toml"
+      - "requirements.txt"
+      - "requirements-dev.txt"
+    description: "Repository root configuration, dependencies, and license"
+
+overrides: {}
+
+rules:
+  - id: no-subconscious-refs
+    description: "Subconscious was retired (SIMP-D2-197); live code and docs must not reintroduce references"
+    severity: fail
+    pattern: "\\bsubconscious\\b"
+    ignore_case: true
+    skip_comments: false
+    roles:
+      - brain-instructions
+      - brain-rules
+      - user-docs
+      - dashboard-ui
+      - dashboard-server
+      - dashboard-extension
+      - office-app
+      - brain-cli
+      - brain-core-skills
+      - brain-memory
+      - brain-tickets
+      - brain-conversation
+      - project-relay
+      - cli-adapters
+      - scripts
+    exclude_paths:
+      - "docs/repo_consistency.yaml"
+
+  - id: dashboard-ui-cli-agnostic
+    description: "Dashboard user-facing UI and README must stay CLI-agnostic (SIMP-D1-324)"
+    severity: fail
+    pattern: "\\bClaude\\b|CLAUDE\\.md"
+    ignore_case: false
+    skip_comments: true
+    roles:
+      - dashboard-ui
+    paths:
+      - "dashboard/README.md"
+    allow_patterns:
+      - "line_for_claude"
+
+  - id: office-ui-cli-agnostic
+    description: "Agent Office UI still carries legacy Claude-only strings (ratchet warning)"
+    severity: warn
+    pattern: "\\bClaude\\b"
+    ignore_case: false
+    skip_comments: true
+    roles:
+      - office-app
+
+chains:
+  - id: instruction-mirrors
+    description: "AGENTS.md and CLAUDE.md mirror standing brain instructions"
+    when_changed:
+      - "AGENTS.md"
+    check_also:
+      - "CLAUDE.md"
+    symmetric: true
+
+  - id: cli-docs
+    description: "CLI command changes should update rule 610 and the skills manifest"
+    when_changed:
+      - "src/simplex_cli/cli.py"
+    check_also:
+      - "docs/rules/610-cli.md"
+      - "src/utils/agent_skills/manifest.md"
+    symmetric: false
+
+  - id: project-layer-docs
+    description: "Project resolver changes should update rule 120"
+    when_changed:
+      - "src/utils/agent_skills/project_resolver.py"
+    check_also:
+      - "docs/rules/120-projects.md"
+    symmetric: false
+
+  - id: doctor-test-count
+    description: "Doctor check changes should update tests/test_doctor.py"
+    when_changed:
+      - "src/utils/agent_skills/doctor.py"
+    check_also:
+      - "tests/test_doctor.py"
+    symmetric: false
+
+  - id: agent-definitions-sync
+    description: "Edits to .claude/agents/*.md should be synced to Antigravity and Hermes copies"
+    when_changed:
+      - ".claude/agents/*.md"
+    check_also:
+      - ".agents/agents/*.md"
+      - ".hermes/agents/*.md"
+    symmetric: false
+
+  - id: rule-files-index
+    description: "Rule file changes may need updates in AGENTS.md and CLAUDE.md rule index"
+    when_changed:
+      - "docs/rules/*.md"
+    check_also:
+      - "AGENTS.md"
+      - "CLAUDE.md"
+    symmetric: false
+
+  - id: statusline-mirrors
+    description: "Claude Code and Antigravity statusline scripts should stay aligned"
+    when_changed:
+      - "scripts/statusline.sh"
+    check_also:
+      - "scripts/agy_statusline.sh"
+    symmetric: true
+
+  - id: consistency-config
+    description: "Changes to repo_consistency.py should update docs/repo_consistency.yaml and rule 610"
+    when_changed:
+      - "src/utils/agent_skills/repo_consistency.py"
+    check_also:
+      - "docs/repo_consistency.yaml"
+      - "docs/rules/610-cli.md"
+    symmetric: false

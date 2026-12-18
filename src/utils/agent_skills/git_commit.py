@@ -105,6 +105,8 @@ FRAMEWORK_FILES = [
     "database/memory/systems.md",
     # the file sweep's folder rules and keep entries (SIMP-D2-233)
     "database/file_keep.json",
+    # tracked file-role, consistency-rule, and file-chain config (SIMP-D1-325)
+    "docs/repo_consistency.yaml",
 ]
 
 
@@ -424,6 +426,36 @@ def _file_gate(added: list[str]) -> list[str]:
     return [f"REFUSED {c.path}: {c.rule} - {c.why}" for c in cands if c.rule in file_sweep.BLOCKING_RULES]
 
 
+def _consistency_warnings(
+    staged_paths: list[str],
+    added_lines: list[tuple[str, int, str]],
+) -> list[str]:
+    """Non-blocking WARN lines for missed file chains and consistency-rule hits on
+    staged changes (SIMP-D1-325, SIMP-M-D1-408). Never blocks a commit; fails open on error."""
+    if not (_PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return []
+    try:
+        try:
+            from . import repo_consistency
+        except ImportError:
+            import repo_consistency
+        found = repo_consistency.check_staged(_PROJECT_ROOT, staged_paths, added_lines)
+    except Exception as e:  # fail open: warnings never block commits
+        print(f"[git_commit] [consistency-warn degraded: {type(e).__name__}: {e}]")
+        return []
+    lines: list[str] = []
+    for ch in found.get("chains") or []:
+        matched = ", ".join(ch["matched"])
+        missing = ", ".join(ch["missing"])
+        lines.append(f"WARN chain ({ch['id']}): {matched} changed without partner(s): {missing}")
+    for hit in found.get("rule_hits") or []:
+        lines.append(
+            f"WARN consistency ({hit['rule_id']}, {hit['severity']}): "
+            f"{hit['path']}:{hit['line']} - {hit['description']}"
+        )
+    return lines
+
+
 def _staged_added_lines() -> list[tuple[str, int, str]]:
     """(path, line number in the new file, text) for every added line of the
     staged change. Removed lines never count."""
@@ -624,6 +656,11 @@ def cmd_commit(args: argparse.Namespace) -> None:
             lead = "" if refused else "Nothing committed; the index is left as staged. "
             print(f"[git_commit] {lead}{FILE_GATE_EXITS}", file=sys.stderr)
         sys.exit(1)
+
+    # Repo consistency warnings (SIMP-D1-325, SIMP-M-D1-408): warn only, never block.
+    if staged_out:
+        for warn_line in _consistency_warnings(_staged_paths(), _staged_added_lines()):
+            print(f"[git_commit] {warn_line}")
 
     result = _git("commit", "-m", args.message, check=False)
     if result.returncode == 0:
