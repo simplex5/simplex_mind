@@ -10,7 +10,7 @@ Flow per session:
        distilled_sessions, quiet for >= QUIET_MINUTES, >= MIN_MESSAGES rows
     2. transcript — text rows verbatim, tool rows as their compact one-liners,
        head+tail capped (TRANSCRIPT_HEAD / TRANSCRIPT_TAIL chars)
-    3. call — `claude -p --no-session-persistence --output-format json` run in
+    3. call — configured headless CLI backend (`headless_llm.py`: `--backend auto|claude|agy|hermes|codex`) run in
        an empty temp dir (so no project hooks fire) with the review rules below
        and a strict JSON reply schema
     4. write — sessions.summary (+summary_source='distiller') immediately (a

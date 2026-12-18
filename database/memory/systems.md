@@ -37,7 +37,7 @@ user's real messages. `sample` freezes a stratified sample of real messages from
 conversation_history.db; `pool` runs every recall system (old, today, each tree variant, several
 tree copies with `--tree-db NAME=PATH`, e.g. the addressed tree from `simplex memory tree address`)
 on memory.db copies and pools what they show with a plain search; `judge` (spends money, one
-headless `claude -p` per message, `--budget-usd` and `--per-call-usd` caps, resumable) rates each
+configured headless CLI call via `headless_llm.py` (`--backend auto|claude|agy|hermes|codex`) per message, `--budget-usd` and `--per-call-usd` caps, resumable) rates each
 pooled memory blind; `report` writes metrics with bootstrap intervals, an overall 0-100 ranking, a
 verdict, every judge side by side, and a self-contained page. Its results chose live recall: V3 at
 floor 0.55 (SIMP-D1-172), then V6 (SIMP-D1-173). Output in `database/memory/eval/` (gitignored).
@@ -147,7 +147,7 @@ the second round. Rerun it after any later change to the instructions.
 
 **Agent bench** (`src/utils/agent_skills/agent_bench.py`, `simplex bench`, SIMP-D2-126,
 2026-09-22): decides roster pins with evidence instead of guesses. It runs one agent
-definition headless (`claude -p --agent`) under each MODEL:EFFORT config against a fixed task
+definition via the configured headless CLI backend (`headless_llm.py`: `claude`, `agy`, or `hermes`, `--backend`) under each MODEL:EFFORT config against a fixed task
 suite. The scribe suite has five tasks, modelled on real delegations from the conversation
 history: review findings to tickets (duplicate check, split-from, parent note); parking
 user-facing tickets past a closure-guard denial plus a systems.md add and update; recording
@@ -345,8 +345,8 @@ built at every ingest (`--rebuild-headers` backfills). `conversation_read` no lo
 transcripts by default: header + outline of user prompts, `--query` context windows,
 `--around` one window, `--full` with head+tail truncation, search grouped by session,
 `list-sessions --query` keyword ranking. Full transcripts stay stored. `simplex distill`
-(MANUAL, zero unattended spend) runs headless `claude -p` — not `--bare`, which drops the login
-state (SIMP-D2-082) — in an empty temp cwd over quiet undistilled sessions: writes the prose `sessions.summary` (shown at the top of get-session) and queues
+(MANUAL, zero unattended spend) runs the configured headless CLI backend (`headless_llm.py`: `--backend auto|claude|agy|hermes|codex`; for Claude, not `--bare`, which drops the login
+state, SIMP-D2-082) in an empty temp cwd over quiet undistilled sessions: writes the prose `sessions.summary` (shown at the top of get-session) and queues
 memory CANDIDATES to `database/memory/distiller_state.json` with near-duplicate hints;
 `--review/--approve/--reject` validated together; approved entries carry
 `provenance=distiller` and the session's project scope; digest and protocol_gate surface
@@ -518,7 +518,7 @@ pixel-art character at a desk, labelled with its type and its current step (the 
 log beside the room and in the label's tooltip), and it leaves when it really finishes, background
 agents included. Agents beyond the eight free desks wait and are seated as desks free up. The page
 prints only what real events say: upstream's random announcements and replies were removed. One Python process (standard library only) reads
-the per-agent files Claude Code writes under `~/.claude/projects/<folder>/<session>/subagents/`, serves
+subagent transcripts and state from Claude Code (`~/.claude/projects/<folder>/<session>/subagents/`), Antigravity CLI (`~/.gemini/antigravity-cli/brain/`), and Hermes Agent (`$HERMES_HOME/state.db`), serves
 the committed ready-built page from `office/dist` with the images in `office/public`, and streams
 events to it on 127.0.0.1 (default port 3333); no hook, no settings change, nothing stored, never
 started on its own. The page is a trimmed and patched copy of W17ant/Claude-Office (MIT, commit

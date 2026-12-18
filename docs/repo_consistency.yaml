@@ -264,8 +264,8 @@ rules:
       - office-app
 
   - id: runtime-prompts-cli-agnostic
-    description: "Onboarding, CLI, hook, and doctor prompts must stay CLI-agnostic (SIMP-D1-330)"
-    severity: warn
+    description: "Onboarding, CLI, hook, and doctor prompts must stay CLI-agnostic (ratcheted to fail in SIMP-D1-333)"
+    severity: fail
     pattern: "restart Claude Code|tell Claude|fresh claude|a new claude|Claude Code's 10,000-character hook limit|Claude Code's PATH"
     ignore_case: false
     skip_comments: true
@@ -276,6 +276,52 @@ rules:
       - "src/utils/agent_skills/agent_guard.py"
       - "src/utils/agent_skills/memory/session_digest.py"
       - "src/utils/agent_skills/memory/protocol_gate.py"
+
+  - id: no-hardcoded-claude-cli
+    description: "Headless CLI lookups must go through headless_llm.py instead of bare shutil.which('claude') (SIMP-D1-333)"
+    severity: fail
+    pattern: "shutil\\.which\\(\\s*['\"]claude['\"]\\s*\\)"
+    ignore_case: false
+    skip_comments: true
+    roles:
+      - brain-cli
+      - brain-core-skills
+      - brain-memory
+      - brain-tickets
+      - brain-conversation
+      - project-relay
+      - cli-adapters
+      - scripts
+    exclude_paths:
+      - "src/utils/agent_skills/headless_llm.py"
+
+  - id: docs-cli-agnostic-prompts
+    description: "Active docs, instructions, rules, skills, agent definitions, and tool docstrings must not carry Claude-only runtime/headless phrasing (SIMP-D1-335, widened SIMP-D2-290)"
+    severity: fail
+    pattern: "restart Claude Code|tell Claude|fresh claude|a new claude|Claude Code's (?:10,000-character hook limit|hook-text limit|PATH)|no `claude -p`|through headless `claude -p`|headless `claude -p`|## Real Claude Code sessions|stay Claude-only|Claude Code writes|Today that is only Claude Code|`claude -p(?:\\s+--[^`]+)?`"
+    ignore_case: true
+    skip_comments: true
+    roles:
+      - user-docs
+      - brain-instructions
+      - brain-rules
+      - project-docs
+      - cli-config/agents
+      - brain-core-skills
+      - brain-memory
+    paths:
+      - "database/memory/systems.md"
+      - "database/ARCHITECTURE.md"
+    exclude_paths:
+      - "docs/repo_consistency.yaml"
+      - "src/utils/agent_skills/headless_llm.py"
+    allow_patterns:
+      - "load every server in `\\.mcp\\.json`"
+      - "loads `\\.mcp\\.json` servers with no approval"
+      - "agy -p"
+      - "Claude Code:\\s*`claude -p"
+      - "e\\.g\\.\\s*`claude -p"
+      - "labelled real prompts with headless `claude -p`"
 
 chains:
   - id: instruction-mirrors
@@ -344,4 +390,19 @@ chains:
     check_also:
       - "docs/repo_consistency.yaml"
       - "docs/rules/610-cli.md"
+    symmetric: false
+
+  - id: headless-llm-docs
+    description: "Headless LLM backend changes should update PRIVACY.md, manifest.md, systems.md, and rules 320/420"
+    when_changed:
+      - "src/utils/agent_skills/headless_llm.py"
+      - "src/utils/agent_skills/memory/distiller.py"
+      - "src/utils/agent_skills/memory/recall_eval.py"
+      - "src/utils/agent_skills/agent_bench.py"
+    check_also:
+      - "PRIVACY.md"
+      - "src/utils/agent_skills/manifest.md"
+      - "database/memory/systems.md"
+      - "docs/rules/320-memory-upkeep.md"
+      - "docs/rules/420-delegated-work.md"
     symmetric: false

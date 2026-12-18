@@ -746,12 +746,67 @@ def test_repo_runtime_prompts_cli_agnostic_flags_banned_phrases_and_is_clean_on_
     file_roles, _ = rc.classify_files(files, cfg)
     hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="runtime-prompts-cli-agnostic")
     assert sorted((h["path"], h["line"], h["severity"]) for h in hits) == [
-        ("scripts/bootstrap.sh", 1, "warn"),
-        ("scripts/bootstrap.sh", 2, "warn"),
-        ("src/simplex_cli/cli.py", 1, "warn"),
-        ("src/simplex_cli/cli.py", 2, "warn"),
-        ("src/utils/agent_skills/agent_guard.py", 1, "warn"),
-        ("src/utils/agent_skills/doctor.py", 1, "warn"),
-        ("src/utils/agent_skills/memory/protocol_gate.py", 1, "warn"),
-        ("src/utils/agent_skills/memory/session_digest.py", 1, "warn"),
+        ("scripts/bootstrap.sh", 1, "fail"),
+        ("scripts/bootstrap.sh", 2, "fail"),
+        ("src/simplex_cli/cli.py", 1, "fail"),
+        ("src/simplex_cli/cli.py", 2, "fail"),
+        ("src/utils/agent_skills/agent_guard.py", 1, "fail"),
+        ("src/utils/agent_skills/doctor.py", 1, "fail"),
+        ("src/utils/agent_skills/memory/protocol_gate.py", 1, "fail"),
+        ("src/utils/agent_skills/memory/session_digest.py", 1, "fail"),
+    ]
+
+
+def test_repo_no_hardcoded_claude_cli_flags_bare_which_and_is_clean_on_repo(tmp_path):
+    cfg = rc.load_config(REPO_ROOT)
+    assert rc.audit(REPO_ROOT, rule_id="no-hardcoded-claude-cli")["hits"] == []
+
+    _write(tmp_path, "src/utils/agent_skills/memory/distiller.py", "path = shutil.which('claude')\n")
+    _write(tmp_path, "src/utils/agent_skills/headless_llm.py", "path = shutil.which('claude')\n")
+    files = rc.tracked_files(tmp_path)
+    file_roles, _ = rc.classify_files(files, cfg)
+    hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="no-hardcoded-claude-cli")
+    assert [(h["path"], h["line"], h["severity"]) for h in hits] == [
+        ("src/utils/agent_skills/memory/distiller.py", 1, "fail"),
+    ]
+
+
+def test_repo_docs_cli_agnostic_prompts_catches_widened_roles_and_patterns(tmp_path):
+    cfg = rc.load_config(REPO_ROOT)
+    assert rc.audit(REPO_ROOT, rule_id="docs-cli-agnostic-prompts")["hits"] == []
+
+    # Hits across original and newly covered roles/paths and patterns (SIMP-D2-290)
+    _write(tmp_path, "README.md", "tools stay Claude-only.\n")
+    _write(tmp_path, "PRIVACY.md", "Reads files Claude Code writes under ~/.claude.\n")
+    _write(tmp_path, "docs/project-layer-spec.md", "Today that is only Claude Code.\n")
+    _write(tmp_path, "docs/rules/320-memory-upkeep.md", "Then restart Claude Code.\n")
+    _write(tmp_path, ".claude/agents/verifier.md", "No `claude -p`, no paid API.\n")
+    _write(tmp_path, "src/utils/agent_skills/manifest.md", "Runs headless (`claude -p --agent`).\n")
+    _write(tmp_path, "database/memory/systems.md", "Uses headless `claude -p` per message.\n")
+    _write(tmp_path, "src/utils/agent_skills/agent_bench.py", '"""The child `claude -p` runs here."""\n')
+    _write(tmp_path, "src/utils/agent_skills/memory/distiller.py", '"""Calls `claude -p --output-format json`."""\n')
+    _write(tmp_path, "src/utils/agent_skills/memory/recall_eval.py", '"""One headless `claude -p` call."""\n')
+    _write(tmp_path, "src/utils/agent_skills/agent_office/agent_watch.py", '"""Claude Code writes per-agent files."""\n')
+
+    # Allowed / excluded lines must stay clean
+    _write(tmp_path, "database/memory/MEMORY.md", "Old entry mentioning headless `claude -p`.\n")
+    _write(tmp_path, "src/utils/agent_skills/headless_llm.py", '"""Decouples from hardcoded `claude -p`."""\n')
+    _write(tmp_path, "AGENTS.md", "A headless CLI run (`claude -p`, `agy -p`, or `hermes chat --oneshot`).\n")
+    _write(tmp_path, ".claude/skills/checklist-pass/verifier-brief.md", "- Claude Code: `claude -p --model opus`.\n")
+
+    files = rc.tracked_files(tmp_path)
+    file_roles, _ = rc.classify_files(files, cfg)
+    hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="docs-cli-agnostic-prompts")
+    assert sorted((h["path"], h["line"], h["severity"]) for h in hits) == [
+        (".claude/agents/verifier.md", 1, "fail"),
+        ("PRIVACY.md", 1, "fail"),
+        ("README.md", 1, "fail"),
+        ("database/memory/systems.md", 1, "fail"),
+        ("docs/project-layer-spec.md", 1, "fail"),
+        ("docs/rules/320-memory-upkeep.md", 1, "fail"),
+        ("src/utils/agent_skills/agent_bench.py", 1, "fail"),
+        ("src/utils/agent_skills/agent_office/agent_watch.py", 1, "fail"),
+        ("src/utils/agent_skills/manifest.md", 1, "fail"),
+        ("src/utils/agent_skills/memory/distiller.py", 1, "fail"),
+        ("src/utils/agent_skills/memory/recall_eval.py", 1, "fail"),
     ]

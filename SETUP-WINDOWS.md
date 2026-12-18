@@ -29,7 +29,7 @@ delegation plugin junction, and TUI widget under `$HERMES_HOME` (`%LOCALAPPDATA%
      }
    }
    ```
-   Restart Claude Code afterwards; hook config is snapshotted at session start.
+   Restart the session afterwards; hook config is snapshotted at session start.
 
    `simplex bench` cannot see that settings entry (its child sessions load project
    settings only). Run from a plain terminal with Git installed elsewhere, it finds

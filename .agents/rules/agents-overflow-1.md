@@ -1,10 +1,10 @@
 ---
 trigger: always_on
-description: Continuation of AGENTS.md past Antigravity CLI's 24,000-byte per-file cap.
+description: Continuation of AGENTS.md past Antigravity CLI's 24,000-byte per-file cap (part 1 of 2).
 ---
 <!-- Generated from AGENTS.md by simplex agents sync (SIMP-D2-277). Do not edit directly. -->
 
-# AGENTS.md (continued for Antigravity CLI)
+# AGENTS.md (continued for Antigravity CLI (part 1 of 2))
 
 ## Memory Protocol
 
@@ -205,7 +205,8 @@ it; the rest of this section does not apply, except Tests.
 - Model and effort are set only in the agent definition files (`.claude/agents/*.md`, synced to
   `.agents/agents/*.md` via `.agents/model_map.json` and `.hermes/agents/*.md` via
   `.hermes/model_map.json`). Never pass them at launch. Never `xhigh` or
-  `max`. A headless `claude -p` run names both (a checklist pass: `--model opus --effort low`).
+  `max`. A headless CLI run (`claude -p`, `agy -p`, or `hermes chat --oneshot`) names both model
+  and effort (a checklist pass uses low effort).
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
   the ticket; a deferred finding is a finding; a ruling made for the user is a memory (`--type
@@ -374,6 +375,3 @@ These work on simplex_mind's repo only; a project repo takes native git.
 
 ---
 
-## Your Job in One Sentence
-
-Load the session digest, read the active project's instructions, then be direct, reliable, and get things done.

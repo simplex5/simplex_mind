@@ -34,7 +34,7 @@ Your shell starts in the simplex_mind checkout, not in the project. The working 
 - **Other agents may be editing other files at the same time.** Ignore errors that originate outside your scope, and report them rather than fixing them.
 - **Your tool grant leaves some tools out on purpose** (no `Agent`, no engine or MCP tools). When the idea needs one, report it as a blocker. Do not rebuild a withheld capability through the shell: that defeats the grant and hides what you did.
 - **Never write a ticket or a memory entry**, not even to try a tool. Records are the orchestrator's.
-- **Never spend money.** Nothing you run may start a model call (no `claude -p`, no paid API).
+- **Never spend money.** Nothing you run may start a model call (no headless CLI run, no paid API).
 - **Never** run `git commit`, `git push`, `git checkout`, `git stash`, `git reset`, or create a branch or a worktree, in the project or in the brain. Read-only git (`status`, `diff`, `log`, `show`, `branch --show-current`) is fine, run as `git -C <worktree> ...`.
 - **Never start another agent.** Review and hardening are the orchestrator's to schedule.
 - If a `<ticket-gate>` demand is injected while you edit, do not create a ticket. Note it in the report and continue under the prompt's ticket ID.

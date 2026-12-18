@@ -63,7 +63,7 @@ store, an id the id-map copy does not hold (the first 10 and the count
 named). The merged pool goes to judge and report as any pool. Default
 output: pool-merged-<UTC>.json beside the first pool.
 
-judge SPENDS MONEY: one headless `claude -p` call per message (call_judge), the
+judge SPENDS MONEY: one configured headless CLI call per message (call_judge via headless_llm.py), the
 model and effort always named (never xhigh or max, Haiku never below high), the
 API key removed so the user's login pays, each call capped by --per-call-usd and
 the run by --budget-usd (an unknown cost counts as the full per-call cap). The

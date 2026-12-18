@@ -14,7 +14,8 @@ real tickets and memory. Each run therefore gets its own sandbox:
                       its own projects.yaml, git branch `bench-sandbox`
     <run>/benchtown/  fixture project (ticket prefix BNCH) with its own git repo
 
-The child `claude -p` runs with cwd = <run>/brain, hooks disabled, user settings
+The child headless CLI (`headless_llm.py`: `claude`, `agy`, or `hermes`, `--backend`)
+runs with cwd = <run>/brain, hooks disabled, user settings
 and MCP servers not loaded, and the agent's frontmatter rewritten to the config
 under test. A leak guard snapshots the real memory stores and every registered
 tickets.db before the matrix and aborts the bench if any of them changes.
@@ -25,7 +26,7 @@ Usage:
     agent_bench.py --config claude-opus-5-5:low --config claude-sonnet-5:xhigh --reps 3
     agent_bench.py --list-tasks
 
-SPENDS MONEY without --dry-run/--self-test: one `claude -p` call per task x rep x config,
+SPENDS MONEY without --dry-run/--self-test: one headless CLI call per task x rep x config,
 each capped by --budget-usd, the whole matrix capped by --total-budget-usd.
 """
 import argparse

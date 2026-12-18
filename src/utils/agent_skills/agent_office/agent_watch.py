@@ -1,10 +1,10 @@
 """
-Tool: Agent watch — turn Claude Code's per-agent files into office events
-Purpose: the reader behind `simplex office` (SIMP-D2-161). Claude Code writes
-         two files per subagent under
-         ~/.claude/projects/<folder>/<session-id>/subagents/:
-           agent-<id>.meta.json   {"agentType", "description", ...}
-           agent-<id>.jsonl       one JSON object per line, one content block each
+Tool: Agent watch — turn subagent files and state into office events
+Purpose: the reader behind `simplex office` (SIMP-D2-161, extended SIMP-D1-332).
+         Watches subagents across Claude Code
+         (~/.claude/projects/<folder>/<session-id>/subagents/agent-<id>.meta.json + .jsonl),
+         Antigravity CLI (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/),
+         and Hermes Agent ($HERMES_HOME/state.db).
          AgentWatcher.poll() reads what is new and returns the events the office
          page understands: agent_spawned, agent_working, agent_completed.
 
