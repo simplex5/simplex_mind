@@ -9,7 +9,7 @@ machine: L1          # this machine's segment of every ticket and memory id
 projects:
   my-project:
     path: ~/projects/my-project
-    ref_file: CLAUDE.md.ref
+    ref_file: AGENTS.md.ref
     ticket_prefix: PROJ
     # branch: my-project      # only a project still in branch mode; no new project gets one
 ```
@@ -73,8 +73,8 @@ projects:
 - A `simplex.yaml` manifest only when the project needs its own agents, skills, hooks or MCP servers
   (docs/project-layer-spec.md, section 3).
 - An existing project on a new machine: clone its repo, run the same `simplex project add` with its
-  existing prefix (and `--ref-file` when it is not `CLAUDE.md.ref`; its files are kept), then
-  `simplex project use`.
+  existing prefix (default `AGENTS.md.ref`; an existing `CLAUDE.md.ref` is detected and kept
+  automatically; pass `--ref-file` for any other name), then `simplex project use`.
 - A project still in branch mode keeps its brain branch until it is migrated.
 - Brain instruction changes land on `develop`, merge to `master` once verified, and reach a project
   branch from `master` only on the user's word, branch by branch.
