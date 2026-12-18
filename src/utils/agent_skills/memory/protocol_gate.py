@@ -7,7 +7,7 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Fifteen checks per prompt, read-only on every protocol database:
+Seventeen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
@@ -99,6 +99,18 @@ Fifteen checks per prompt, read-only on every protocol database:
    prompt is stored) gets the `<reading-step>` context block READING_STEP,
    after the mode line and before the demands. No marker, no systemMessage;
    one hooks.db `reading` row per prompt (`fired`, or `skipped` reason talk).
+14. Memory audit toggle (SIMP-D2-285, not a demand) — line 1 only:
+   `memory audit on` / `memory audit off` (optional `: <prompt>`,
+   case-insensitive except ALL CAPS ignored), parsed via
+   `memory_audit.parse_toggle_command`. Persists the per-session toggle in
+   hooks.db `MEMORY_AUDIT_HOOK`, emits `[memory-audit: ON]` /
+   `[memory-audit: OFF]` right after any mode marker (never inside
+   `[protocol-gate: ...]`), and injects `<memory-audit-toggle>`.
+15. Memory audit status (SIMP-D2-285, not a demand) — runs after check 14 on
+   every user prompt while audit is ON, in ALL work modes (including Talk).
+   Reads the live unreviewed tally fail-open via `memory_audit.unreviewed_tally`
+   and injects `<memory-audit-status>` carrying `memory_audit.format_footer_line`
+   and the quiet-body rule for zero-recall turns. No marker, no systemMessage.
 Plus one measurement that never demands: cadence_followup logs whether a
 cadence demand was followed by a memory write within two prompts (the
 evidence a Stop-hook block mode would need).
@@ -159,6 +171,12 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import memory_db
+
+try:
+    from . import memory_audit
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import memory_audit
 
 # The combined memory file (SIMP-D1-180): read while it holds memories,
 # otherwise every memory store (_memory_files).
@@ -785,6 +803,57 @@ def check_reading(session_id: str) -> str:
     return READING_STEP
 
 
+def check_memory_audit(session_id: str, prompt: str):
+    """Line-1 chat toggle for Memory Audit (SIMP-D2-285): 'memory audit on|off'
+    with optional ': <prompt>' (ALL CAPS ignored). Not a demand. Persists the
+    per-session toggle in hooks.db and returns (marker, context_line, outcome,
+    reason) or None. Raises when the state cannot be stored so no ON/OFF marker
+    is shown for a write that failed."""
+    parsed = memory_audit.parse_toggle_command(prompt)
+    if parsed is None:
+        return None
+    enabled, _remainder = parsed
+    if not hook_state.set_memory_audit(session_id, enabled, by="chat"):
+        raise RuntimeError("memory audit state not written")
+    if enabled:
+        return (
+            "[memory-audit: ON]",
+            "<memory-audit-toggle> Memory Audit is now ON for this session (resets on /clear; "
+            "works inside any work mode). If the user sent only the toggle command with no other "
+            "request, confirm briefly with the footer status line; on turns that recall memories, "
+            "append the Memory Audit proposal table at the end of your reply. </memory-audit-toggle>",
+            "fired",
+            "set:on",
+        )
+    return (
+        "[memory-audit: OFF]",
+        "<memory-audit-toggle> Memory Audit is now OFF for this session. Resume normal replies "
+        "without the Memory Audit proposal table or audit footer line. </memory-audit-toggle>",
+        "fired",
+        "set:off",
+    )
+
+
+def check_memory_audit_status(session_id: str) -> str:
+    """Standing status block while Memory Audit is ON (SIMP-D2-285). Runs after
+    check_memory_audit in ALL work modes (including Talk). Returns '' when OFF.
+    Fails open to 'tally unavailable' if counting unreviewed memories fails."""
+    if not hook_state.is_memory_audit_on(session_id):
+        return ""
+    try:
+        tally = memory_audit.unreviewed_tally("auto")
+    except Exception:
+        tally = None
+    footer = memory_audit.format_footer_line(tally)
+    return (
+        "<memory-audit-status> Memory Audit is ON for this session (works in any work mode, resets on /clear).\n"
+        f"Include this line in your Response Summary footer: {footer}\n"
+        "If no <memory-audit> block appears below (0 memories recalled this turn), keep the reply body quiet "
+        "(no audit table) — the user can run `simplex memory audit last` or ask for a miss check or `next 10` "
+        "on demand. </memory-audit-status>"
+    )
+
+
 def _ticket_columns(con) -> set:
     return {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
 
@@ -1145,6 +1214,20 @@ def main() -> int:
     except Exception as e:
         errors.append(("mode", type(e).__name__))
 
+    # Memory Audit toggle (SIMP-D2-285): not a demand, its own marker and context line.
+    audit_toggle = None
+    try:
+        audit_toggle = check_memory_audit(session_id, prompt)
+    except Exception as e:
+        errors.append(("memory_audit", type(e).__name__))
+
+    # Memory Audit status (SIMP-D2-285): runs after check_memory_audit, in all modes (including Talk).
+    audit_status = ""
+    try:
+        audit_status = check_memory_audit_status(session_id)
+    except Exception as e:
+        errors.append(("memory_audit_status", type(e).__name__))
+
     # The reading step (SIMP-D1-297): not a demand, its own context block.
     reading = None   # None: the check failed; "": Talk mode suppressed it
     try:
@@ -1166,6 +1249,10 @@ def main() -> int:
         hook_state.log_event("protocol_gate", session_id, n, "fired", reason=reasons.get(n, ""))
     if mode:
         hook_state.log_event("protocol_gate", session_id, "mode", mode[2], reason=mode[3])
+    if audit_toggle:
+        hook_state.log_event("protocol_gate", session_id, "memory_audit", audit_toggle[2], reason=audit_toggle[3])
+    if audit_status:
+        hook_state.log_event("protocol_gate", session_id, "memory_audit_status", "fired")
     if reading:
         hook_state.log_event("protocol_gate", session_id, "reading", "fired")
     elif reading == "":
@@ -1222,14 +1309,29 @@ def main() -> int:
             ),
         }
     if reading:
-        # After the mode line, before the demands (SIMP-D1-297); no marker.
+        # After the mode and audit blocks, before the demands (SIMP-D1-297); no marker.
         ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
         out["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": reading + ("\n" + ctx if ctx else ""),
         }
+    if audit_status:
+        # After audit_toggle (and mode), before reading and demands (SIMP-D2-285); no marker.
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": audit_status + ("\n" + ctx if ctx else ""),
+        }
+    if audit_toggle:
+        # Marker right after mode (if present) and before [protocol-gate: ...]; never inside it.
+        out["systemMessage"] = (audit_toggle[0] + " " + out.get("systemMessage", "")).strip()
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": audit_toggle[1] + ("\n" + ctx if ctx else ""),
+        }
     if mode:
-        # The mode marker and line come first, before the demands (SIMP-D2-207).
+        # The mode marker and line come first, before audit and demands (SIMP-D2-207).
         out["systemMessage"] = (mode[0] + " " + out.get("systemMessage", "")).strip()
         ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
         out["hookSpecificOutput"] = {

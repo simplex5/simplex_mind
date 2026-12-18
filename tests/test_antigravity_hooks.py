@@ -201,6 +201,77 @@ def test_pre_invocation_combines_and_debounces(tmp_path, monkeypatch):
     assert calls == []
 
 
+def test_pre_invocation_passes_memory_audit_blocks_through(tmp_path, monkeypatch):
+    """SIMP-D2-285: PreInvocation joins protocol_gate audit toggle/status with
+    memory_recall's <memory-audit> block into injectSteps, and stays quiet on
+    0-recall turns."""
+    root = _make_fake_repo(tmp_path, ["memory/protocol_gate.py", "memory/memory_recall.py"])
+
+    gate_ctx = (
+        "<memory-audit-toggle> Memory Audit is now ON </memory-audit-toggle>\n"
+        "<memory-audit-status> memory audit: ON (1/2 alpha, 1/2 total unreviewed) </memory-audit-status>\n"
+        "<reading-step/>"
+    )
+    recall_ctx = "<memory-recall>m1\n</memory-recall>\n\n<memory-audit>recall_log_id: #7</memory-audit>"
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        script_name = Path(cmd[1]).name
+        if script_name == "protocol_gate.py":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({
+                    "systemMessage": "[memory-audit: ON]",
+                    "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": gate_ctx},
+                }).encode("utf-8"),
+            )
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "systemMessage": "[memory-recall: ALPH-M-T9-001 unfiled]",
+                "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": recall_ctx},
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "c-audit", "invocationNum": 0, "lastUserInput": "memory audit on: check navmesh snap"},
+        repo_root=root,
+    )
+    assert out == {
+        "injectSteps": [{"systemMessage": {"systemMessage": f"{gate_ctx}\n\n{recall_ctx}"}}]
+    }
+    injected = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "<memory-audit-toggle>" in injected
+    assert "<memory-audit-status>" in injected
+    assert "<memory-audit>" in injected
+
+    # Zero-recall turn while audit is ON: memory_recall emits empty stdout, status still passes through
+    def fake_run_zero(cmd, input, capture_output, timeout, env, cwd):
+        script_name = Path(cmd[1]).name
+        if script_name == "protocol_gate.py":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": "<memory-audit-status> ON </memory-audit-status>",
+                    },
+                }).encode("utf-8"),
+            )
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_zero)
+    out_zero = agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "c-audit", "invocationNum": 0, "lastUserInput": "unrelated prompt"},
+        repo_root=root,
+    )
+    assert out_zero == {
+        "injectSteps": [{"systemMessage": {"systemMessage": "<memory-audit-status> ON </memory-audit-status>"}}]
+    }
+
+
 # ── PreToolUse ────────────────────────────────────────────────────────────────
 
 

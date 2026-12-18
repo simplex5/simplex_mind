@@ -1756,3 +1756,190 @@ def test_the_gate_never_seeds_a_claude_tab_record_for_a_hermes_session(gate_env,
     hook_state.stamp_session_start("cp1", "2026-10-19 08:00:00", project="alpha")
     gate_env.run("cp1")                                  # a Claude Code session: seeded, as before
     assert hook_state.read_process_record("4321") == ("ok", {"current": "alpha"})
+
+
+# ── SIMP-D2-285 piece 2: Memory Audit toggle & live status in protocol_gate ──
+
+
+def _gate_events(hooks_db, session_id):
+    con = sqlite3.connect(hooks_db)
+    con.row_factory = sqlite3.Row
+    try:
+        return [
+            dict(r)
+            for r in con.execute(
+                "SELECT check_name, outcome, reason FROM hook_events "
+                "WHERE hook = 'protocol_gate' AND session_id = ? ORDER BY id",
+                (session_id,),
+            ).fetchall()
+        ]
+    finally:
+        con.close()
+
+
+def test_memory_audit_on_toggles_session_emits_marker_status_and_logs(gate_env, monkeypatch):
+    from memory import hook_state, memory_db
+
+    full_mem = gate_env.tmp / "full-memory.db"
+    monkeypatch.setattr(memory_db, "DB_PATH", full_mem)
+    monkeypatch.setattr(memory_db, "_schema_ready", False)
+    monkeypatch.setattr(protocol_gate, "MEMORY_DB", full_mem)
+
+    r1 = memory_db.add_entry("Alpha navmesh note one", entry_type="fact", importance=7, scope="alpha")
+    assert r1["success"], r1
+    eid1 = r1["entry"]["id"] if "entry" in r1 else r1["id"]
+    memory_db.add_entry("Alpha navmesh note two", entry_type="fact", importance=7, scope="alpha")
+    memory_db.add_entry("Brain note one", entry_type="fact", importance=7, scope="simplex_mind")
+    assert hook_state.record_audit_review(eid1, "keep", session_id="ma-on")
+
+    rc, out = gate_env.run("ma-on", prompt="memory audit on")
+    assert rc == 0 and out is not None
+    assert hook_state.is_memory_audit_on("ma-on") is True
+    assert hook_state.get_memory_audit("ma-on").get("by") == "chat"
+    assert out["systemMessage"] == "[memory-audit: ON]"
+
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "<memory-audit-toggle>" in ctx and "Memory Audit is now ON" in ctx
+    assert "<memory-audit-status>" in ctx
+    assert "memory audit: ON (1/2 alpha, 2/3 total unreviewed)" in ctx
+    assert protocol_gate.READING_STEP in ctx
+    assert ctx.index("<memory-audit-toggle>") < ctx.index("<memory-audit-status>") < ctx.index("<reading-step>")
+
+    evts = [(e["check_name"], e["outcome"], e["reason"]) for e in _gate_events(gate_env.tmp / "hooks.db", "ma-on")]
+    assert ("memory_audit", "fired", "set:on") in evts
+    assert ("memory_audit_status", "fired", None) in evts
+
+
+def test_memory_audit_on_marker_sits_before_protocol_gate_demands(gate_env):
+    _resolve_tickets(gate_env.tickets_db, 5, "2099-01-01 00:00:00")
+    rc, out = gate_env.run("ma-dem", prompt="memory audit on: check the build")
+    assert rc == 0 and out is not None
+    assert out["systemMessage"] == "[memory-audit: ON] [protocol-gate: cadence]"
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (
+        ctx.index("<memory-audit-toggle>")
+        < ctx.index("<memory-audit-status>")
+        < ctx.index("<reading-step>")
+        < ctx.index("<protocol-gate>")
+    )
+
+
+def test_memory_audit_off_toggles_off_and_omits_status(gate_env):
+    from memory import hook_state
+
+    assert hook_state.set_memory_audit("ma-off", True, by="chat")
+    rc, out = gate_env.run("ma-off", prompt="memory audit off")
+    assert rc == 0 and out is not None
+    assert hook_state.is_memory_audit_on("ma-off") is False
+    assert out["systemMessage"] == "[memory-audit: OFF]"
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "<memory-audit-toggle>" in ctx and "Memory Audit is now OFF" in ctx
+    assert "<memory-audit-status>" not in ctx
+    assert ctx.index("<memory-audit-toggle>") < ctx.index("<reading-step>")
+
+    evts = [(e["check_name"], e["outcome"], e["reason"]) for e in _gate_events(gate_env.tmp / "hooks.db", "ma-off")]
+    assert ("memory_audit", "fired", "set:off") in evts
+    assert not any(c == "memory_audit_status" for c, _, _ in evts)
+
+
+def test_memory_audit_status_persists_on_subsequent_turns_including_talk_mode(gate_env):
+    from memory import hook_state
+
+    rc, _ = gate_env.run("ma-talk", prompt="memory audit on")
+    assert rc == 0
+    # Regular follow-up turn: status emitted, no toggle marker/block
+    rc, out = gate_env.run("ma-talk", prompt="what changed in the recall hook?")
+    assert rc == 0 and out is not None
+    assert "systemMessage" not in out
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "<memory-audit-toggle>" not in ctx
+    assert "<memory-audit-status>" in ctx
+    assert "<reading-step>" in ctx
+    assert ctx.index("<memory-audit-status>") < ctx.index("<reading-step>")
+
+    # Switch to Talk mode while audit is ON: reading suppressed, audit status KEPT
+    rc, out = gate_env.run("ma-talk", prompt="talk: explain how the tree walks")
+    assert rc == 0 and out is not None
+    assert out["systemMessage"] == "[mode: talk - you typed it]"
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "<mode>" in ctx and "<memory-audit-status>" in ctx
+    assert "<reading-step>" not in ctx
+    assert ctx.index("<mode>") < ctx.index("<memory-audit-status>")
+
+    # Follow-up turn already in Talk mode: reading suppressed, audit status KEPT, no marker
+    assert hook_state.get_state(hook_state.MODE_HOOK, "ma-talk")["mode"] == "talk"
+    rc, out = gate_env.run("ma-talk", prompt="and what about unsorted entries?")
+    assert rc == 0 and out is not None
+    assert "systemMessage" not in out
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "<memory-audit-status>" in ctx
+    assert "<reading-step>" not in ctx
+
+
+def test_memory_audit_new_session_starts_off(gate_env):
+    gate_env.run("ma-s1", prompt="memory audit on")
+    rc, out = gate_env.run("ma-s2", prompt="hello after clear")
+    assert rc == 0
+    assert quiet(out)
+
+
+@pytest.mark.parametrize("prompt", [
+    "MEMORY AUDIT ON",
+    "MEMORY AUDIT OFF",
+    "memory audit on the tree is broken",
+    "please turn memory audit on for me",
+])
+def test_memory_audit_ignores_all_caps_and_prose(gate_env, prompt):
+    from memory import hook_state
+
+    rc, out = gate_env.run("ma-ign", prompt=prompt)
+    assert rc == 0
+    assert quiet(out)
+    assert hook_state.is_memory_audit_on("ma-ign") is False
+
+
+def test_memory_audit_write_failure_degrades_visibly_without_on_marker(gate_env, monkeypatch):
+    from memory import hook_state
+
+    monkeypatch.setattr(hook_state, "set_memory_audit", lambda *a, **kw: False)
+    rc, out = gate_env.run("ma-fail", prompt="memory audit on")
+    assert rc == 0 and out is not None
+    msg = out["systemMessage"]
+    assert "[protocol-gate degraded: memory_audit check failed (RuntimeError) — run doctor.py]" in msg
+    assert "[memory-audit: ON]" not in msg
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "<memory-audit-toggle>" not in ctx
+    assert "<memory-audit-status>" not in ctx
+
+    evts = [(e["check_name"], e["outcome"], e["reason"]) for e in _gate_events(gate_env.tmp / "hooks.db", "ma-fail")]
+    assert ("memory_audit", "degraded", "RuntimeError") in evts
+
+
+def test_memory_audit_tally_failure_fails_open(gate_env, monkeypatch):
+    from memory import hook_state, memory_audit
+
+    assert hook_state.set_memory_audit("ma-tf", True, by="chat")
+    monkeypatch.setattr(memory_audit, "unreviewed_tally", lambda *a, **kw: (_ for _ in ()).throw(OSError("disk busy")))
+    rc, out = gate_env.run("ma-tf", prompt="check status with failing tally")
+    assert rc == 0 and out is not None
+    assert "systemMessage" not in out
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "<memory-audit-status>" in ctx
+    assert "memory audit: ON (tally unavailable)" in ctx
+
+
+def test_protocol_gate_script_mode_does_not_import_heavy_modules():
+    """Script-mode import of protocol_gate.py must not load fastembed or memory_tree."""
+    import subprocess
+
+    mem_dir = Path(__file__).resolve().parents[1] / "src" / "utils" / "agent_skills" / "memory"
+    code = (
+        "import json, sys; "
+        f"sys.path.insert(0, {str(mem_dir)!r}); "
+        "import protocol_gate; "
+        "loaded = [m for m in ('fastembed', 'memory_tree', 'memory.memory_tree', 'numpy') if m in sys.modules]; "
+        "print(json.dumps(loaded))"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip()) == []

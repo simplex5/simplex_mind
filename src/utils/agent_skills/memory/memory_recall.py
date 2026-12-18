@@ -50,11 +50,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # script-mode fallback imports
 
 try:
-    from . import hook_state, memory_db
+    from . import hook_state, memory_audit, memory_db
     from .hybrid_search import tokenize, simple_bm25_score
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import hook_state
+    import memory_audit
     import memory_db
     from hybrid_search import tokenize, simple_bm25_score
 
@@ -131,6 +132,16 @@ PREAMBLE = (
     "details are.\n\n"
 )
 
+PREAMBLE_AUDIT = (
+    "<memory-recall> Facts recalled from memory.db because they match this request "
+    "(deterministic keyword + embedding match, not conversational inference). They "
+    "were recorded on the dates shown — treat as background and verify anything "
+    "time-sensitive. Memory Audit is ON for this session (overrides normal silent "
+    "recall): include these recalled entries in your Memory Audit proposal table at "
+    "the end of your reply. Each entry's path line is where it sits in the memory "
+    "tree; the ticket ids beside it are where its details are.\n\n"
+)
+
 
 def _read_only(path=None):
     """A read-only connection to one memory file (default memory_db.DB_PATH)."""
@@ -184,7 +195,7 @@ def candidates(injected: set, scope: str = 'auto', now: datetime = None) -> list
             # since v4 shipped lacks authored_at/context columns until the next
             # get_connection() — select what exists (SIMP-D2-093).
             have = {r[1] for r in con.execute("PRAGMA table_info(memory_entries)").fetchall()}
-            optional = [c for c in ("authored_at", "context", "tags") if c in have]
+            optional = [c for c in ("authored_at", "context", "tags", "old_id") if c in have]
             cols = ", ".join(["id", "type", "content", "importance", "scope", "created_at", *optional, "embedding"])
             rows += con.execute(
                 f"SELECT {cols} FROM memory_entries WHERE {pred_sql} AND importance >= ?",
@@ -1153,17 +1164,121 @@ def sanitize_session_id(raw) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", str(raw))[:64]
 
 
+def _format_audit_terms(terms: list, limit: int = 15) -> str:
+    """Format situation_terms for <memory-audit> diagnostics."""
+    if not terms:
+        return "(none)"
+    parts = []
+    for t in terms[:limit]:
+        if isinstance(t, (tuple, list)):
+            if len(t) >= 3:
+                w = f"{t[1]:g}" if isinstance(t[1], (int, float)) else str(t[1])
+                parts.append(f"{t[0]} {w} [{t[2]}]")
+            elif len(t) == 2:
+                w = f"{t[1]:g}" if isinstance(t[1], (int, float)) else str(t[1])
+                parts.append(f"{t[0]} {w}")
+            elif len(t) == 1:
+                parts.append(str(t[0]))
+        else:
+            parts.append(str(t))
+    if not parts:
+        return "(none)"
+    return ", ".join(parts) + (", ..." if len(terms) > limit else "")
+
+
+def format_audit_block(chosen: list, result: dict, scope: str, recall_log_id=None,
+                       reviewed_ids=None, tally=None) -> str:
+    """Build the <memory-audit> diagnostic & proposal-table context block for
+    turns where Memory Audit is ON and at least one memory was recalled (SIMP-D2-285)."""
+    reviewed_set = {str(x) for x in (reviewed_ids or ())}
+    legacy_reviewed = memory_audit._legacy_reviewed_ids(reviewed_set)
+
+    log_label = f"#{recall_log_id}" if recall_log_id is not None else "unavailable"
+    cite_label = f"recall_log #{recall_log_id}" if recall_log_id is not None else "recall_log #<id>"
+    best_sorted = float(result.get("best_sorted") or 0.0)
+    unsorted_state = "open" if result.get("unsorted_open") else "closed"
+    terms_line = _format_audit_terms(result.get("situation") or [], limit=15)
+    lit_line = _lit_line(result.get("lit") or [], limit=8)
+
+    lines = [
+        "<memory-audit> Memory Audit is ON for this session. Append a weekly-sweep-style "
+        "proposal table at the end of your reply for the recalled memories below. Primary "
+        "goal: diagnose memory-architecture flaws from the recall_log trace below (not only "
+        "entry-level bandaids).",
+        f"recall_log_id: {log_label} | scope: {scope} | embed: {result.get('embed', '?')} | "
+        f"unsorted_tier: {unsorted_state} (best_sorted={best_sorted:.2f})",
+        f"situation_terms: {terms_line}",
+        f"lit_nodes: {lit_line}",
+        "recalled:",
+    ]
+
+    for r in chosen:
+        entry = r["entry"]
+        eid = str(entry["id"])
+        old_id = entry.get("old_id")
+        is_rev = (
+            eid in reviewed_set
+            or (old_id is not None and str(old_id) in reviewed_set)
+            or memory_audit._is_entry_reviewed(eid, old_id, reviewed_set, legacy_reviewed)
+        )
+        rev_str = "yes" if is_rev else "no"
+        group = r.get("node") or "unfiled"
+        prefix = (
+            f"- {eid} | scope={entry.get('scope')} | group={group} | "
+            f"imp={entry.get('importance')} | type={entry.get('type')} | reviewed={rev_str}"
+        )
+        if r.get("tier") == "sorted":
+            words = ", ".join(str(w) for w in (r.get("words") or [])[:10]) or "-"
+            score = float(r.get("score") or 0.0)
+            strength = float(r.get("strength") or 0.0)
+            node_strength = float(r.get("node_strength") or 0.0)
+            text_score = float(r.get("text") or 0.0)
+            ramp = float(r.get("ramp") if r.get("ramp") is not None else 1.0)
+            lines.append(
+                f"{prefix} | tier=sorted match={r.get('match')} score={score:.2f} "
+                f"strength={strength:.2f} node_strength={node_strength:.2f} "
+                f"text={text_score:.2f} ramp={ramp:.2f} words={words}"
+            )
+        else:
+            shared = ", ".join(str(w) for w in (r.get("shared") or [])[:10]) or "-"
+            score = float(r.get("score") or 0.0)
+            bm25 = float(r.get("bm25") or 0.0)
+            cov = float(r.get("cov") or 0.0)
+            cos = float(r.get("cos") or 0.0)
+            lines.append(
+                f"{prefix} | tier=unsorted match={r.get('match')} score={score:.2f} "
+                f"bm25={bm25:.2f} cov={cov:.2f} cos={cos:.2f} shared={shared}"
+            )
+
+    lines.extend([
+        f"tally: {memory_audit.format_footer_line(tally)}",
+        "Proposal table columns: | id | group | imp | fit | summary | rec | why | "
+        "(fit: good/weak/noise; summary: <=12 words from full entry; "
+        "rec: keep, retire, move -> <group>, imp <N>, or arch-bug; why: <=8 words).",
+        "Architecture-flaw categories to watch: over-broad node keywords, generic situation_terms, "
+        "unsorted catch-all, importance override, cross-scope bleed, write-time bugs.",
+        'Entry actions + mark reviewed: `simplex memory retire <ID> --reason "..."`, '
+        "`simplex memory tree link/unlink <ID> <group>`, `simplex memory set-importance <ID> <1-10>`, "
+        "`simplex memory audit review <ID...> --action <keep|retire|move|set-importance|miss|ticket>`.",
+        "Miss check: search for what should have surfaced + `simplex memory miss <ID>`.",
+        f"Architecture bug: `simplex ticket create --type bug --origin agent_found ...` citing {cite_label}.",
+        "Backlog drain on demand: `simplex memory audit next 10 --json`.",
+        "</memory-audit>",
+    ])
+    return "\n".join(lines)
+
+
 def _log_decision(session_id: str, prompt: str, transcript_path, result: dict, ids: list,
-                  scope: str = None) -> None:
+                  scope: str = None):
     """One recall_log row per decision (SIMP-L3-030): the weighted situation
-    terms and the brightest lit nodes since SIMP-L3-033. Fail-open: a failing
-    write never changes the hook's output."""
+    terms and the brightest lit nodes since SIMP-L3-033. Fail-open: returns
+    the new row id or None, never changing the hook's output."""
     try:
         lit = [[n["path"], n["strength"]] for n in result["lit"]]
-        hook_state.log_recall(session_id, prompt, transcript_path, result["situation"], ids, scope,
-                              lit_nodes=lit)
+        return hook_state.log_recall(session_id, prompt, transcript_path, result["situation"], ids, scope,
+                                     lit_nodes=lit)
     except Exception:
-        pass
+        return None
 
 
 def short_or_command(prompt: str) -> bool:
@@ -1199,12 +1314,15 @@ def main() -> int:
                              reason=reason, duration_ms=int((time.time() - t0) * 1000))
         return 0
 
-    if short_or_command(prompt):
+    parsed_toggle = memory_audit.parse_toggle_command(prompt)
+    effective_prompt = parsed_toggle[1] if parsed_toggle is not None else prompt
+
+    if short_or_command(effective_prompt):
         return _done("skipped", "short-or-command-prompt")
-    if hook_state.is_task_notification(prompt):
+    if hook_state.is_task_notification(effective_prompt):
         # A finished subagent's report, not the user's words (SIMP-D2-020).
         return _done("skipped", "task-notification")
-    if hook_state.is_harness_prompt(prompt):
+    if hook_state.is_harness_prompt(effective_prompt):
         return _done("skipped", "harness-prompt")
 
     state = hook_state.get_state("memory_recall", session_id, default={}) or {}
@@ -1215,9 +1333,9 @@ def main() -> int:
         injected = list(dict.fromkeys(stored[i] for i in injected))
         scope = memory_db._default_scope()   # what 'auto' resolves to, recorded with the decision
         pool = candidates(set(injected), POOL_SCOPE)
-        turns = _live_turns(prompt, data.get("transcript_path"))
-        terms = live_situation(prompt, data.get("transcript_path"), session_id, scope, turns=turns)
-        result = decide(prompt, pool, terms, scope, named=_tree().named_scopes([prompt, *turns]))
+        turns = _live_turns(effective_prompt, data.get("transcript_path"))
+        terms = live_situation(effective_prompt, data.get("transcript_path"), session_id, scope, turns=turns)
+        result = decide(effective_prompt, pool, terms, scope, named=_tree().named_scopes([effective_prompt, *turns]))
         chosen = [r for r in result["rows"] if r["admitted"]]
     except Exception as e:
         if not state.get("degraded_reported"):
@@ -1228,11 +1346,32 @@ def main() -> int:
         return _done("degraded", type(e).__name__)
 
     ids = [r["entry"]["id"] for r in chosen]
-    _log_decision(session_id, prompt, data.get("transcript_path"), result, ids, scope)
+    recall_log_id = _log_decision(session_id, effective_prompt, data.get("transcript_path"), result, ids, scope)
     if not chosen:
         return _done("skipped", _reason(result))
 
-    context = PREAMBLE + ENTRY_SEPARATOR.join(_render(r["entry"], r["label"]) for r in chosen) + "\n</memory-recall>"
+    audit_on = hook_state.is_memory_audit_on(session_id)
+    if audit_on:
+        reviewed_ids = hook_state.reviewed_entry_ids()
+        try:
+            tally = memory_audit.unreviewed_tally(scope)
+        except Exception:
+            tally = None
+        context = (
+            PREAMBLE_AUDIT
+            + ENTRY_SEPARATOR.join(_render(r["entry"], r["label"]) for r in chosen)
+            + "\n</memory-recall>\n\n"
+            + format_audit_block(
+                chosen,
+                result,
+                scope,
+                recall_log_id=recall_log_id,
+                reviewed_ids=reviewed_ids,
+                tally=tally,
+            )
+        )
+    else:
+        context = PREAMBLE + ENTRY_SEPARATOR.join(_render(r["entry"], r["label"]) for r in chosen) + "\n</memory-recall>"
     print(json.dumps({
         "systemMessage": _marker(chosen),
         "hookSpecificOutput": {

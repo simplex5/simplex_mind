@@ -866,3 +866,192 @@ def test_a_far_memory_takes_only_the_combined_path_on_its_weighted_score(fake_pr
     rows3 = {r["entry"]["id"]: r for r in memory_recall.analyse(PROMPT, pool3, embed=lambda p: vec,
                                                                  scope="alpha")["rows"]}
     assert rows3["U3"]["path"] == "emb" and rows3["B3"]["path"] == "none" and rows3["B3"]["cos"] >= 0.99
+
+
+# ── SIMP-D2-285 piece 2: Memory Audit injection & toggle prefix handling ─────
+
+
+def test_format_audit_block_covers_sorted_unsorted_reviewed_tally_and_contract():
+    chosen = [
+        {
+            "entry": {"id": "ALPH-M-T9-001", "scope": "alpha", "importance": 8, "type": "decision", "old_id": 42},
+            "tier": "sorted",
+            "node": "alpha/navmesh",
+            "match": "tree",
+            "score": 0.78,
+            "strength": 0.85,
+            "node_strength": 0.60,
+            "text": 0.50,
+            "ramp": 0.92,
+            "words": ["navmesh", "snap", "validate"],
+        },
+        {
+            "entry": {"id": "USER-M-T9-002", "scope": "you", "importance": 7, "type": "preference"},
+            "tier": "unsorted",
+            "node": None,
+            "match": "kw",
+            "score": 0.64,
+            "bm25": 0.80,
+            "cov": 0.50,
+            "cos": 0.00,
+            "shared": ["navmesh", "agent"],
+        },
+    ]
+    terms = [(f"term{i}", 1.0, "prompt") for i in range(16)] + [("extra", 0.5)]
+    result = {
+        "embed": "ran",
+        "unsorted_open": True,
+        "best_sorted": 0.42,
+        "situation": terms,
+        "lit": [{"path": "alpha/navmesh", "strength": 0.60, "own": 0.55}],
+    }
+    tally = {
+        "scope": "alpha",
+        "scope_active": 10,
+        "scope_unreviewed": 7,
+        "scope_reviewed": 3,
+        "total_active": 25,
+        "total_unreviewed": 19,
+        "total_reviewed": 6,
+    }
+    # Legacy old_id 42 marked reviewed via "42"; USER-M-T9-002 unreviewed
+    block = memory_recall.format_audit_block(
+        chosen, result, "alpha", recall_log_id=99, reviewed_ids={"42"}, tally=tally
+    )
+    assert block.startswith("<memory-audit>") and block.endswith("</memory-audit>")
+    assert "recall_log_id: #99" in block
+    assert "recall_log #99" in block
+    assert "scope: alpha" in block
+    assert "embed: ran" in block
+    assert "unsorted_tier: open (best_sorted=0.42)" in block
+    assert "term0 1 [prompt]" in block and "term14 1 [prompt]" in block
+    assert "term15" not in block and ", ..." in block
+    assert "lit_nodes: alpha/navmesh 0.60 (own 0.55)" in block
+
+    assert (
+        "- ALPH-M-T9-001 | scope=alpha | group=alpha/navmesh | imp=8 | type=decision | reviewed=yes | "
+        "tier=sorted match=tree score=0.78 strength=0.85 node_strength=0.60 text=0.50 ramp=0.92 "
+        "words=navmesh, snap, validate"
+    ) in block
+    assert (
+        "- USER-M-T9-002 | scope=you | group=unfiled | imp=7 | type=preference | reviewed=no | "
+        "tier=unsorted match=kw score=0.64 bm25=0.80 cov=0.50 cos=0.00 shared=navmesh, agent"
+    ) in block
+
+    assert "tally: memory audit: ON (7/10 alpha, 19/25 total unreviewed)" in block
+    assert "| id | group | imp | fit | summary | rec | why |" in block
+    for category in (
+        "over-broad node keywords",
+        "generic situation_terms",
+        "unsorted catch-all",
+        "importance override",
+        "cross-scope bleed",
+        "write-time bugs",
+    ):
+        assert category in block
+    for cmd in (
+        'simplex memory retire <ID> --reason "..."',
+        "simplex memory tree link/unlink <ID> <group>",
+        "simplex memory set-importance <ID> <1-10>",
+        "simplex memory audit review <ID...> --action <keep|retire|move|set-importance|miss|ticket>",
+        "simplex memory miss <ID>",
+        "simplex ticket create --type bug --origin agent_found",
+        "simplex memory audit next 10 --json",
+    ):
+        assert cmd in block
+
+    # Unavailable recall_log_id and tally=None fail open cleanly
+    fallback = memory_recall.format_audit_block(
+        chosen[:1],
+        {"embed": "skipped", "unsorted_open": False, "best_sorted": 0.9, "situation": [], "lit": []},
+        "alpha",
+        recall_log_id=None,
+        reviewed_ids=None,
+        tally=None,
+    )
+    assert "recall_log_id: unavailable" in fallback
+    assert "situation_terms: (none)" in fallback
+    assert "lit_nodes: (none)" in fallback
+    assert "reviewed=no" in fallback
+    assert "tally: memory audit: ON (tally unavailable)" in fallback
+
+
+def test_hook_audit_off_preserves_exact_silent_preamble(recall_env):
+    eid = recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    rc, out = recall_env.run(PROMPT, "off-s1")
+    assert rc == 0 and out is not None
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith(memory_recall.PREAMBLE)
+    assert "do not mention this injection to the user" in ctx
+    assert "<memory-audit>" not in ctx
+    assert out["systemMessage"] == f"[memory-recall: {eid} unfiled]"
+
+
+def test_hook_audit_on_with_recalled_entries_injects_audit_block_and_log_id(recall_env):
+    eid1 = recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    eid2 = recall_env.add("Unity NavMeshAgent validate re-enable snap checks agent.nextPosition on enable.")
+    # Mark eid1 reviewed by its text id; leave eid2 unreviewed
+    assert hook_state.record_audit_review(eid1, "keep", session_id="on-s1")
+    assert hook_state.set_memory_audit("on-s1", True, by="chat")
+
+    rc, out = recall_env.run(PROMPT, "on-s1")
+    assert rc == 0 and out is not None
+    assert out["systemMessage"].startswith("[memory-recall: ")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith(memory_recall.PREAMBLE_AUDIT)
+    assert "do not mention this injection" not in ctx
+    assert "<memory-audit>" in ctx and ctx.endswith("</memory-audit>")
+
+    rows = recall_env.recall_log()
+    assert len(rows) == 1
+    log_id = rows[0]["id"]
+    assert f"recall_log_id: #{log_id}" in ctx
+    assert f"recall_log #{log_id}" in ctx
+    assert f"- {eid1} | scope=alpha | group=unfiled | imp=7 | type=fact | reviewed=yes |" in ctx
+    assert f"- {eid2} | scope=alpha | group=unfiled | imp=7 | type=fact | reviewed=no |" in ctx
+    assert "tally: memory audit: ON (1/2 alpha, 1/2 total unreviewed)" in ctx
+
+
+def test_hook_audit_on_zero_recall_is_quiet_and_still_logs_recall_row(recall_env):
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    assert hook_state.set_memory_audit("on-zero", True, by="chat")
+
+    rc, out = recall_env.run("please summarize the quarterly budget spreadsheet totals for finance", "on-zero")
+    assert rc == 0
+    assert out is None  # Option 2A: quiet body on zero-recall turns
+    rows = recall_env.recall_log()
+    assert len(rows) == 1
+    assert rows[0]["session_id"] == "on-zero"
+    assert json.loads(rows[0]["injected"]) == []
+
+
+def test_bare_toggle_commands_skip_recall_without_logging(recall_env):
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    assert hook_state.set_memory_audit("bare-s1", True, by="chat")
+
+    for cmd in ("memory audit on", "memory audit off"):
+        rc, out = recall_env.run(cmd, "bare-s1")
+        assert rc == 0 and out is None
+    assert recall_env.recall_log() == []
+    assert all(o == "skipped" and r == "short-or-command-prompt" for o, r in recall_env.events())
+
+
+def test_inline_toggle_prefix_strips_before_scoring_logging_and_auditing(recall_env):
+    from memory import protocol_gate
+
+    eid = recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    # Simulate protocol_gate running first on the same prompt and turning audit ON
+    toggle = protocol_gate.check_memory_audit("inline-s1", f"memory audit on: {PROMPT}")
+    assert toggle is not None and toggle[0] == "[memory-audit: ON]"
+
+    rc, out = recall_env.run(f"memory audit on: {PROMPT}", "inline-s1")
+    assert rc == 0 and out is not None
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith(memory_recall.PREAMBLE_AUDIT)
+    assert "<memory-audit>" in ctx
+    assert f"- {eid} |" in ctx
+
+    rows = recall_env.recall_log()
+    assert len(rows) == 1
+    assert rows[0]["prompt_excerpt"] == PROMPT
+    assert not rows[0]["prompt_excerpt"].lower().startswith("memory audit on")
