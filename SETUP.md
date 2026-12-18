@@ -100,7 +100,7 @@ It prints nine numbered steps:
 | 8 | scheduled jobs | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched. On Windows `scripts/setup_windows_tasks.ps1` registers per-user Task Scheduler tasks |
 | 9 | verify | marks onboarding complete, then runs `doctor.py` |
 
-**Success:** the output ends with `RESULT: HEALTHY with N warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. One warning (`memory sweep: never run`) is expected on a new machine. `local ci: gh not found / not logged in` appears until `gh auth login` has run (only `simplex ci` needs it). If Claude Code is installed, `claude code: verified against <version>, installed <newer>` may also appear when it is newer than `CLAUDE_CODE_VERIFIED_VERSION` in `src/utils/agent_skills/_common.py`. Each is a warning, not a failure.
+**Success:** the output ends with `RESULT: HEALTHY with N warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. One warning (`memory sweep: never run`) is expected on a new machine. `local ci: gh not found / not logged in` appears until `gh auth login` has run (only `simplex ci` needs it). Each is a warning, not a failure.
 **Failure:** a `bootstrap: FAILED — …` line naming the fix; see
 [Troubleshooting](#troubleshooting). Fix it and re-run the same command.
 

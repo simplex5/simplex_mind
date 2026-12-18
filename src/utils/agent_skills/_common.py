@@ -63,12 +63,10 @@ def utc_now_iso_z() -> str:
 
 # ── Claude Code compatibility (SIMP-D2-148) ─────────────────────────────────
 # Facts read out of the Claude Code binary, not promised by its docs: the
-# harness-sent prompt wordings and the project-folder naming rule below, plus
-# the transcript record shapes the ingester parses. The version they were last
-# verified against lives here; `simplex doctor` warns when the installed CLI is
-# newer. Bump it ONLY after re-running the compatibility audit (SIMP-D2-148)
-# against the new version — never just to silence the warning.
-CLAUDE_CODE_VERIFIED_VERSION = "2.1.293"
+# harness-sent prompt wordings, compaction summary prefix, project-folder
+# naming cap, and hook output text limit below, plus the transcript record
+# shapes the ingester parses. (The CLAUDE_CODE_VERIFIED_VERSION stamp and
+# doctor's `claude code` version-drift warning were removed in SIMP-D1-320.)
 
 # Fixed texts the harness submits as a prompt on its own (SIMP-D2-133). The two
 # prefixes cover the three auto-continuation wordings (2.1.291, unchanged in 2.1.293): "Your claude.ai

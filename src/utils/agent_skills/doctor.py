@@ -38,9 +38,9 @@ if sys_path_entry not in sys.path:
     sys.path.insert(0, sys_path_entry)
 
 try:
-    from ._common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION, connect_db
+    from ._common import REPO_ROOT, connect_db
 except ImportError:
-    from _common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION, connect_db
+    from _common import REPO_ROOT, connect_db
 
 try:
     from . import project_resolver
@@ -1617,41 +1617,6 @@ def _version_tuple(text: str):
     return tuple(int(part) for part in m.group(0).split(".")) if m else None
 
 
-def _installed_claude_version():
-    """What `claude --version` prints; None when the CLI is not on PATH, '' when
-    it is but did not answer in time. Never raises."""
-    exe = shutil.which("claude")
-    if not exe:
-        return None
-    try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
-        return (out.stdout or "").strip()
-    except Exception:
-        return ""
-
-
-def check_claude_code_version(root: Path) -> dict:
-    """Compatibility stamp (SIMP-D2-148): the hooks and the ingester lean on
-    Claude Code internals that were last audited at CLAUDE_CODE_VERIFIED_VERSION.
-    A newer CLI is a WARN — it may have moved them; an absent CLI is information."""
-    verified = CLAUDE_CODE_VERIFIED_VERSION
-    raw = _installed_claude_version()
-    if raw is None:
-        return _result("claude code", OK, f"verified against {verified}; installed: claude CLI not on PATH")
-    installed = _version_tuple(raw)
-    if installed is None:
-        return _result("claude code", OK,
-                       f"verified against {verified}; installed: unknown (claude --version gave no version)")
-    shown = ".".join(str(part) for part in installed)
-    if installed > _version_tuple(verified):
-        return _result("claude code", WARN,
-                       f"verified against {verified}, installed {shown} — newer than the last compatibility audit",
-                       "re-run the compatibility audit (ticket SIMP-D2-148: hook payloads, transcript record "
-                       "shapes, project-folder naming), then bump CLAUDE_CODE_VERIFIED_VERSION in "
-                       "src/utils/agent_skills/_common.py")
-    return _result("claude code", OK, f"verified against {verified}, installed {shown}")
-
-
 def check_local_ci(root: Path) -> dict:
     """simplex ci posts this machine's result as a GitHub commit status (SIMP-L3-059).
     Without a gh login it cannot: a WARN, never a failure — a CI runner has no login."""
@@ -1706,7 +1671,6 @@ CHECKS = [
     check_rule_index,
     check_hook_events,
     check_tab_project,
-    check_claude_code_version,
     check_local_ci,
     check_db_integrity,
     check_git_identity,

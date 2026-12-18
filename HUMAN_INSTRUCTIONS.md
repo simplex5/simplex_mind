@@ -142,7 +142,7 @@ This runs a battery of health checks — databases, config, hooks (`agy hooks`, 
 and `hermes` checks when wired — `hermes: not wired (optional)` otherwise), venv — and prints a
 one-line fix for anything broken. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)`
 (exit 0). A fresh setup may warn `memory sweep: never run`
-(clears after the first weekly run), `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`), or (if Claude Code is installed) `claude code: verified against <version>, installed <newer>`.
+(clears after the first weekly run) or `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`).
 
 Then see the digest your agent gets at session start:
 

@@ -6,8 +6,6 @@ import pytest
 
 import doctor
 
-_REAL_VERSION_PROBE = doctor._installed_claude_version
-
 
 def _gh_answers(installed=True, logged_in=True, auth_status_rc=0):
     import subprocess
@@ -26,11 +24,10 @@ def _gh_answers(installed=True, logged_in=True, auth_status_rc=0):
 
 @pytest.fixture(autouse=True)
 def _no_machine_probes(monkeypatch):
-    """Whole-doctor runs must not shell out to the installed `claude` nor scan the
+    """Whole-doctor runs must not probe external CLIs (`gh`, pixelbrowse) nor scan the
     real ~/.claude/projects; the tests of those checks stub what they need."""
     from conversation import conversation_ingest
     import local_ci
-    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: None)
     monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed=False))   # no real gh call
     monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
     monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
@@ -365,7 +362,7 @@ def test_file_sweep_check_states(fake_repo):
     assert doctor.check_file_sweep in doctor.CHECKS
 
 
-# ── SIMP-D2-148: Claude Code version stamp ───────────────────────────────────
+# ── version tuple helper & SIMP-D1-320 removal ───────────────────────────────
 
 def test_versions_compare_as_numbers_not_strings():
     assert doctor._version_tuple("2.1.291 (Claude Code)") == (2, 1, 291)
@@ -375,67 +372,12 @@ def test_versions_compare_as_numbers_not_strings():
     assert doctor._version_tuple("no version here") is None and doctor._version_tuple("") is None
 
 
-def _claude_says(monkeypatch, text):
-    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: text)
-    return doctor.check_claude_code_version(None)
-
-
-def test_claude_version_older_or_equal_is_ok(monkeypatch):
-    monkeypatch.setattr(doctor, "CLAUDE_CODE_VERIFIED_VERSION", "2.1.291")
-    same = _claude_says(monkeypatch, "2.1.291 (Claude Code)")
-    assert same["level"] == doctor.OK and same["detail"] == "verified against 2.1.291, installed 2.1.291"
-    older = _claude_says(monkeypatch, "2.1.99 (Claude Code)")     # 99 < 291 only as a number
-    assert older["level"] == doctor.OK and "installed 2.1.99" in older["detail"]
-
-
-def test_claude_version_newer_warns_and_says_what_to_do(monkeypatch):
-    monkeypatch.setattr(doctor, "CLAUDE_CODE_VERIFIED_VERSION", "2.1.291")
-    newer = _claude_says(monkeypatch, "2.1.1000 (Claude Code)")
-    assert newer["level"] == doctor.WARN
-    assert "verified against 2.1.291" in newer["detail"] and "installed 2.1.1000" in newer["detail"]
-    assert "re-run the compatibility audit" in newer["remedy"] and "SIMP-D2-148" in newer["remedy"]
-    assert "CLAUDE_CODE_VERIFIED_VERSION" in newer["remedy"]
-
-
-def test_claude_cli_missing_is_information_not_a_failure(monkeypatch):
-    missing = _claude_says(monkeypatch, None)
-    assert missing["level"] == doctor.OK
-    assert "verified against" in missing["detail"] and "installed: claude CLI not on PATH" in missing["detail"]
-    silent = _claude_says(monkeypatch, "")       # on PATH, but timed out or printed nothing
-    assert silent["level"] == doctor.OK and "installed: unknown" in silent["detail"]
-
-
-def test_installed_version_probe_never_raises(monkeypatch):
-    monkeypatch.setattr(doctor, "_installed_claude_version", _REAL_VERSION_PROBE)   # the probe itself
-    calls = []
-
-    def fake_run(cmd, **kw):
-        calls.append((cmd, kw.get("timeout")))
-        raise doctor.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
-    assert doctor._installed_claude_version() is None and calls == []      # absent: nothing is run
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/opt/bin/claude")
-    assert doctor._installed_claude_version() == ""
-    assert calls == [(["/opt/bin/claude", "--version"], 10)]
-    monkeypatch.setattr(doctor.subprocess, "run",
-                        lambda cmd, **kw: doctor.subprocess.CompletedProcess(cmd, 0, "2.1.291 (Claude Code)\n", ""))
-    assert doctor._installed_claude_version() == "2.1.291 (Claude Code)"
-
-
-def test_verified_version_is_stamped_in_common():
+def test_claude_code_version_check_removed():
     import _common
-    assert doctor._version_tuple(_common.CLAUDE_CODE_VERIFIED_VERSION) == (2, 1, 293)
-    assert doctor.check_claude_code_version in doctor.CHECKS
-
-
-def test_a_newer_claude_is_a_warning_and_never_changes_the_exit_code(fake_repo, monkeypatch, capsys):
-    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: "9.0.0 (Claude Code)")
-    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_claude_code_version])
-    rc = _run_main(monkeypatch, ["--root", str(fake_repo())])
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "[WARN] claude code: verified against" in out and "RESULT: HEALTHY with 1 warning(s)" in out
+    assert not hasattr(doctor, "check_claude_code_version")
+    assert not hasattr(doctor, "_installed_claude_version")
+    assert not hasattr(_common, "CLAUDE_CODE_VERIFIED_VERSION")
+    assert all(c.__name__ != "check_claude_code_version" for c in doctor.CHECKS)
 
 
 # ── SIMP-L3-059: local ci can report ──────────────────────────────────────────
@@ -871,7 +813,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
     assert names[-1] == "check_hermes"               # SIMP-D1-319: optional Hermes wiring check
-    assert len(doctor.CHECKS) == 41   # SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert len(doctor.CHECKS) == 40   # SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 

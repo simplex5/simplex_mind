@@ -102,7 +102,7 @@ memory-sweep state, statusline copies including `agy statusline`, the memory tre
 one-line fix per failure, exit 1 when
 degraded. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh
 setup may warn `memory sweep: never run` (clears after the
-first weekly run), `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`), or (if Claude Code is installed) `claude code: verified against <version>, installed <newer>`. `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
+first weekly run) or `local ci: gh not found / not logged in` (only `simplex ci` needs it; clears after `gh auth login`). `simplex` lives in the repo venv: `source venv/Scripts/activate` in Git Bash
 (`venv\Scripts\Activate.ps1` in PowerShell) once per terminal, or run
 `venv\Scripts\simplex.exe` by path — a bare `simplex` outside the venv is `command not found`. The transcript-ingest check below is the one
 Windows-specific piece worth verifying separately. (Transcripts are stored
