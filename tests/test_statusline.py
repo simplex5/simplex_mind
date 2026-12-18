@@ -509,3 +509,10 @@ def test_statusline_reads_the_stamp_without_sqlite3_or_jq(tmp_path):
     out, _ = _resolve_active(tmp_path, "develop", config, stamp="alpha",
                              path_env=str(bin_dir))
     assert out == "alpha|/work/alpha|session"
+
+
+def test_statusline_writes_session_state_inside_cache_dir():
+    """SIMP-D1-321: session state JSON goes to per-user CACHE_DIR, not shared /tmp."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert '"$CACHE_DIR/claude_session_state.json"' in text
+    assert '"$STATE_DIR/claude_session_state.json"' not in text

@@ -32,7 +32,7 @@ esac
 # The caches are read back and fed to arithmetic, so they live where only this user
 # can write: /tmp is shared on Linux/macOS, and a cache file planted there by another
 # user would be evaluated by (( )). %LOCALAPPDATA%\Temp is already per-user.
-# claude_session_state.json (the status JSON, written below) stays in STATE_DIR.
+# claude_session_state.json (the status JSON, written below) also lives in CACHE_DIR.
 if [[ "$STATE_DIR" == /tmp ]]; then
     CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/claude-statusline"
     mkdir -p "$CACHE_DIR" 2>/dev/null || true
@@ -51,7 +51,7 @@ num() {
 
 # ── Read stdin ──────────────────────────────────────────────────────────────
 INPUT=$(cat)
-echo "$INPUT" > "$STATE_DIR/claude_session_state.json"
+echo "$INPUT" > "$CACHE_DIR/claude_session_state.json"
 [[ -z "$INPUT" ]] && printf "Claude" && exit 0
 
 # ── JSON helpers (pure bash via python3 fallback or jq) ─────────────────────

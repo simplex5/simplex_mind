@@ -225,3 +225,15 @@ def test_agy_statusline_handles_null_model_and_zero_context(tmp_path):
     assert "CONTEXT 0 / ? (0%)" in out
     assert "PROJECT none (brain)" in out
     assert "SESSION $0.00" in out
+
+
+def test_agy_statusline_writes_session_state_inside_cache_dir(tmp_path):
+    """SIMP-D1-321: session state JSON lands in per-user CACHE_DIR, not STATE_DIR (/tmp)."""
+    _run_statusline(tmp_path, {
+        "cwd": str(tmp_path),
+        "conversation_id": "conv-state",
+        "model": {"display_name": "Gemini"},
+        "workspace": {"current_dir": str(tmp_path)},
+    })
+    assert (tmp_path / "cache" / "agy_session_state.json").is_file()
+    assert not (tmp_path / "state" / "agy_session_state.json").exists()

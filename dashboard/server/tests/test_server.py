@@ -329,3 +329,35 @@ def test_ensure_importable_names_a_missing_brain(monkeypatch, tmp_path):
     monkeypatch.setattr(brain, "_done", False)
     with pytest.raises(FileNotFoundError, match="nowhere"):
         brain.ensure_importable()
+
+
+# -- security headers and JSON body cap (SIMP-D1-321)
+
+def test_responses_send_security_headers_and_html_csp(live):
+    api = live.request("GET", "/api/health")
+    assert api.status == 200
+    assert api.headers["X-Content-Type-Options"] == "nosniff"
+    assert api.headers["X-Frame-Options"] == "DENY"
+    assert "Content-Security-Policy" not in api.headers
+
+    page = live.request("GET", "/", token=False)
+    assert page.status == 200
+    assert page.headers["X-Content-Type-Options"] == "nosniff"
+    assert page.headers["X-Frame-Options"] == "DENY"
+    csp = page.headers["Content-Security-Policy"]
+    assert "default-src 'self'" in csp
+    assert "script-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
+
+    asset = live.request("GET", "/assets/app.js", token=False)
+    assert asset.status == 200
+    assert asset.headers["X-Content-Type-Options"] == "nosniff"
+    assert asset.headers["X-Frame-Options"] == "DENY"
+
+
+def test_oversized_json_body_is_413(live, echo_route, monkeypatch):
+    monkeypatch.setattr(app, "JSON_MAX_BYTES", 64)
+    res = live.request("POST", "/api/test/echo/big", body=b'{"x":"' + b"a" * 100 + b'"}',
+                       headers={"Content-Type": "application/json"})
+    assert res.status == 413
+    assert "over" in json.loads(res.body)["error"]

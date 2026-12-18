@@ -62,6 +62,12 @@ class Request:
 
 
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")   # the methods that change data: they pass the Origin check
+JSON_MAX_BYTES = 2 * 1024 * 1024                     # cap on JSON write bodies (413 above this)
+HTML_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'self'"
+)
 
 
 @dataclass
@@ -183,8 +189,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if isinstance(payload, Raw):
-            self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(body)
 
@@ -194,6 +200,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", static.content_type(file))
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache" if file.suffix == ".html" else "max-age=31536000, immutable")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        if file.suffix == ".html":
+            self.send_header("Content-Security-Policy", HTML_CSP)
         self.end_headers()
         self.wfile.write(body)
 
@@ -264,6 +274,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise BadRequest("bad Content-Length") from None
+        if length > JSON_MAX_BYTES:
+            if length <= DRAIN_FACTOR * JSON_MAX_BYTES:
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            else:
+                self.close_connection = True
+            raise TooLarge(f"the body is over {JSON_MAX_BYTES // (1024 * 1024)} MB")
         raw = self.rfile.read(length) if length > 0 else b""
         if not raw.strip():
             return None

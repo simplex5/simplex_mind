@@ -45,7 +45,7 @@ num() {
 
 # ── Read stdin ───────────────────────────────────────────────────────────────
 INPUT=$(cat)
-printf '%s\n' "$INPUT" > "$STATE_DIR/agy_session_state.json" 2>/dev/null || true
+printf '%s\n' "$INPUT" > "$CACHE_DIR/agy_session_state.json" 2>/dev/null || true
 [[ -z "$INPUT" ]] && printf "Antigravity" && exit 0
 
 # ── Single-pass JSON extraction (one jq or one Python call, no eval) ─────────
