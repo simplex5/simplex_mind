@@ -651,6 +651,35 @@ def test_repo_js_tests_classified_as_tests():
     assert file_roles["dashboard/extension/test/body.test.js"] == "tests"
 
 
+def test_repo_no_subconscious_refs_catches_identifiers_typo_and_active_configs(tmp_path):
+    cfg = rc.load_config(REPO_ROOT)
+    _write(tmp_path, "src/utils/agent_skills/probe.py", "import subconscious_recall\n")
+    _write(tmp_path, "scripts/probe.sh", "echo SimplexMind-SubconsciousAudit\n")
+    _write(tmp_path, ".claude/settings.json", '{"hook": "subconscious_recall.py"}\n')
+    _write(tmp_path, ".agents/hooks.json", '{"note": "old subconcious hook"}\n')
+    _write(tmp_path, "docs/guide.md", "Do not use subconscious here.\n")
+    _write(tmp_path, ".github/workflows/ci.yml", "# subconscious_audit\n")
+    _write(tmp_path, "pyproject.toml", 'name = "subconscious"\n')
+    # Excluded / out-of-scope historical and meta paths stay quiet
+    _write(tmp_path, "docs/repo_consistency.yaml", "id: no-subconscious-refs\n")
+    _write(tmp_path, "database/memory/systems.md", "Subconscious was retired.\n")
+    _write(tmp_path, "testing/2026-10-07/old.md", "subconscious_audit\n")
+    _write(tmp_path, "tests/test_sample.py", "# subconscious_recall\n")
+
+    files = rc.tracked_files(tmp_path)
+    file_roles, _ = rc.classify_files(files, cfg)
+    hits = rc.scan_rules(tmp_path, files, file_roles, cfg, rule_id="no-subconscious-refs")
+    assert sorted(h["path"] for h in hits) == [
+        ".agents/hooks.json",
+        ".claude/settings.json",
+        ".github/workflows/ci.yml",
+        "docs/guide.md",
+        "pyproject.toml",
+        "scripts/probe.sh",
+        "src/utils/agent_skills/probe.py",
+    ]
+
+
 def test_doctor_check_repo_consistency_parses_config_once(tmp_path, monkeypatch):
     _write_config(tmp_path, _minimal_config())
     _write(tmp_path, "src/a.py", "x = 1\n")

@@ -213,17 +213,21 @@ rules:
   - id: no-subconscious-refs
     description: "Subconscious was retired (SIMP-D2-197); live code and docs must not reintroduce references"
     severity: fail
-    pattern: "\\bsubconscious\\b"
+    pattern: "subcons?cious"
     ignore_case: true
     skip_comments: false
     roles:
+      - cli-config/agents
       - brain-instructions
       - brain-rules
       - user-docs
+      - project-docs
       - dashboard-ui
       - dashboard-server
       - dashboard-extension
+      - dashboard-other
       - office-app
+      - office-other
       - brain-cli
       - brain-core-skills
       - brain-memory
@@ -232,6 +236,8 @@ rules:
       - project-relay
       - cli-adapters
       - scripts
+      - ci-config
+      - repo-config
     exclude_paths:
       - "docs/repo_consistency.yaml"
 
