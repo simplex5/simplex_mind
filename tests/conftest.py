@@ -33,6 +33,9 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     # A Hermes terminal sets HERMES_SESSION_ID; the resolver then answers from that
     # session's record alone (SIMP-D1-260). Tests that need it set it themselves.
     monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    # Antigravity CLI sets ANTIGRAVITY_CONVERSATION_ID; hook_state.current_session_id
+    # reads it, so tests must never inherit the host conversation id (SIMP-D2-285).
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     # Isolate HERMES_HOME so no test ever reads ~/.hermes (SIMP-D1-319).
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated-hermes"))
     # The active-project setting, its shell export and the session pin (SIMP-D1-121):
@@ -141,7 +144,8 @@ def _isolate_session_env(tmp_path_factory):
     function-scoped _isolate_live_dbs, so strip live session/project env vars and
     isolate HERMES_HOME for the whole pytest session too (SIMP-D1-319)."""
     mp = pytest.MonkeyPatch()
-    for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "HERMES_SESSION_ID", "CLAUDE_ENV_FILE"):
+    for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "HERMES_SESSION_ID",
+                "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_ENV_FILE"):
         mp.delenv(key, raising=False)
     for name in [n for n in os.environ if n.startswith("SIMPLEX_")]:
         mp.delenv(name, raising=False)

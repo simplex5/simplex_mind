@@ -55,7 +55,7 @@ FAIL_TAIL_LINES = 30
 # A runner has none of these; inherited from the user's shell they would steer the clone's
 # doctor and tests towards the live checkout's projects (SIMP-D1-121).
 _RUNNER_UNSET = ("SIMPLEX_PROJECT", "CLAUDE_ENV_FILE", "CLAUDE_PROJECT_DIR", "CLAUDE_CODE_SESSION_ID",
-                 "CLAUDE_PID", "SIMPLEX_CI_DIR", "HERMES_SESSION_ID")
+                 "CLAUDE_PID", "SIMPLEX_CI_DIR", "HERMES_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID")
 _GH_LOGIN = "run: gh auth login"
 _GH_CHECK = "check: gh auth status, or run: gh auth login"
 API_ERROR_CHARS = 200

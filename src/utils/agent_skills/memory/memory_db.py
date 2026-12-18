@@ -2103,6 +2103,64 @@ def restore_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
         conn.close()
 
 
+def set_importance(entry_id: Union[str, int], importance: int,
+                   reason: Optional[str] = None) -> Dict[str, Any]:
+    """Update an active memory entry's importance (1-10) in place without
+    touching content, content_hash, embedding, embedding_model, or tree
+    keywords (SIMP-D2-285). Optional reason is appended to context as
+    'importance <old>-><new> <date>: <reason>'."""
+    if isinstance(importance, bool) or not isinstance(importance, int) or not (1 <= importance <= 10):
+        return {"success": False, "error": "Importance must be an integer between 1 and 10"}
+    given = entry_id
+    conn, entry_id, _store = _open_entry(given)
+    if entry_id is None:
+        if conn is not None:
+            conn.close()
+        return {"success": False, "error": f"Memory entry {given} not found"}
+    try:
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        row = cursor.fetchone()
+        if not row:
+            return {"success": False, "error": f"Memory entry {given} not found"}
+        row = dict(row)
+        if not row.get('is_active'):
+            return {"success": False,
+                    "error": f"Memory entry {entry_id} is inactive; restore it before changing importance"}
+        old_importance = row['importance']
+        clean_reason = reason.strip() if isinstance(reason, str) else ""
+        if clean_reason:
+            stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+            note = f"importance {old_importance}->{importance} {stamp}: {clean_reason}"
+            ctx = row.get('context')
+            new_ctx = f"{ctx}; {note}" if ctx else note
+            cursor.execute('''
+                UPDATE memory_entries
+                SET importance = ?, context = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            ''', (importance, new_ctx, entry_id))
+        else:
+            cursor.execute('''
+                UPDATE memory_entries
+                SET importance = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            ''', (importance, entry_id))
+        cursor.execute('INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, ?)',
+                       (entry_id, 'update'))
+        conn.commit()
+        cursor.execute('SELECT * FROM memory_entries WHERE id = ?', (entry_id,))
+        updated_row = cursor.fetchone()
+        return {
+            "success": True,
+            "entry": row_to_dict(updated_row),
+            "old_importance": old_importance,
+            "importance": importance,
+            "message": f"Memory entry {entry_id} importance updated: {old_importance} -> {importance}",
+        }
+    finally:
+        conn.close()
+
+
 DUP_MIN_TOKENS = 6   # fewer content tokens cannot be judged by overlap (SIMP-D2-083; raised 4->6 by SIMP-D2-098 after a 4-word entry scored 100%)
 SNIPPET_CHARS = 100  # guard messages quote the hit up to here, cut on a word boundary (SIMP-D2-101)
 

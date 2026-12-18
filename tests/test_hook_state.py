@@ -510,3 +510,145 @@ def test_read_hermes_answer_takes_the_stamp_only_with_no_record(hooks_db):
     assert hooks_db.read_hermes_answer("c1") == ("stamp", "")
     hooks_db.set_state(hooks_db.SESSION_HOOK, "h4", "not an object")
     assert hooks_db.read_hermes_answer("h4") == ("none", "")
+
+
+# ── SIMP-D2-285: Memory Audit toggle & permanent memory_audit_reviews ────────
+
+def test_memory_audit_reviews_schema_and_not_pruned_on_retention(hooks_db):
+    assert hooks_db.record_audit_review("SIMP-M-T9-001", "keep", note="still true", session_id="s1")
+    conn = hooks_db.get_connection()
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(memory_audit_reviews)").fetchall()}
+    assert {"entry_id", "action", "note", "session_id", "reviewed_at"} <= cols
+    conn.execute(
+        "UPDATE memory_audit_reviews SET reviewed_at = datetime('now', '-365 days') WHERE entry_id = ?",
+        ("SIMP-M-T9-001",),
+    )
+    conn.commit()
+    conn.close()
+    # Trigger retention prunes across other tables
+    assert hooks_db.log_event("gate", "s1", "c", "fired")
+    assert hooks_db.log_evidence("s1", "test", "pytest", 1)
+    assert hooks_db.log_launch("s1", "implementer-m", "launched")
+    assert hooks_db.log_recall("s1", "prompt", None, [], []) is not None
+    assert hooks_db.reviewed_entry_ids() == {"SIMP-M-T9-001"}
+
+
+def test_memory_audit_toggle_round_trip_read_only_and_fail_open(hooks_db, tmp_path, monkeypatch):
+    # Read-only queries never create hooks.db
+    assert hooks_db.get_memory_audit("s1") == {}
+    assert hooks_db.is_memory_audit_on("s1") is False
+    assert not hooks_db.DB_PATH.exists()
+
+    # Empty/blank session id refused
+    assert hooks_db.set_memory_audit("", True) is False
+    assert hooks_db.get_memory_audit("") == {}
+    assert not hooks_db.DB_PATH.exists()
+
+    # Round-trip + per-session isolation + cleaning
+    assert hooks_db.set_memory_audit("a/b", True, by="chat") is True
+    assert hooks_db.is_memory_audit_on("a/b") is True
+    assert hooks_db.is_memory_audit_on("a_b") is True
+    assert hooks_db.is_memory_audit_on("other") is False
+    state = hooks_db.get_memory_audit("a/b")
+    assert state["enabled"] is True
+    assert state["by"] == "chat"
+    assert len(state["set_at"]) == 19
+
+    assert hooks_db.set_memory_audit("a/b", False, by="cli") is True
+    assert hooks_db.is_memory_audit_on("a/b") is False
+    assert hooks_db.get_memory_audit("a/b")["by"] == "cli"
+
+    # Non-dict JSON in state fails open to {}
+    hooks_db.set_state(hooks_db.MEMORY_AUDIT_HOOK, "badjson", [1, 2, 3])
+    assert hooks_db.get_memory_audit("badjson") == {}
+    assert hooks_db.is_memory_audit_on("badjson") is False
+
+    # Broken DB fails open without raising
+    bad = tmp_path / "broken-hooks.db"
+    bad.write_bytes(b"not sqlite" * 50)
+    monkeypatch.setattr(hooks_db, "DB_PATH", bad)
+    assert hooks_db.get_memory_audit("a/b") == {}
+    assert hooks_db.is_memory_audit_on("a/b") is False
+    assert hooks_db.set_memory_audit("a/b", True) is False
+
+
+@pytest.mark.parametrize("cc,agy,hermes,pid,expected", [
+    ("cc-1", "agy-1", "h-1", None, "cc-1"),        # CLAUDE_CODE_SESSION_ID wins
+    ("cc/1", None, None, None, "cc_1"),            # cleaned
+    (None, "agy-1", "h-1", None, "agy-1"),         # ANTIGRAVITY_CONVERSATION_ID > HERMES
+    ("", "agy/2", "h-1", "999", "agy_2"),          # ANTIGRAVITY works even if CLAUDE_PID set
+    (None, None, "h-1", None, "h-1"),              # HERMES fallback
+    (None, None, "h-1", "4321", None),             # CLAUDE_PID blocks HERMES
+    ("  ", None, "h-1", None, None),               # non-empty CLAUDE_CODE_SESSION_ID blocks HERMES
+    (None, None, None, None, None),                # none set
+    ("", "", "", None, None),                      # all empty
+])
+def test_current_session_id_precedence(monkeypatch, cc, agy, hermes, pid, expected):
+    for name, val in (
+        ("CLAUDE_CODE_SESSION_ID", cc),
+        ("ANTIGRAVITY_CONVERSATION_ID", agy),
+        ("HERMES_SESSION_ID", hermes),
+        ("CLAUDE_PID", pid),
+    ):
+        if val is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, val)
+    assert hook_state.current_session_id() == expected
+
+
+def test_audit_reviews_record_query_chunking_and_fail_open(hooks_db, tmp_path, monkeypatch):
+    # Read-only before DB exists
+    assert hooks_db.reviewed_entry_ids() == set()
+    assert hooks_db.get_audit_reviews() == {}
+    assert hooks_db.get_audit_reviews([]) == {}
+    assert hooks_db.get_audit_reviews(["SIMP-M-T9-001"]) == {}
+    assert not hooks_db.DB_PATH.exists()
+
+    # Invalid inputs rejected
+    assert hooks_db.record_audit_review("", "keep") is False
+    assert hooks_db.record_audit_review("   ", "keep") is False
+    assert hooks_db.record_audit_review("SIMP-M-T9-001", "") is False
+    assert hooks_db.record_audit_review(None, "keep") is False
+    assert not hooks_db.DB_PATH.exists()
+
+    # Upsert and overwrite
+    assert hooks_db.record_audit_review("SIMP-M-T9-001", "keep", note="  good  ", session_id="s/1") is True
+    assert hooks_db.record_audit_review("SIMP-M-T9-002", "retire", note="   ", session_id=None) is True
+    assert hooks_db.reviewed_entry_ids() == {"SIMP-M-T9-001", "SIMP-M-T9-002"}
+    reviews = hooks_db.get_audit_reviews()
+    assert reviews["SIMP-M-T9-001"]["action"] == "keep"
+    assert reviews["SIMP-M-T9-001"]["note"] == "good"
+    assert reviews["SIMP-M-T9-001"]["session_id"] == "s_1"
+    assert reviews["SIMP-M-T9-002"]["note"] is None
+    assert reviews["SIMP-M-T9-002"]["session_id"] is None
+
+    # Replace existing entry_id
+    assert hooks_db.record_audit_review("SIMP-M-T9-001", "set-importance", note="raised to 8") is True
+    one = hooks_db.get_audit_reviews(["SIMP-M-T9-001", "MISSING"])
+    assert list(one.keys()) == ["SIMP-M-T9-001"]
+    assert one["SIMP-M-T9-001"]["action"] == "set-importance"
+
+    # Batch chunking (> 500 ids)
+    many = [f"SIMP-M-T9-{i:04d}" for i in range(1, 550)]
+    res_many = hooks_db.get_audit_reviews(many + ["SIMP-M-T9-001"])
+    assert "SIMP-M-T9-001" in res_many
+
+    # DB without memory_audit_reviews table fails open
+    import sqlite3
+    old_db = tmp_path / "old-hooks.db"
+    con = sqlite3.connect(old_db)
+    con.execute("CREATE TABLE hook_events (id INTEGER PRIMARY KEY)")
+    con.close()
+    monkeypatch.setattr(hooks_db, "DB_PATH", old_db)
+    assert hooks_db.reviewed_entry_ids() == set()
+    assert hooks_db.get_audit_reviews() == {}
+    assert hooks_db.get_audit_reviews(["SIMP-M-T9-001"]) == {}
+
+    # Corrupt DB fails open
+    bad = tmp_path / "bad-reviews.db"
+    bad.write_bytes(b"corrupt" * 50)
+    monkeypatch.setattr(hooks_db, "DB_PATH", bad)
+    assert hooks_db.reviewed_entry_ids() == set()
+    assert hooks_db.get_audit_reviews() == {}
+    assert hooks_db.record_audit_review("SIMP-M-T9-001", "keep") is False

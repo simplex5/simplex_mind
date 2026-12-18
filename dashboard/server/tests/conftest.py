@@ -163,7 +163,8 @@ def tmp_brain(tmp_path, monkeypatch) -> TmpBrain:
     projects_yaml.write_text("machine: T9\nprojects: {}\n")
 
     pr = modules["project_resolver"]
-    for key in ("HERMES_SESSION_ID", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "SIMPLEX_PROJECT"):
+    for key in ("HERMES_SESSION_ID", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID",
+                "ANTIGRAVITY_CONVERSATION_ID", "SIMPLEX_PROJECT"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(pr, "_PROJECTS_YAML", projects_yaml)
     monkeypatch.setattr(pr, "_REPO_ROOT", root)

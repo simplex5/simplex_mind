@@ -98,6 +98,28 @@ def test_memory_tree_reaches_its_module(monkeypatch):
     assert seen["argv"] == ["show", "global", "--members"]
 
 
+def test_memory_audit_and_set_importance_reach_their_modules(monkeypatch):
+    """SIMP-D2-285: `simplex memory audit <sub>` -> memory_audit;
+    `simplex memory set-importance` -> memory_set_importance."""
+    assert cli.COMMANDS[("memory", "audit")] == ("memory.memory_audit", [])
+    assert cli.COMMANDS[("memory", "set-importance")] == ("memory.memory_set_importance", [])
+    seen = {}
+    for name in ("memory.memory_audit", "memory.memory_set_importance"):
+        fake = types.ModuleType(name)
+
+        def fake_main(name=name):
+            seen[name] = sys.argv[1:]
+            return 0
+        fake.main = fake_main
+        monkeypatch.setitem(sys.modules, name, fake)
+    assert cli.main(["memory", "audit", "next", "5", "--sort", "oldest"]) == 0
+    assert cli.main(["memory", "set-importance", "SIMP-M-T9-001", "8", "--reason", "core rule"]) == 0
+    assert seen == {
+        "memory.memory_audit": ["next", "5", "--sort", "oldest"],
+        "memory.memory_set_importance": ["SIMP-M-T9-001", "8", "--reason", "core rule"],
+    }
+
+
 def test_checklist_marks_reaches_its_module(monkeypatch):
     """SIMP-D1-110: `simplex checklist marks <results.json>` -> checklist_marks,
     the arguments passed through unchanged."""

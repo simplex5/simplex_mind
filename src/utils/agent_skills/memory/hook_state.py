@@ -6,7 +6,7 @@ Purpose: Durable per-session state + append-only event log for the hook layer
          died on temp wipes, and left no queryable trail of what the
          enforcement layer actually did.
 
-Six tables:
+Seven tables:
     hook_session_state — one JSON blob per (session, hook): the once-per-session
         throttle state the hooks already kept, now durable and inspectable.
         One kind of row is not a session's: hook PROCESS_HOOK, session_id
@@ -37,6 +37,10 @@ Six tables:
         id, or the string form of an id from before memory.db v7 ("471"), which
         memory_db.resolve_id still resolves. recall_log.injected stays a JSON
         list; rows written since hold text ids.
+    memory_audit_reviews — one row per memory entry reviewed via Memory Audit
+        (SIMP-D2-285): entry_id (PRIMARY KEY), action, note, session_id,
+        reviewed_at. Never pruned by retention (same permanence guarantee as
+        recall_misses).
 
 Contract: every public function is fail-open and silent — hook state must
 never crash a hook or block a prompt. A broken hooks.db degrades to
@@ -128,6 +132,13 @@ CREATE TABLE IF NOT EXISTS recall_misses (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_recall_misses_session_entry ON recall_misses(session_id, entry_id);
+CREATE TABLE IF NOT EXISTS memory_audit_reviews (
+    entry_id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    note TEXT,
+    session_id TEXT,
+    reviewed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 RECALL_PROMPT_CHARS = 2000   # recall_log.prompt_excerpt cap
@@ -372,6 +383,10 @@ _PROCESS_KEYS = ("current", "pending")
 # limit and hermes_state_from_text.
 HERMES_PROJECT_HOOK = "hermes_project"
 HERMES_FOLLOW_HOPS = 5
+# Per-session Memory Audit toggle (SIMP-D2-285): one row per session id
+# (spelt _clean_session), state {"enabled": bool, "set_at": "<UTC>", "by": "chat|cli"}.
+# Resets naturally on /clear (new session id).
+MEMORY_AUDIT_HOOK = "memory_audit"
 
 
 def stamp_session_start(session_id: str, when: str = None, project: str = None) -> str:
@@ -877,3 +892,156 @@ def log_event(hook: str, session_id: str = None, check_name: str = None,
         return True
     except Exception:
         return False
+
+
+def current_session_id() -> Optional[str]:
+    """Current CLI session id from the environment, cleaned via _clean_session
+    (None when unset/empty; SIMP-D2-285). Precedence:
+    CLAUDE_CODE_SESSION_ID > ANTIGRAVITY_CONVERSATION_ID > HERMES_SESSION_ID
+    (Hermes is ignored whenever CLAUDE_PID or CLAUDE_CODE_SESSION_ID is set,
+    matching hermes_session_id()). Fail-open: never raises."""
+    try:
+        cc = _clean_session((os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip())
+        if cc:
+            return cc
+        agy = _clean_session((os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip())
+        if agy:
+            return agy
+        return hermes_session_id()
+    except Exception:
+        return None
+
+
+def get_memory_audit(session_id: str) -> dict:
+    """Read-only per-session Memory Audit state (SIMP-D2-285). Never creates
+    or migrates hooks.db. Returns the parsed JSON dict, or {} when absent,
+    empty id, or unreadable. Fail-open: never raises."""
+    try:
+        sid = _clean_session(session_id or "")
+        if not sid:
+            return {}
+        conn = _open_read_only()
+        if conn is None:
+            return {}
+        try:
+            row = conn.execute(
+                "SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                (sid, MEMORY_AUDIT_HOOK),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return {}
+        data = json.loads(row[0])
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def is_memory_audit_on(session_id: str) -> bool:
+    """True when Memory Audit is enabled for `session_id` (read-only, fail-open)."""
+    try:
+        return bool(get_memory_audit(session_id).get("enabled"))
+    except Exception:
+        return False
+
+
+def set_memory_audit(session_id: str, enabled: bool, by: str = "chat") -> bool:
+    """Persist per-session Memory Audit toggle in hooks.db (SIMP-D2-285).
+    Fail-open: returns True on success, False on empty id or error."""
+    try:
+        sid = _clean_session(session_id or "")
+        if not sid:
+            return False
+        payload = {
+            "enabled": bool(enabled),
+            "set_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+            "by": str(by),
+        }
+        return set_state(MEMORY_AUDIT_HOOK, sid, payload)
+    except Exception:
+        return False
+
+
+def record_audit_review(entry_id: str, action: str, note: Optional[str] = None,
+                        session_id: Optional[str] = None) -> bool:
+    """Upsert one permanent Memory Audit review row in hooks.db (SIMP-D2-285).
+    Never pruned by retention. Fail-open: returns False on invalid input or error."""
+    try:
+        if not isinstance(entry_id, str) or not isinstance(action, str):
+            return False
+        eid = entry_id.strip()
+        act = action.strip()
+        if not eid or not act:
+            return False
+        clean_note = note.strip() if isinstance(note, str) and note.strip() else None
+        clean_sid = _clean_session(session_id) if session_id else None
+        if clean_sid == "":
+            clean_sid = None
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO memory_audit_reviews "
+                "(entry_id, action, note, session_id, reviewed_at) "
+                "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                (eid, act, clean_note, clean_sid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def reviewed_entry_ids() -> set:
+    """All entry_ids recorded in memory_audit_reviews (read-only, fail-open).
+    Never creates or migrates hooks.db."""
+    try:
+        conn = _open_read_only()
+        if conn is None:
+            return set()
+        try:
+            rows = conn.execute("SELECT entry_id FROM memory_audit_reviews").fetchall()
+        finally:
+            conn.close()
+        return {r[0] for r in rows}
+    except Exception:
+        return set()
+
+
+def get_audit_reviews(entry_ids=None) -> dict:
+    """Read-only lookup of memory_audit_reviews rows keyed by entry_id.
+    When entry_ids is None, returns all rows; when an iterable is given,
+    queries in chunks of <= 500. Never creates or migrates hooks.db. Fail-open."""
+    try:
+        ids = None
+        if entry_ids is not None:
+            ids = list(dict.fromkeys(str(i) for i in entry_ids if i is not None and str(i) != ""))
+            if not ids:
+                return {}
+        conn = _open_read_only()
+        if conn is None:
+            return {}
+        conn.row_factory = sqlite3.Row
+        out = {}
+        try:
+            if ids is None:
+                rows = conn.execute("SELECT * FROM memory_audit_reviews").fetchall()
+                for row in rows:
+                    out[row["entry_id"]] = dict(row)
+            else:
+                for i in range(0, len(ids), 500):
+                    batch = ids[i:i + 500]
+                    marks = ",".join("?" * len(batch))
+                    rows = conn.execute(
+                        f"SELECT * FROM memory_audit_reviews WHERE entry_id IN ({marks})",
+                        batch,
+                    ).fetchall()
+                    for row in rows:
+                        out[row["entry_id"]] = dict(row)
+        finally:
+            conn.close()
+        return out
+    except Exception:
+        return {}
