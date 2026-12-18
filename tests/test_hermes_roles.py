@@ -195,7 +195,7 @@ def test_repo_model_map_and_roles_match_gemini_4_tiers():
         assert role["provider"] == expected["provider"], name
     assert model_map["brain_roles"]["code-reviewer-l"]["reasoning_effort"] == "medium"
     assert model_map["brain_roles"]["scribe"]["reasoning_effort"] == "low"
-    assert model_map["brain_roles"]["implementer-l"]["model"] == "gemini-4-hydrogen"
+    assert model_map["brain_roles"]["implementer-l"]["model"] == "gemini-helium"
 
 
 def test_committed_role_files_match_disk_generator(capsys):

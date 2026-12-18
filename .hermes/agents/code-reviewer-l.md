@@ -1,7 +1,7 @@
 ---
 name: code-reviewer-l
 description: L track (large or risky work - migrations, several parts, more than one repo; also the final whole-ticket review). Reviews a diff (working tree, branch, or commit range) for bugs, regressions, and protocol violations before commit. Read-only — returns findings ranked by severity with file:line references. Use before committing non-trivial work.
-model: gemini-4-hydrogen
+model: gemini-helium
 provider: google-ai-ultra
 reasoning_effort: medium
 ---

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "tier_notes": {
-    "gemini-4-hydrogen": "Top Gemini 4 tier for large builders (high) and large reviewers (medium); reasoning_effort never xhigh, max, or ultra.",
+    "gemini-helium": "Successor to Gemini 4 Hydrogen for large builders (high) and large reviewers (medium); reasoning_effort never xhigh, max, or ultra.",
     "gemini-4-neon": "Mid Gemini 4 tier for medium builders, medium reviewers, and prototypers (medium).",
     "gemini-4-carbon": "Fast Gemini 4 tier for small builders, rechecker, verifier, researcher (high), and scribe (low)."
   },
@@ -18,7 +18,7 @@
     },
     "implementer-l": {
       "provider": "google-ai-ultra",
-      "model": "gemini-4-hydrogen",
+      "model": "gemini-helium",
       "reasoning_effort": "high"
     },
     "project-implementer-s": {
@@ -33,7 +33,7 @@
     },
     "project-implementer-l": {
       "provider": "google-ai-ultra",
-      "model": "gemini-4-hydrogen",
+      "model": "gemini-helium",
       "reasoning_effort": "high"
     },
     "code-reviewer-m": {
@@ -43,7 +43,7 @@
     },
     "code-reviewer-l": {
       "provider": "google-ai-ultra",
-      "model": "gemini-4-hydrogen",
+      "model": "gemini-helium",
       "reasoning_effort": "medium"
     },
     "rechecker": {
@@ -80,12 +80,12 @@
   "project_default_rules": {
     "opus_or_fable_high": {
       "provider": "google-ai-ultra",
-      "model": "gemini-4-hydrogen",
+      "model": "gemini-helium",
       "reasoning_effort": "high"
     },
     "opus_or_fable_medium": {
       "provider": "google-ai-ultra",
-      "model": "gemini-4-hydrogen",
+      "model": "gemini-helium",
       "reasoning_effort": "medium"
     },
     "sonnet_high": {
