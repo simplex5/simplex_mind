@@ -575,6 +575,11 @@ These work on simplex_mind's repo only; a project repo takes native git.
   all of them and say which change. Size variants change together. A generated `<project>--` agent
   or skill is changed in the project's manifest or role file. A sibling in a project's own repo
   changes only on the user's word.
+- **Cross-cutting brain updates use repo consistency (`docs/repo_consistency.yaml`):** before a
+  repo-wide rename, decoupling or cleanup, query `simplex files roles`, `simplex files chains` and
+  `simplex files audit` to find every affected area; for a retired term, propose a `warn`→`fail`
+  ratchet rule in `docs/repo_consistency.yaml`, and check every `git_commit.py` `WARN chain` /
+  `WARN consistency` line before calling the work done.
 - **Keep framework tools generic.** Domain knowledge belongs in the project's repo: its ref file,
   its `simplex.yaml`, its PRD.
 - **`master` and `develop` are the only brain branches pushed, and both stay project-free.** Never
