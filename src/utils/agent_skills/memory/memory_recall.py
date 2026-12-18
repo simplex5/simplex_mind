@@ -1333,7 +1333,7 @@ def main() -> int:
         injected = list(dict.fromkeys(stored[i] for i in injected))
         scope = memory_db._default_scope()   # what 'auto' resolves to, recorded with the decision
         pool = candidates(set(injected), POOL_SCOPE)
-        turns = _live_turns(effective_prompt, data.get("transcript_path"))
+        turns = _live_turns(prompt, data.get("transcript_path"))
         terms = live_situation(effective_prompt, data.get("transcript_path"), session_id, scope, turns=turns)
         result = decide(effective_prompt, pool, terms, scope, named=_tree().named_scopes([effective_prompt, *turns]))
         chosen = [r for r in result["rows"] if r["admitted"]]
@@ -1350,7 +1350,7 @@ def main() -> int:
     if not chosen:
         return _done("skipped", _reason(result))
 
-    audit_on = hook_state.is_memory_audit_on(session_id)
+    audit_on = parsed_toggle[0] if parsed_toggle is not None else hook_state.is_memory_audit_on(session_id)
     if audit_on:
         reviewed_ids = hook_state.reviewed_entry_ids()
         try:

@@ -291,3 +291,30 @@ def test_at_on_a_message_without_a_branch_stores_no_scope(miss_env, capsys):
              branch=None)
     rc, out = _run(capsys, str(eid), "--session", "sess-nobranch", "--at", "2026-10-15 18:30:00", "--json")
     assert rc == 0 and json.loads(out)["recall_log"]["scope"] is None
+
+
+def test_session_defaults_to_antigravity_and_hermes_env_vars(miss_env, capsys, monkeypatch):
+    eid1 = miss_env.add()
+    log1 = miss_env.log("agy-session-1111", "where is the navmesh rule")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-session-1111")
+    rc, out = _run(capsys, str(eid1))
+    assert rc == 0 and f"prompt {log1} (session agy-sess," in out
+    assert miss_env.misses()[-1]["session_id"] == "agy-session-1111"
+
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID")
+    eid2 = miss_env.add("A second fact about blender plugin installs and wrong packages.")
+    log2 = miss_env.log("hermes-sess-2222", "where is the blender plugin rule")
+    monkeypatch.setenv("HERMES_SESSION_ID", "hermes-sess-2222")
+    rc, out = _run(capsys, str(eid2))
+    assert rc == 0 and f"prompt {log2} (session hermes-s," in out
+    assert miss_env.misses()[-1]["session_id"] == "hermes-sess-2222"
+
+
+def test_empty_session_flag_fails_cleanly_without_env_fallback(miss_env, capsys, monkeypatch):
+    eid = miss_env.add()
+    miss_env.log("5a2dd641-aaaa", "where is the navmesh rule")
+    monkeypatch.setenv(recall_miss.SESSION_ENV, "5a2dd641-aaaa")
+    rc, out = _run(capsys, str(eid), "--session", "")
+    assert rc == 1
+    assert "no session: pass --session (CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, and HERMES_SESSION_ID are not set)" in out
+    assert miss_env.misses() == []

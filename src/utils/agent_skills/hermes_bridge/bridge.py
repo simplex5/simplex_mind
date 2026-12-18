@@ -154,7 +154,9 @@ _TEXT_PART_TYPES = ("text", "input_text", "output_text")
 # its own memory fence, then the pre_llm_call hooks' contexts (the brain's markers, the
 # recall and gate blocks, the digest's ref-file line) or a spill notice for an oversized one.
 _INJECTED_PART_RE = re.compile(
-    r"\s*(?:<memory-context>|<memory-recall>|<protocol-gate>|\[plugin hook output truncated"
+    r"\s*(?:<memory-context>|<memory-recall>|<protocol-gate>"
+    r"|<memory-audit-status>|<memory-audit-toggle>|<memory-audit>|<reading-step>"
+    r"|\[plugin hook output truncated"
     r"|# Session Digest — |\[[a-z][a-z0-9-]*(?::| degraded| MISSING:))")
 
 

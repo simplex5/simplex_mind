@@ -952,6 +952,24 @@ def test_context_hermes_kept_on_a_multimodal_turn_is_not_user_text(hermes, injec
     assert first["message"]["content"] == "what is in this picture"
 
 
+@pytest.mark.parametrize("injected", [
+    "<memory-audit-status> Memory Audit is ON for this session.\nResponse Summary footer line: memory audit: ON (1/2 simplex_mind, 1/2 total unreviewed)\n</memory-audit-status>",
+    "<memory-audit-toggle> Memory Audit is now ON for this session. </memory-audit-toggle>",
+    "<memory-audit> Memory Audit is ON for this session.\n</memory-audit>",
+    "<reading-step> Before the first change this message leads to: write a note. </reading-step>",
+])
+def test_memory_audit_and_reading_step_tags_stripped_from_multimodal_turn(hermes, injected):
+    history = [{"role": "user", "timestamp": 1786259381.5,
+                "content": [{"type": "text", "text": "describe this screenshot"},
+                            {"type": "image_url", "image_url": {"url": "data:..."}},
+                            {"type": "text", "text": injected}]},
+               {"role": "assistant", "content": "A dashboard table.", "timestamp": 1786259390.0},
+               {"role": "user", "content": PROMPT_NOW}]
+    path = bridge.write_transcript(_history_turn(history))
+    first = json.loads(Path(path).read_text(encoding="utf-8").splitlines()[0])
+    assert first["message"]["content"] == "describe this screenshot"
+
+
 def test_a_users_own_last_text_part_is_kept(hermes):
     content = [{"type": "image_url", "image_url": {"url": "data:..."}},
                {"type": "text", "text": "[urgent] what is in this picture"}]

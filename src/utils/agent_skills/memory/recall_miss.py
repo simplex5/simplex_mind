@@ -10,7 +10,7 @@ the recall_log row of the prompt that should have shown it.
 `simplex memory explain --eval` replays every miss.
 
 Usage:
-    simplex memory miss SIMP-M-D1-163             # this session (CLAUDE_CODE_SESSION_ID)
+    simplex memory miss SIMP-M-D1-163             # this session (CLAUDE_CODE_SESSION_ID / ANTIGRAVITY_CONVERSATION_ID / HERMES_SESSION_ID)
     simplex memory miss SIMP-M-D1-163 --session 5a2dd641 --prompt-id 42
     simplex memory miss 163 --session 5a2dd641 --at "2026-10-15 18:42:12"   # an id from before v7
     simplex memory miss --list [--json]
@@ -25,7 +25,6 @@ Exit codes: 0 recorded (or already recorded), 1 refused, 2 usage.
 
 import argparse
 import json
-import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -339,7 +338,8 @@ def main(argv=None) -> int:
         description="Record that a memory should have been shown at a prompt and was not (SIMP-L3-030)")
     ap.add_argument("entry_id", nargs="?", help="memory entry id that should have been shown "
                     "(SIMP-M-D1-163, or an id from before v7: 163)")
-    ap.add_argument("--session", help=f"session id or unique prefix (default: ${SESSION_ENV})")
+    ap.add_argument("--session", help="session id or unique prefix (default: current session from "
+                    "CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, or HERMES_SESSION_ID)")
     ap.add_argument("--prompt-id", type=int, metavar="N", help="recall_log id of the prompt (same session)")
     ap.add_argument("--at", metavar="UTC", help='time of a prompt older than the log, "YYYY-MM-DD HH:MM:SS" UTC: '
                     "the row is built from conversation history")
@@ -361,9 +361,13 @@ def main(argv=None) -> int:
             at = datetime.strptime(args.at.strip(), _HOOKS_TS).replace(tzinfo=timezone.utc)
         except ValueError:
             return _fail(f'--at "{args.at}" is not "YYYY-MM-DD HH:MM:SS" (UTC)', args.json)
-    raw_session = args.session or os.environ.get(SESSION_ENV)
+    raw_session = args.session if args.session is not None else hook_state.current_session_id()
     if not raw_session:
-        return _fail(f"no session: pass --session ({SESSION_ENV} is not set)", args.json)
+        return _fail(
+            "no session: pass --session (CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, "
+            "and HERMES_SESSION_ID are not set)",
+            args.json,
+        )
     session_id, error = resolve_session(raw_session)
     if error:
         return _fail(error, args.json)

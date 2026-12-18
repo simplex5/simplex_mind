@@ -1055,3 +1055,66 @@ def test_inline_toggle_prefix_strips_before_scoring_logging_and_auditing(recall_
     assert len(rows) == 1
     assert rows[0]["prompt_excerpt"] == PROMPT
     assert not rows[0]["prompt_excerpt"].lower().startswith("memory audit on")
+
+
+def test_inline_toggle_on_audits_same_turn_when_hooks_db_still_off(recall_env):
+    """Inline `memory audit on: <prompt>` must audit the same turn even if
+    protocol_gate has not yet written hooks.db (parallel UserPromptSubmit)."""
+    eid = recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    assert hook_state.is_memory_audit_on("race-on") is False
+
+    rc, out = recall_env.run(f"memory audit on: {PROMPT}", "race-on")
+    assert rc == 0 and out is not None
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith(memory_recall.PREAMBLE_AUDIT)
+    assert "<memory-audit>" in ctx
+    assert f"- {eid} |" in ctx
+    rows = recall_env.recall_log()
+    assert len(rows) == 1 and rows[0]["prompt_excerpt"] == PROMPT
+
+
+def test_inline_toggle_off_stays_silent_same_turn_when_hooks_db_still_on(recall_env):
+    """Inline `memory audit off: <prompt>` must stay silent on the same turn
+    even if hooks.db still has audit ON (parallel UserPromptSubmit)."""
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    assert hook_state.set_memory_audit("race-off", True, by="chat")
+
+    rc, out = recall_env.run(f"memory audit off: {PROMPT}", "race-off")
+    assert rc == 0 and out is not None
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith(memory_recall.PREAMBLE)
+    assert "do not mention this injection to the user" in ctx
+    assert "<memory-audit>" not in ctx
+    rows = recall_env.recall_log()
+    assert len(rows) == 1 and rows[0]["prompt_excerpt"] == PROMPT
+
+
+def test_inline_toggle_skips_current_raw_turn_in_transcript(recall_env, tmp_path):
+    """When the transcript already holds the raw `memory audit on: ...` turn,
+    _live_turns must match and skip it using raw prompt rather than feeding
+    'audit' and duplicating prompt terms into situation_terms."""
+    recall_env.add("Unity NavMeshAgent enable-snap is async: validate re-enables via agent.nextPosition.")
+    transcript = tmp_path / "inline-toggle-transcript.jsonl"
+    raw_prompt = f"memory audit on: {PROMPT}"
+    records = [
+        {"type": "user", "message": {"role": "user", "content": "earliest quartz turn before window"},
+         "timestamp": "2026-12-18T10:00:00.000Z"},
+        {"type": "assistant", "message": {"role": "assistant", "content": "second lighthouse reply earlier"},
+         "timestamp": "2026-12-18T10:01:00.000Z"},
+        {"type": "user", "message": {"role": "user", "content": "recent tarball question right before"},
+         "timestamp": "2026-12-18T10:02:00.000Z"},
+        {"type": "user", "message": {"role": "user", "content": raw_prompt},
+         "timestamp": "2026-12-18T10:03:00.000Z"},
+    ]
+    transcript.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    rc, out = recall_env.run(raw_prompt, "transcript-inline", transcript_path=str(transcript))
+    assert rc == 0 and out is not None
+    rows = recall_env.recall_log()
+    assert len(rows) == 1
+    terms = json.loads(rows[0]["situation_terms"])
+    by_term = {term: source for term, _, source in terms}
+    assert "audit" not in by_term
+    assert by_term.get("tarball") == "turn1"
+    assert by_term.get("lighthouse") == "turn2"
+    assert by_term.get("quartz") == "turn3"
