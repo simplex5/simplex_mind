@@ -515,7 +515,15 @@ def check_file_sweep(root: Path) -> dict:
     if _older_than_days(state["last_run"], FILE_SWEEP_STALE_DAYS):
         return _result(name, WARN, f"last run {day}, over {FILE_SWEEP_STALE_DAYS} days ago: the weekly sweep has "
                                    f"not run it; simplex files sweep runs it now")
-    return _result(name, OK, f"last run {day}: {state.get('last_run_summary') or ''}")
+    pending_val = state.get("pending")
+    pending = len(pending_val) if isinstance(pending_val, list) else 0
+    summary = str(state.get("last_run_summary") or "").strip()
+    if summary:
+        updated, n_subs = re.subn(r",\s*\d+\s+pending\s*$", f", {pending} pending", summary)
+        detail = f"last run {day}: {updated if n_subs else f'{summary}, {pending} pending'}"
+    else:
+        detail = f"last run {day}: {pending} pending"
+    return _result(name, OK, detail)
 
 
 def check_repo_consistency(root: Path) -> dict:

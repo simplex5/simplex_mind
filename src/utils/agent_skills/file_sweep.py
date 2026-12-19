@@ -1309,6 +1309,12 @@ def resolve(ids: list, action: str, reason: str = None, until: str = None, repo_
             print(f"REJECT {cid} {c['path']} {c['rule']}")
         gone = {p["id"] for p in settled}
         state["pending"] = [p for p in state["pending"] if p["id"] not in gone]
+        if isinstance(state.get("last_run_summary"), str) and state["last_run_summary"]:
+            state["last_run_summary"] = re.sub(
+                r",\s*\d+\s+pending\s*$",
+                f", {len(state['pending'])} pending",
+                state["last_run_summary"],
+            )
         save_state(state_path, state)
     # say what stays: the rows `all` did not select
     left = set()

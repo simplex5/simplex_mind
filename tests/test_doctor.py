@@ -341,6 +341,27 @@ def test_file_sweep_check_states(fake_repo):
                      encoding="utf-8")
     assert doctor.check_file_sweep(root) == doctor._result(
         "file sweep", doctor.OK, f"last run {recent.isoformat()[:10]}: {summary}")
+    # live pending count overrides stale last_run_summary suffix after resolve
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary, "pending": []}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK,
+        f"last run {recent.isoformat()[:10]}: scanned: 2 candidate(s), 2 queued, 0 dropped, 0 pending")
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary, "pending": [{"id": "F2"}]}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root)["detail"].endswith(", 1 pending")
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": "scanned: 0 candidate(s)", "pending": []}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, f"last run {recent.isoformat()[:10]}: scanned: 0 candidate(s), 0 pending")
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": "", "pending": []}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, f"last run {recent.isoformat()[:10]}: 0 pending")
     state.write_text(json.dumps({"last_run": old.isoformat(), "last_run_error": None,
                                  "last_run_summary": summary}), encoding="utf-8")
     assert doctor.check_file_sweep(root) == doctor._result(

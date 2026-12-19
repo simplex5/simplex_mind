@@ -470,6 +470,24 @@ def test_run_records_the_summary(tmp_path):
     assert state["last_run_summary"] == res["summary"] and "queued" in res["summary"]
 
 
+def test_resolve_refreshes_last_run_summary_pending_count(tmp_path, capsys):
+    root = make_repo(tmp_path, {f"{SKILLS}/o1.py": "", f"{SKILLS}/o2.py": ""})
+    res = fs.run(root)
+    initial = res["pending"]
+    assert initial >= 2
+    assert _state(root)["last_run_summary"].endswith(f", {initial} pending")
+    target_ids = [c["id"] for c in _state(root)["pending"] if c["path"].endswith(("o1.py", "o2.py"))]
+    assert len(target_ids) == 2
+    capsys.readouterr()
+    assert fs.resolve([target_ids[0]], "reject", repo_root=root) == 0
+    assert len(_state(root)["pending"]) == initial - 1
+    assert _state(root)["last_run_summary"].endswith(f", {initial - 1} pending")
+    assert fs.resolve([target_ids[1]], "reject", repo_root=root) == 0
+    state = _state(root)
+    assert len(state["pending"]) == initial - 2
+    assert state["last_run_summary"].endswith(f", {initial - 2} pending")
+
+
 def test_review_json_carries_the_recommendation(tmp_path, capsys):
     root = make_repo(tmp_path, {f"{SKILLS}/o1.py": "", f"{SKILLS}/git_commit.py": 'FRAMEWORK_FILES = ["gone.txt"]\n'})
     fs.run(root)
