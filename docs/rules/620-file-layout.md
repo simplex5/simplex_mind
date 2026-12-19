@@ -49,6 +49,8 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   │   ├── you.db                     ← the user's working rules (scope you)
 │   │   ├── MEMORY.md                  ← curated notes (rule 320)
 │   │   ├── systems.md                 ← the system inventory
+│   │   ├── archive/                   ← archived combined `memory.db` backup after `simplex memory split --apply` (kept by design, git-ignored)
+│   │   ├── split-work/                ← temporary staging runs from `simplex memory split` (git-ignored; safe to delete once the split is checked; `simplex doctor` reports leftovers as INFO)
 │   │   └── logs/                      ← daily logs (YYYY-MM-DD.md)
 │   ├── config.json                    ← local onboarding and config state (never committed)
 │   ├── tickets.db                     ← the brain's SIMP tickets (a project's are in <project>/database/tickets.db)
