@@ -333,3 +333,117 @@ def test_a_plain_commit_stages_the_keep_file(brain):
     _commit("keep x")
     shown = subprocess.run(["git", "show", f"HEAD:{KEEP_REL}"], cwd=brain, capture_output=True, text=True).stdout
     assert '"x.txt"' in shown
+
+
+# ── SIMP-D1-326: file_index tag-audit warnings and post-commit refresh ──────
+
+def _write_consistency_yaml(root, critical_terms=None):
+    import yaml
+
+    (root / "docs").mkdir(exist_ok=True)
+    cfg = {
+        "version": 1,
+        "roles": [
+            {"name": "docs", "audience": "user-facing", "patterns": ["docs/**", "*.md"]},
+            {"name": "code", "audience": "internal", "patterns": ["src/**"]},
+        ],
+        "rules": [],
+        "chains": [],
+        "critical_terms": critical_terms if critical_terms is not None else [
+            {"tag": "claude-ref", "pattern": r"CLAUDE\.md\.ref", "ignore_case": True, "match_path": True},
+            {"tag": "statusline", "pattern": "statusline", "ignore_case": True, "match_path": True},
+        ],
+    }
+    (root / "docs" / "repo_consistency.yaml").write_text(
+        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
+    )
+
+
+def test_commit_creates_and_refreshes_file_index_db(repo):
+    import file_index
+
+    _write_consistency_yaml(repo)
+    _write(repo, "src/peer.py", "'''Mentions statusline.'''\n")
+    _commit("initial with consistency config")
+
+    db_path = repo / "database" / "file_index.db"
+    assert db_path.is_file()
+    health = file_index.index_health(repo)
+    assert health["status"] == "ok"
+    assert health["indexed_count"] == len(_tracked(repo))
+
+
+def test_commit_prints_non_blocking_tag_audit_warning(repo, capsys):
+    _write_consistency_yaml(repo)
+    _write(repo, "docs/guide.md", "# Guide mentioning CLAUDE.md.ref\n")
+    _write(repo, "src/handler.py", "'''Uses CLAUDE.md.ref.'''\n")
+    _commit("seed shared tag", paths=["docs/repo_consistency.yaml", "docs/guide.md", "src/handler.py"])
+    capsys.readouterr()
+
+    # Edit src/handler.py -> shares claude-ref with docs/guide.md
+    _write(repo, "src/handler.py", "'''Uses CLAUDE.md.ref (v2).'''\n")
+    _commit("update handler", paths=["src/handler.py"])
+    out = capsys.readouterr().out
+    assert (
+        "[git_commit] WARN tag-audit (claude-ref): 1 related file(s) (e.g. docs/guide.md) "
+        "— inspect: simplex files query --tag claude-ref"
+    ) in out
+    assert "[git_commit] Committed:" in out
+
+
+def test_file_index_warnings_caps_at_five_tags_and_formats_15_plus(repo, monkeypatch):
+    import file_index
+
+    _write_consistency_yaml(repo)
+    shared = {
+        "broad": [f"f{i}.py" for i in range(15)],
+        "t1": ["a.py"],
+        "t2": ["b.py", "c.py"],
+        "t3": ["d.py", "e.py"],
+        "t4": ["f.py", "g.py", "h.py"],
+        "t5": ["i.py", "j.py", "k.py", "l.py"],
+        "t6": ["m.py", "n.py", "o.py", "p.py", "q.py"],
+    }
+    monkeypatch.setattr(
+        file_index,
+        "related_files_for_paths",
+        lambda root, paths, max_per_tag=15: {"shared_by_tag": shared},
+    )
+    lines = git_commit._file_index_warnings(["src/tool.py"])
+    assert len(lines) == 6
+    assert lines[0].startswith("WARN tag-audit (t1): 1 related file(s) (e.g. a.py)")
+    assert lines[-1] == "WARN tag-audit: +2 more shared tag(s): t6, broad"
+
+    # Verify 15+ formatting when a 15-peer tag is within the top 5
+    monkeypatch.setattr(
+        file_index,
+        "related_files_for_paths",
+        lambda root, paths, max_per_tag=15: {"shared_by_tag": {"broad": [f"f{i}.py" for i in range(15)]}},
+    )
+    lines_cap = git_commit._file_index_warnings(["src/tool.py"])
+    assert len(lines_cap) == 1
+    assert "WARN tag-audit (broad): 15+ related file(s) (e.g. f0.py, f1.py, f2.py)" in lines_cap[0]
+
+
+def test_commit_fails_open_when_file_index_warn_or_sync_raises(repo, monkeypatch, capsys):
+    import file_index
+
+    _write_consistency_yaml(repo)
+    _commit("base", paths=["docs/repo_consistency.yaml", "src/tool.py"])
+    capsys.readouterr()
+
+    def boom_related(*a, **k):
+        raise RuntimeError("related failed")
+
+    def boom_sync(*a, **k):
+        raise OSError("sync failed")
+
+    monkeypatch.setattr(file_index, "related_files_for_paths", boom_related)
+    monkeypatch.setattr(file_index, "sync_index", boom_sync)
+
+    _write(repo, "src/tool.py", "x = 99\n")
+    _commit("still commits despite file_index errors", paths=["src/tool.py"])
+    out = capsys.readouterr().out
+    assert "[git_commit] [file-index-warn degraded: RuntimeError: related failed]" in out
+    assert "[git_commit] Committed:" in out
+    assert "[git_commit] [file-index-sync degraded: OSError: sync failed]" in out

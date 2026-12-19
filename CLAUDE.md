@@ -152,7 +152,7 @@ The `rule_guard.py` hook refuses a command a rule file covers until that file is
 | 210 | run a ticket command beyond the ones under Ticket Protocol (list filters, groups, epics, re-type, size) | `docs/rules/210-ticket-commands.md` |
 | 220 | close or park a ticket the guard refused, resolve or promote a finding, merge tickets | `docs/rules/220-ticket-closing.md` |
 | 310 | supersede, retire, restore, search or re-scope a memory, or touch recall or the memory tree | `docs/rules/310-memory-tools.md` |
-| 320 | handle `PENDING MEMORY CANDIDATES` or `PENDING RETIRE CANDIDATES`, run the distiller, bench or recall eval, set up or pull a project's committed databases, edit MEMORY.md | `docs/rules/320-memory-upkeep.md` |
+| 320 | handle `PENDING MEMORY CANDIDATES` or `PENDING RETIRE CANDIDATES`, run the distiller, bench, recall eval or `simplex files summarize`, set up or pull a project's committed databases, edit MEMORY.md | `docs/rules/320-memory-upkeep.md` |
 | 410 | work a Careful ticket that changes what the user runs, reads or sees, or get a marked checklist back | `docs/rules/410-checklists.md`, then the `checklist-authoring` and `checklist-pass` skills |
 | 420 | launch an implementer, reviewer, rechecker or prototyper, or touch a ticket with a fast mark | `docs/rules/420-delegated-work.md`, then the `delegated-work` skill |
 | 510 | search, read or purge conversation history beyond the two commands below | `docs/rules/510-conversation-history.md` |
@@ -318,8 +318,8 @@ decisions, preferences learned and systems changed.
   search when the prompt depends on past decisions.
 - Pending memory candidates and retire candidates are proposed to the user, never approved on your
   own (rule 320).
-- `simplex distill`, `simplex bench` and `simplex memory eval judge` spend money: only when the
-  user asks.
+- `simplex distill`, `simplex bench`, `simplex memory eval judge` and `simplex files summarize` spend
+  money: only when the user asks.
 
 ---
 
@@ -603,11 +603,13 @@ These work on simplex_mind's repo only; a project repo takes native git.
   all of them and say which change. Size variants change together. A generated `<project>--` agent
   or skill is changed in the project's manifest or role file. A sibling in a project's own repo
   changes only on the user's word.
-- **Cross-cutting brain updates use repo consistency (`docs/repo_consistency.yaml`):** before a
-  repo-wide rename, decoupling or cleanup, query `simplex files roles`, `simplex files chains` and
-  `simplex files audit` to find every affected area; for a retired term, propose a `warn`→`fail`
+- **Cross-cutting brain updates use repo consistency (`docs/repo_consistency.yaml`) and the file
+  index (`database/file_index.db`):** before a repo-wide rename, decoupling or cleanup, query
+  `simplex files roles`, `simplex files chains`, `simplex files audit`, and
+  `simplex files query --tag <term>` / `--search <text>` (kept fresh by `simplex files sync`,
+  SessionStart, and commits) to find every affected area; for a retired term, propose a `warn`→`fail`
   ratchet rule in `docs/repo_consistency.yaml`, and check every `git_commit.py` `WARN chain` /
-  `WARN consistency` line before calling the work done.
+  `WARN consistency` / `WARN tag-audit` line before calling the work done.
 - **Keep framework tools generic.** Domain knowledge belongs in the project's repo: its ref file,
   its `simplex.yaml`, its PRD.
 - **`master` and `develop` are the only brain branches pushed, and both stay project-free.** Never

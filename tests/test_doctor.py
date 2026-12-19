@@ -835,7 +835,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
     assert names[-1] == "check_hermes"               # SIMP-D1-319: optional Hermes wiring check
     assert names[names.index("check_agy_hooks") + 1] == "check_agy_config"
-    assert len(doctor.CHECKS) == 42   # SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert len(doctor.CHECKS) == 43   # SIMP-D1-326 added check_file_index; SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 
@@ -2228,3 +2228,145 @@ def test_rule_index_without_an_index_is_ok(tmp_path):
 def test_rule_index_holds_on_this_checkout():
     from conftest import REPO_ROOT
     assert doctor.check_rule_index(REPO_ROOT)["level"] == doctor.OK
+
+
+# ── SIMP-D1-326: per-file SQLite index DB health & integrity checks ─────────
+
+def _file_index_repo(tmp_path, *, include_fail_hit=False, include_unclassified=False):
+    import yaml
+
+    root = tmp_path / "idx_repo"
+    root.mkdir(parents=True)
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    (root / "docs").mkdir()
+    (root / "src").mkdir()
+    cfg = {
+        "version": 1,
+        "roles": [
+            {"name": "docs", "audience": "internal", "patterns": ["docs/**"]},
+            {"name": "code", "audience": "internal", "patterns": ["src/**"]},
+        ],
+        "rules": [
+            {
+                "id": "no-forbidden",
+                "description": "No forbidden token",
+                "severity": "fail",
+                "pattern": "FORBIDDEN_TOKEN",
+                "roles": ["code"],
+            }
+        ],
+        "chains": [],
+        "critical_terms": [
+            {"tag": "claude", "pattern": "claude", "ignore_case": True, "match_path": True},
+        ],
+    }
+    (root / "docs" / "repo_consistency.yaml").write_text(
+        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
+    )
+    body = "'''App module.'''\nFORBIDDEN_TOKEN = 1\n" if include_fail_hit else "'''App module.'''\nx = 'claude'\n"
+    (root / "src" / "app.py").write_text(body, encoding="utf-8")
+    if include_unclassified:
+        (root / "stray.txt").write_text("orphan\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def test_file_index_check_registered_right_after_repo_consistency():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert doctor.check_file_index in doctor.CHECKS
+    assert names[names.index("check_repo_consistency") + 1] == "check_file_index"
+
+
+def test_file_index_check_states(tmp_path):
+    import file_index
+
+    # 1. OK when docs/repo_consistency.yaml does not exist
+    empty = tmp_path / "no_cfg"
+    empty.mkdir()
+    res = doctor.check_file_index(empty)
+    assert res == doctor._result("file index", doctor.OK, "no consistency config")
+
+    # 2. WARN (never FAIL) when database/file_index.db is missing
+    root = _file_index_repo(tmp_path)
+    res = doctor.check_file_index(root)
+    assert res["level"] == doctor.WARN
+    assert "database/file_index.db not built yet" in res["detail"]
+    assert "simplex files sync" in res["remedy"]
+
+    # 3. OK after sync_index on a clean repo
+    file_index.sync_index(root)
+    res = doctor.check_file_index(root)
+    assert res["level"] == doctor.OK
+    assert "2 tracked files indexed" in res["detail"]
+    assert "LLM summaries" in res["detail"]
+
+    # 4. WARN when a tracked file changes or a new tracked file is added after sync
+    (root / "src" / "app.py").write_text("'''App module.'''\nx = 'claude updated'\n", encoding="utf-8")
+    (root / "src" / "extra.py").write_text("'''Extra.'''\n", encoding="utf-8")
+    _git(root, "add", "src/extra.py")
+    res = doctor.check_file_index(root)
+    assert res["level"] == doctor.WARN
+    assert "1 missing" in res["detail"]
+    assert "1 stale" in res["detail"]
+    assert "simplex files sync" in res["remedy"]
+
+    # 5. FAIL on fail-severity audit hit in a fresh DB (remedy names both audit and sync)
+    bad_hit_root = _file_index_repo(tmp_path / "fail_hit", include_fail_hit=True)
+    file_index.sync_index(bad_hit_root)
+    res = doctor.check_file_index(bad_hit_root)
+    assert res["level"] == doctor.FAIL
+    assert "1 fail hit(s)" in res["detail"]
+    assert "simplex files audit" in res["remedy"]
+    assert "simplex files sync" in res["remedy"]
+
+    # Fixing the fail violation on disk immediately flips check_file_index to WARN (stale)
+    (bad_hit_root / "src" / "app.py").write_text("'''App module.'''\nx = 'fixed'\n", encoding="utf-8")
+    res_fixed = doctor.check_file_index(bad_hit_root)
+    assert res_fixed["level"] == doctor.WARN
+    assert "1 stale" in res_fixed["detail"]
+    assert "simplex files sync" in res_fixed["remedy"]
+
+    # 6. WARN (not FAIL) on unclassified-only file in a fresh DB (matches check_repo_consistency)
+    unclass_root = _file_index_repo(tmp_path / "unclass", include_unclassified=True)
+    file_index.sync_index(unclass_root)
+    res = doctor.check_file_index(unclass_root)
+    assert res["level"] == doctor.WARN
+    assert "1 unclassified file(s)" in res["detail"]
+    assert "simplex files audit" in res["remedy"]
+    assert "simplex files sync" in res["remedy"]
+
+
+def test_db_integrity_checks_file_index_db_when_present(tmp_path):
+    import sqlite3
+    import file_index
+
+    root = _file_index_repo(tmp_path)
+    file_index.sync_index(root)
+    ok_res = doctor.check_db_integrity(root)
+    assert ok_res["level"] == doctor.OK
+    assert "1 database(s)" in ok_res["detail"]
+
+    # Inject a foreign-key violation into file_index.db -> check_db_integrity fails
+    db_path = root / "database" / "file_index.db"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("PRAGMA foreign_keys=OFF")
+        con.execute(
+            "INSERT INTO file_tags (path, tag, source, match_count) VALUES ('ghost.py', 'claude', 'auto', 1)"
+        )
+        con.commit()
+    finally:
+        con.close()
+    fk_res = doctor.check_db_integrity(root)
+    assert fk_res["level"] == doctor.FAIL
+    assert "file_index.db" in fk_res["detail"]
+    assert "foreign-key violation" in fk_res["detail"]
+
+    # Corrupt file_index.db -> check_db_integrity fails
+    db_path.write_bytes(b"corrupt non-sqlite bytes" * 20)
+    corrupt_res = doctor.check_db_integrity(root)
+    assert corrupt_res["level"] == doctor.FAIL
+    assert "file_index.db" in corrupt_res["detail"]

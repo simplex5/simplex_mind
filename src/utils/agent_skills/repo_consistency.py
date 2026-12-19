@@ -40,6 +40,7 @@ except ImportError:
 CONFIG_REL = "docs/repo_consistency.yaml"
 
 VALID_SEVERITIES = ("fail", "warn")
+CRITICAL_TERM_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
 
 BINARY_SUFFIXES = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp",
@@ -308,12 +309,57 @@ def load_config(root: Path) -> dict:
             "symmetric": symmetric,
         })
 
+    raw_terms = data.get("critical_terms")
+    if raw_terms is None:
+        raw_terms = []
+    if not isinstance(raw_terms, list):
+        raise ValueError(f"{CONFIG_REL}: 'critical_terms' must be a list")
+
+    critical_terms: list[dict] = []
+    term_tags: set[str] = set()
+    for idx, entry in enumerate(raw_terms):
+        if not isinstance(entry, dict):
+            raise ValueError(f"{CONFIG_REL}: critical_terms[{idx}] must be a mapping")
+        tag = _require_str(entry.get("tag"), f"critical_terms[{idx}].tag")
+        if not CRITICAL_TERM_TAG_RE.match(tag):
+            raise ValueError(
+                f"{CONFIG_REL}: critical_terms[{idx}].tag '{tag}' must be a lowercase slug ([a-z0-9][a-z0-9_.-]*)"
+            )
+        if tag in term_tags:
+            raise ValueError(f"{CONFIG_REL}: duplicate critical_term tag '{tag}'")
+        term_tags.add(tag)
+        pattern = _require_str(entry.get("pattern"), f"critical_term '{tag}'.pattern")
+        ignore_case = entry.get("ignore_case", True)
+        if not isinstance(ignore_case, bool):
+            raise ValueError(f"{CONFIG_REL}: critical_term '{tag}'.ignore_case must be a boolean")
+        match_path = entry.get("match_path", True)
+        if not isinstance(match_path, bool):
+            raise ValueError(f"{CONFIG_REL}: critical_term '{tag}'.match_path must be a boolean")
+        description = entry.get("description", "")
+        if not isinstance(description, str):
+            raise ValueError(f"{CONFIG_REL}: critical_term '{tag}'.description must be a string")
+        flags = re.IGNORECASE if ignore_case else 0
+        try:
+            re.compile(pattern, flags)
+        except re.error as e:
+            raise ValueError(
+                f"{CONFIG_REL}: critical_term '{tag}' has invalid regex {pattern!r}: {e}"
+            ) from e
+        critical_terms.append({
+            "tag": tag,
+            "pattern": pattern,
+            "ignore_case": ignore_case,
+            "match_path": match_path,
+            "description": description,
+        })
+
     return {
         "version": 1,
         "roles": roles,
         "overrides": overrides,
         "rules": rules,
         "chains": chains,
+        "critical_terms": critical_terms,
     }
 
 

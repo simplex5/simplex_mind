@@ -1,8 +1,9 @@
 # Database Architecture
 
-Four kinds of SQLite database power simplex_mind's persistence layer: the memory stores (one `memory.db` per scope, §1),
-`tickets.db` (one per project + a brain fallback), `conversation_history.db`, and
-`hooks.db` (§4 — hook-layer session state + event log, verification evidence and the agent launch log).
+Five kinds of SQLite database power simplex_mind's persistence layer: the memory stores (one `memory.db` per scope, §1),
+`tickets.db` (one per project + a brain fallback), `conversation_history.db`,
+`hooks.db` (§4 — hook-layer session state + event log, verification evidence and the agent launch log), and
+`file_index.db` (§11 — local per-file tracked repo index with roles, critical-word tags, summaries, chains, and audit hits).
 Non-DB state also lives under `database/`: `backups/` snapshots (§6), the distiller candidate queue (§7), `config.json` (§8, local
 onboarding state), the memory retire-sweep queue (§9) and the file sweep's queue (§10) — all local, none committed.
 The one committed file under `database/` besides this document and the memory notes is the file sweep's
@@ -20,8 +21,7 @@ journals under `logs/` (`conversation_ingest.log` via `--log`, `distiller.log`,
 `PRAGMA user_version`. Migration 1 is always the idempotent base schema, so
 pre-versioning databases replay it as a no-op and then advance. To evolve a schema:
 append `(N+1, migration_fn)` to the module's `MIGRATIONS` — never edit an existing
-migration that has shipped. (`hook_state.py` is the exception: hooks.db applies a raw
-idempotent schema with no `user_version` — it is regenerable runtime state.)
+migration that has shipped. (`hook_state.py` and `file_index.py` are the exceptions: `hooks.db` and `file_index.db` apply idempotent schemas without `user_version` — both are regenerable local state, and `file_index.sync_index()` self-heals a corrupt or partial-schema DB by rebuilding it cleanly.)
 
 ---
 
@@ -389,3 +389,22 @@ Written by `file_sweep.py` (`simplex files`, rule 640). The weekly memory sweep 
   `INDEX.md` lists date, path, file count, rule, reason and commit. Files reach it only by
   `simplex files archive` or `resolve --archive`, copied and hash-checked before the original leaves
   the repo; nothing in it is deleted by any tool.
+
+## 11. `database/file_index.db` — per-file repo index (SIMP-D1-326)
+
+Managed by `src/utils/agent_skills/file_index.py` (opened exclusively via `_common.connect_db`, WAL mode, `PRAGMA foreign_keys=ON`). Local and gitignored; excluded from `simplex backup`. Created lazily by `simplex files sync`, SessionStart (`session_digest.py --hook`), or post-commit (`git_commit.py`). If the file is corrupt or has a partial schema, `sync_index()` unlinks the DB family (`file_index.db`, `-wal`, `-shm`, `-journal`) and rebuilds cleanly from git and `docs/repo_consistency.yaml`.
+
+### Tables
+
+| Table | Purpose |
+|-------|---------|
+| `index_meta` | Key/value metadata (`schema_version`, `config_hash`, `head_sha`, `last_synced_at`) driving incremental vs config-rebuild syncs |
+| `files` | One row per git-tracked file (`path` PK, `role`, `audience`, `content_hash`, `size_bytes`, `line_count`, `is_binary`, `summary`, `summary_source` = `auto`\|`llm`\|`manual`, `indexed_at`, `last_audited_sha`). Upserts use `ON CONFLICT(path) DO UPDATE` so FK cascades never wipe manual/LLM tags |
+| `file_tags` | Concept tags per file (`path` FK CASCADE, `tag`, `source` = `auto`\|`llm`\|`manual`, `match_count`, PK `(path, tag, source)`; index on `(tag, path)`). Auto-tags match both repo-relative path and file content against `critical_terms:` in `docs/repo_consistency.yaml`; `manual` tags always survive syncs, and `llm` summaries/tags survive syncs while `content_hash` is unchanged |
+| `file_chains` | Expanded concrete `(path, partner, chain_id)` file-chain couplings from `docs/repo_consistency.yaml` (`path` FK CASCADE) |
+| `file_audit_hits` | Cached consistency-rule hits per file (`path` FK CASCADE, `rule_id`, `severity`, `line`, `snippet`; indexes on `(severity, path)` and `(rule_id, path)`) |
+
+### Writers / Readers
+
+- Writers: `file_index.py` (`simplex files sync`, `simplex files tag`, and strictly manual on-demand `simplex files summarize` via `headless_llm.py`, gated by rule 320 in `rule_guard.py`; `--dry-run` is read-only and never creates or mutates the DB), `memory/session_digest.py --hook` (fail-open incremental refresh at SessionStart across Antigravity CLI, Claude Code, and Hermes Agent), and `git_commit.py` (fail-open post-commit incremental refresh)
+- Readers: `file_index.py` (`simplex files query`, `index_health`, `related_files_for_paths`), `git_commit.py` (pre-commit non-blocking `WARN tag-audit` hints for shared critical tags), and `doctor.py` (`check_file_index` read-only health check prioritizing staleness before cached hits, plus `check_db_integrity` FK + integrity checks whenever the file exists)

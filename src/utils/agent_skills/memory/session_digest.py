@@ -1472,6 +1472,30 @@ def _record_process(sid: str) -> None:
             pass
 
 
+def _refresh_file_index(sid: str) -> None:
+    """Incrementally refresh `database/file_index.db` on SessionStart (SIMP-D1-326).
+    Fails open: logs a warning and a hooks.db degraded row on error, never prints
+    to stdout and never raises."""
+    if not (PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return
+    try:
+        try:
+            from .. import file_index
+        except ImportError:
+            import file_index
+        file_index.sync_index(PROJECT_ROOT)
+    except Exception as e:
+        log.warning("digest: file_index refresh unavailable (%s)", e)
+        if sid:
+            try:
+                _hook_state().log_event(
+                    "session_digest", sid, "file_index", "degraded",
+                    reason=f"{type(e).__name__}: {e}",
+                )
+            except Exception:
+                pass
+
+
 def _record_ref_state(sid: str, ref_state) -> None:
     """Write this SessionStart's ref-file mode to hooks.db for the protocol
     gate and evidence capture (SIMP-D2-176). Every SessionStart rewrites it,
@@ -1503,6 +1527,7 @@ def main(argv=None):
         _export_session_project(sid)
         _trace_session_start(sid)
         _record_process(sid)
+        _refresh_file_index(sid)
         text, marker, ref_state = render_hook()
         _record_ref_state(sid, ref_state)
         visible = marker
