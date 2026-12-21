@@ -21,7 +21,9 @@ Purpose: Turns a project's manifest into the files Claude Code reads in the
                 write the record, call set_setting() last; any failure runs the
                 undo list and re-raises (ruling 4). Other projects' outputs stay.
     clean       one project's or every project's outputs and record entries, the
-                same undo rule; a WARN per project with a session in the last 24 h
+                same undo rule; refused while a session of one of them was seen in
+                the last 24 h (or hooks.db cannot be read) unless the user's words
+                are given, then a WARN per such project
     union       .mcp.json and settings.local.json hold every generated project's
                 servers and plugins; one declared by two projects is one shared
                 entry, removed when the last of them goes; a changed definition is
@@ -51,6 +53,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
+from _common import connect_db
 from project_relay import fastcheck, generated
 from project_relay import manifest as manifest_mod
 from project_relay.core import ManifestError
@@ -60,7 +63,10 @@ BRAIN_ROOT = Path(__file__).resolve().parents[4]
 HOME = Path.home()
 
 AGENTS_DIR = ".claude/agents"
+AGY_AGENTS_DIR = ".agents/agents"
+HERMES_AGENTS_DIR = ".hermes/agents"
 SKILLS_DIR = ".claude/skills"
+HERMES_SKILLS_DIR = ".hermes/skills"
 MCP_JSON = ".mcp.json"
 SETTINGS_LOCAL = ".claude/settings.local.json"
 BACKUP_DIR = "database/generated-backup"
@@ -69,27 +75,40 @@ SETTINGS_KEYS = ("enabledMcpjsonServers", "enabledPlugins")
 # The only paths a record may name: anything else is damage, so a record can never
 # make the generator remove a user's file.
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*--[A-Za-z0-9_.-]+"
-_AGENT_RE = re.compile(r"\.claude/agents/" + _NAME + r"\.md")
-_SKILL_RE = re.compile(r"\.claude/skills/" + _NAME)
+_AGENT_RE = re.compile(r"(?:\.claude|\.agents|\.hermes)/agents/" + _NAME + r"\.md")
+_SKILL_RE = re.compile(r"(?:\.claude|\.hermes)/skills/" + _NAME)
 _SERVER_RE = re.compile(r"[A-Za-z0-9_-]+")
 _PROJECT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _NAME_LINE_RE = re.compile(r"^name:[^\r\n]*", re.M)
 _WINDOWS = os.name == "nt"
 _REPLACE_TRIES = 10         # os.replace retries on Windows, 0.1 s apart (Claude Code may hold the file)
 LOCK_STALE_SECONDS = 600    # a lock this old whose process is gone is taken over (R3)
-RECENT_HOURS = 24           # clean() warns about a session of the project seen this recently
+RECENT_HOURS = 24           # clean() refuses (or, confirmed, warns) over a session of the project seen this recently
 GIT_TIMEOUT = 30            # seconds for git rev-parse in a worktree
-# The per-clone exclude block (R4): spec 7's five generated paths, and the lock file,
+# The per-clone exclude block (R4): spec 7's generated paths, and the lock file,
 # which they do not cover. .git/info/exclude stays with the clone whichever branch is
 # checked out; .gitignore travels with the branch.
 EXCLUDE_BEGIN = "# simplex project layer: generated outputs (do not edit)"
 EXCLUDE_END = "# simplex project layer: end of generated outputs"
 EXCLUDE_PATTERNS = (".claude/settings.local.json", ".mcp.json", ".claude/agents/*--*.md",
-                    ".claude/skills/*--*/", "database/generated.json", "database/generated.lock")
+                    ".agents/agents/*--*.md", ".agents/model_map.local.json",
+                    ".claude/skills/*--*/", ".hermes/agents/*--*.md",
+                    ".hermes/skills/*--*/", ".hermes/model_map.local.json",
+                    "database/generated.json", "database/generated.lock")
 
 
 class GeneratorError(Exception):
     """The generator refuses; nothing was written (or everything was put back)."""
+
+
+class InUseError(GeneratorError):
+    """clean() refuses: a session of a project it would remove was seen in the
+    last RECENT_HOURS hours, or hooks.db cannot be read. `lines` are the REFUSED
+    lines, one per project in use (or the one unreadable line); nothing was written."""
+
+    def __init__(self, lines: List[str]):
+        super().__init__("\n".join(lines))
+        self.lines = lines
 
 
 # ── hashing ───────────────────────────────────────────────────────────────────
@@ -345,14 +364,32 @@ def _scalar(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def render_agent(project: str, role) -> bytes:
+def render_agent(project: str, role, size: Optional[str] = None) -> bytes:
     """The Claude Code agent file of one role: name, description, the role's
-    claude_code: keys in their order (a list comma-joined), then the body."""
-    lines = ["---", f"name: {project}--{role.name}", f"description: {_scalar(role.description)}"]
+    claude_code: keys in their order (a list comma-joined), then the body.
+
+    With `size` (spec 3.4, SIMP-D1-200) it is that size's variant: named
+    <project>--<role>-<size>, its description led by the size's track
+    sentence (manifest SIZE_TRACKS), the size's model and effort in place of
+    any role-level ones (where `sizes:` sits when the role sets neither), the
+    other keys as usual; `sizes` itself is never written."""
+    name = f"{role.name}-{size}" if size else role.name
+    description = f"{manifest_mod.SIZE_TRACKS[size]} {role.description}" if size else role.description
+    lines = ["---", f"name: {project}--{name}", f"description: {_scalar(description)}"]
+    sized = dict(role.claude_code[manifest_mod.SIZES_KEY][size]) if size else {}
     for key, value in role.claude_code.items():
-        if isinstance(value, list):
-            value = ", ".join("" if v is None else str(v) for v in value)
-        lines.append(f"{key}: {_scalar(value)}")
+        if key == manifest_mod.SIZES_KEY:
+            pairs = [(k, sized.pop(k)) for k in manifest_mod.SIZE_FIELDS if k in sized]
+        elif key in sized:
+            pairs = [(key, sized.pop(key))]
+        elif size and key in manifest_mod.SIZE_FIELDS:
+            continue                    # already written in its place
+        else:
+            pairs = [(key, value)]
+        for k, v in pairs:
+            if isinstance(v, list):
+                v = ", ".join("" if x is None else str(x) for x in v)
+            lines.append(f"{k}: {_scalar(v)}")
     lines.append("---")
     return ("\n".join(lines) + "\n" + role.body).encode("utf-8")
 
@@ -546,6 +583,56 @@ def _norm(path: str) -> str:
     return path.casefold() if _WINDOWS else path
 
 
+def hermes_skills_dir(home: Optional[Path] = None) -> Path:
+    """Hermes's user skills folder ($HERMES_HOME/skills, else platform default).
+
+    When `home` is given (including `generator.HOME` monkeypatched in tests) and
+    `HERMES_HOME` is unset, resolve the platform default relative to `home` when
+    it differs from `Path.home()` so host `~/.hermes/skills` cannot leak.
+    """
+    explicit_home = HOME if home is None else home
+    try:
+        try:
+            from hermes_bridge.hermes_home import hermes_home
+        except ImportError:
+            from ..hermes_bridge.hermes_home import hermes_home
+        try:
+            current_home = Path.home()
+        except Exception:
+            current_home = None
+        if not os.environ.get("HERMES_HOME", "").strip() and current_home is not None and explicit_home != current_home:
+            suffix = os.environ.get("HERMES_DATA_DIR_SUFFIX", "")
+            if _WINDOWS:
+                return explicit_home / "AppData" / "Local" / ("hermes" + suffix) / "skills"
+            return explicit_home / (".hermes" + suffix) / "skills"
+        return hermes_home() / "skills"
+    except Exception:
+        return explicit_home / ".hermes" / "skills"
+
+
+def required_skill_installed(skill: str, home: Optional[Path] = None) -> bool:
+    """True when `skill`'s SKILL.md exists under Claude Code, Hermes, or Antigravity user skills."""
+    base = HOME if home is None else home
+    if (base / ".claude" / "skills" / skill / "SKILL.md").is_file():
+        return True
+    if (base / ".gemini" / "antigravity-cli" / "skills" / skill / "SKILL.md").is_file():
+        return True
+    hermes_skills = hermes_skills_dir(home=base)
+    if (hermes_skills / skill / "SKILL.md").is_file():
+        return True
+    try:
+        entries = list(hermes_skills.iterdir()) if hermes_skills.is_dir() else []
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if entry.is_dir() and (entry / skill / "SKILL.md").is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _warnings(spec, plan: _Plan) -> None:
     """Ruling 9: a same-named server in Claude Code's local scope for this
     folder, a required skill or program that is not there. Never edits."""
@@ -561,11 +648,33 @@ def _warnings(spec, plan: _Plan) -> None:
             plan.warnings.append(f"WARN MCP server {server.name} is also registered in Claude Code's local scope "
                                  f"for this folder; remove it there: claude mcp remove --scope local {server.name}")
     for name in spec.requires.skills:
-        if not (HOME / ".claude" / "skills" / name / "SKILL.md").is_file():     # a skill holds SKILL.md (SIMP-D2-184)
+        if not required_skill_installed(name):     # a skill holds SKILL.md (SIMP-D2-184, SIMP-D1-330)
             plan.warnings.append(f"WARN required skill {name} not found")
     for name in spec.requires.programs:
         if not shutil.which(name):
             plan.warnings.append(f"WARN required program {name} not found")
+
+
+def _load_agy_model_map() -> Optional[Dict[str, Any]]:
+    """Load `.agents/model_map.json` when present under BRAIN_ROOT; None when absent."""
+    import antigravity_agents
+    if not (BRAIN_ROOT / antigravity_agents.MODEL_MAP_REL).is_file():
+        return None
+    try:
+        return antigravity_agents.load_model_map(BRAIN_ROOT)
+    except antigravity_agents.ModelMapError as e:
+        raise GeneratorError(str(e)) from None
+
+
+def _load_hermes_model_map() -> Optional[Dict[str, Any]]:
+    """Load `.hermes/model_map.json` when present under BRAIN_ROOT; None when absent."""
+    import hermes_agents
+    if not (BRAIN_ROOT / hermes_agents.MODEL_MAP_REL).is_file():
+        return None
+    try:
+        return hermes_agents.load_model_map(BRAIN_ROOT)
+    except hermes_agents.HermesModelMapError as e:
+        raise GeneratorError(str(e)) from None
 
 
 def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
@@ -577,10 +686,42 @@ def _plan_use(project: Dict[str, Any], record, projects) -> tuple:
     prev = _merged([entries[name]] if name in entries else [])
     plan = _Plan()
     if spec is not None:
+        agy_map = _load_agy_model_map()
+        if agy_map is not None:
+            import antigravity_agents
+        hermes_map = _load_hermes_model_map()
+        if hermes_map is not None:
+            import hermes_agents
         for role in spec.roles:
-            plan.files[f"{AGENTS_DIR}/{name}--{role.name}.md"] = render_agent(name, role)
+            for agent, size in manifest_mod.agent_names(role):
+                rel = f"{AGENTS_DIR}/{name}--{agent}.md"
+                if rel in plan.files:   # a role named like another role's size variant
+                    raise GeneratorError(f"two roles generate {rel}: rename the role {role.name} or the "
+                                         f"one whose size variant has that name")
+                claude_bytes = render_agent(name, role, size)
+                plan.files[rel] = claude_bytes
+                if agy_map is not None:
+                    try:
+                        agy_bytes = antigravity_agents.render_from_claude_bytes(
+                            claude_bytes, agy_map, is_project=True, label=rel
+                        )
+                    except antigravity_agents.ModelMapError as e:
+                        raise GeneratorError(str(e)) from None
+                    if agy_bytes is not None:
+                        plan.files[f"{AGY_AGENTS_DIR}/{name}--{agent}.md"] = agy_bytes
+                if hermes_map is not None:
+                    try:
+                        hermes_bytes = hermes_agents.render_from_claude_bytes(
+                            claude_bytes, hermes_map, is_project=True, label=rel
+                        )
+                    except hermes_agents.HermesModelMapError as e:
+                        raise GeneratorError(str(e)) from None
+                    if hermes_bytes is not None:
+                        plan.files[f"{HERMES_AGENTS_DIR}/{name}--{agent}.md"] = hermes_bytes
         for procedure in spec.procedures:
             plan.dirs[f"{SKILLS_DIR}/{name}--{procedure.name}"] = render_procedure(name, procedure)
+            if hermes_map is not None:
+                plan.dirs[f"{HERMES_SKILLS_DIR}/{name}--{procedure.name}"] = render_procedure(name, procedure)
         for server in spec.mcp_servers:
             plan.servers[server.name] = render_server(server)
         plan.edit_tools = sorted({f"mcp__{s.name}__{t}" for s in spec.mcp_servers for t in s.edits})
@@ -968,52 +1109,81 @@ def _utc(text) -> Optional[str]:
     return text
 
 
-def _recent_sessions(projects: List[str]) -> List[str]:
-    """A WARN line per project in `projects` that a session stamped with it was
-    seen in the last RECENT_HOURS hours: its SessionStart stamp (fastcheck's
-    hooks.db, hook_session_state) and the session's latest hooks.db event.
-    Read-only; a hooks.db that cannot be read is one WARN line."""
+def _recent_sessions(projects: List[str]) -> Tuple[List[str], List[str]]:
+    """(WARN lines, REFUSED lines), one of each per project in `projects` that a
+    session of it was seen in the last RECENT_HOURS hours: its SessionStart
+    stamp (fastcheck's hooks.db, hook_session_state) and the session's latest
+    hooks.db event. A Hermes session with a project record (SIMP-D1-260) counts
+    for the project its record names instead of its stamp's (a `follow` row:
+    its parent's, read as fastcheck.hermes_answer reads it), last seen at the
+    latest of the record's `at`, its row's updated_at, the stamp and the
+    latest event. Read-only; a hooks.db that cannot be read (a failed query, a
+    stamp that is not a JSON object, a Hermes record of neither shape, a loop
+    or a sixth link) is one line of each. The one place that decides a project
+    is in use: clean() refuses on the REFUSED lines and, confirmed, prints the
+    WARN lines."""
     db = fastcheck.HOOKS_DB
     if not projects or not os.path.isfile(db):
-        return []
+        return [], []
     since = (datetime.now(timezone.utc) - timedelta(hours=RECENT_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     seen: Dict[str, Tuple[str, Optional[str]]] = {}          # session -> (project, last seen)
     try:
-        conn = sqlite3.connect(fastcheck.sqlite_uri(db), uri=True)
+        conn = connect_db(fastcheck.sqlite_uri(db), uri=True)
         try:
             rows = conn.execute("SELECT session_id, state, updated_at FROM hook_session_state WHERE hook = ?",
                                 (fastcheck.STAMP_HOOK,)).fetchall()
+            stamps: Dict[str, Tuple[Any, List[str]]] = {}      # session -> (its project, its times)
             for session, state, updated in rows:
                 try:
                     data = json.loads(state)
                 except (TypeError, ValueError):
-                    continue
-                project = data.get("project") if isinstance(data, dict) else None
+                    data = None
+                if not isinstance(data, dict):      # its project is unknown: fail closed
+                    raise ValueError(f"the stamp of session {session} is not a JSON object")
+                stamps[session] = (data.get("project"),
+                                   [t for t in (_utc(data.get("session_start")), _utc(updated)) if t])
+            owners: Dict[str, Tuple[Any, List[str]]] = dict(stamps)
+            records = conn.execute("SELECT session_id, state, updated_at FROM hook_session_state WHERE hook = ?",
+                                   (fastcheck.HERMES_PROJECT_HOOK,)).fetchall()
+            for session, state, updated in records:
+                status, value = fastcheck._hermes_chain(conn, session)
+                if status == "unreadable":          # its project is unknown: fail closed
+                    raise ValueError(f"the project record of Hermes session {session} cannot be read")
+                if status == "none":                # the parent it follows has no record: its stamp
+                    value = (stamps.get(value) or (None, []))[0]
+                try:
+                    at = json.loads(state).get("at")
+                except (TypeError, ValueError, AttributeError):
+                    at = None
+                times = stamps.get(session, (None, []))[1] + [t for t in (_utc(at), _utc(updated)) if t]
+                owners[session] = (value, times)
+            for session, (project, times) in owners.items():
                 if project in projects:
-                    times = [t for t in (_utc(data.get("session_start")), _utc(updated)) if t]
                     seen[session] = (project, max(times) if times else None)
             if seen:
-                try:
-                    events = conn.execute("SELECT session_id, MAX(created_at) FROM hook_events "
-                                          "WHERE created_at >= ? GROUP BY session_id", (since,)).fetchall()
-                except sqlite3.Error:
-                    events = []         # an old hooks.db without the event log: the stamps alone
+                # hook_events is made with hook_session_state (hook_state's one schema):
+                # a failure here is an unreadable hooks.db, never a reason to trust the stamps alone
+                events = conn.execute("SELECT session_id, MAX(created_at) FROM hook_events "
+                                      "WHERE created_at >= ? GROUP BY session_id", (since,)).fetchall()
                 for session, latest in events:
                     latest = _utc(latest)
                     if session in seen and latest and (seen[session][1] is None or latest > seen[session][1]):
                         seen[session] = (seen[session][0], latest)
         finally:
             conn.close()
-    except sqlite3.Error as e:
-        return [f"WARN hooks.db cannot be read ({type(e).__name__}: {e}); whether a session of "
-                f"{', '.join(projects)} is running is not known"]
+    except (sqlite3.Error, ValueError) as e:
+        why = (f"hooks.db cannot be read ({type(e).__name__}: {e}); whether a session of "
+               f"{', '.join(projects)} is running is not known")
+        return [f"WARN {why}"], [f"REFUSED nothing was removed: {why}"]
     last: Dict[str, str] = {}
     for project, when in seen.values():
         if when and when >= since and when > last.get(project, ""):
             last[project] = when
-    return [f"WARN a session of {p} was active in the last {RECENT_HOURS} hours (last seen {last[p]} UTC); "
-            f"it loses {p}'s agents and skills until simplex project use {p} runs again"
-            for p in projects if p in last]
+    in_use = [p for p in projects if p in last]
+    return ([f"WARN a session of {p} was active in the last {RECENT_HOURS} hours (last seen {last[p]} UTC); "
+             f"it loses {p}'s agents and skills until simplex project use {p} runs again" for p in in_use],
+            [f"REFUSED nothing was removed: a session of {p} was active in the last {RECENT_HOURS} hours "
+             f"(last seen {last[p]} UTC); it would lose {p}'s agents and skills" for p in in_use])
 
 
 # ── use and clean ─────────────────────────────────────────────────────────────
@@ -1053,13 +1223,17 @@ def use(project: Dict[str, Any], set_setting: Callable[[], Any],
         return warnings + plan.warnings
 
 
-def clean(name: Optional[str] = None, all: bool = False) -> Tuple[List[str], List[str]]:
+def clean(name: Optional[str] = None, all: bool = False,
+          confirmed: Optional[str] = None) -> Tuple[List[str], List[str]]:
     """Remove `name`'s generated outputs and record entry, or every project's
     with all=True; a shared .mcp.json / settings.local.json entry goes only when
     no remaining generated project declares it. Returns (the projects removed,
     sorted; WARN lines, a session of a removed project seen in the last 24 hours
     first). A name with nothing generated removes nothing and writes nothing.
-    The same lock and undo rule as use(); the setting is never touched."""
+    While a session of a project to remove was seen in the last 24 hours, or
+    hooks.db cannot be read, raises InUseError before any write unless
+    `confirmed` carries the user's words (SIMP-D1-259). The same lock and undo
+    rule as use(); the setting is never touched."""
     if not all and not name:
         raise ValueError("clean() needs a project name or all=True")
     with _lock() as warnings:
@@ -1068,7 +1242,10 @@ def clean(name: Optional[str] = None, all: bool = False) -> Tuple[List[str], Lis
         removed = sorted(entries) if all else [n for n in (name,) if n in entries]
         if not removed:
             return [], warnings
-        warnings += _recent_sessions(removed)
+        recent, refused = _recent_sessions(removed)
+        if refused and not (confirmed or "").strip():
+            raise InUseError(refused)
+        warnings += recent
         prev = _merged(entries[n] for n in removed)
         rest = {n: e for n, e in entries.items() if n not in removed}
         plan = _Plan()

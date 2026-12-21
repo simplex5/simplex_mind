@@ -1,10 +1,10 @@
 """
-Tool: Agent watch — turn Claude Code's per-agent files into office events
-Purpose: the reader behind `simplex office` (SIMP-D2-161). Claude Code writes
-         two files per subagent under
-         ~/.claude/projects/<folder>/<session-id>/subagents/:
-           agent-<id>.meta.json   {"agentType", "description", ...}
-           agent-<id>.jsonl       one JSON object per line, one content block each
+Tool: Agent watch — turn subagent files and state into office events
+Purpose: the reader behind `simplex office` (SIMP-D2-161, extended SIMP-D1-332).
+         Watches subagents across Claude Code
+         (~/.claude/projects/<folder>/<session-id>/subagents/agent-<id>.meta.json + .jsonl),
+         Antigravity CLI (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/),
+         and Hermes Agent ($HERMES_HOME/state.db).
          AgentWatcher.poll() reads what is new and returns the events the office
          page understands: agent_spawned, agent_working, agent_completed.
 
@@ -34,10 +34,19 @@ from one directory listing per session folder.
 import json
 import os
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
+
+try:
+    from .._common import connect_db as _connect_db
+except ImportError:
+    _skills_root = str(Path(__file__).resolve().parents[1])
+    if _skills_root not in sys.path:
+        sys.path.insert(0, _skills_root)
+    from _common import connect_db as _connect_db
 
 AGENT_DIR = "subagents"
 AGENT_PREFIX = "agent-"
@@ -63,8 +72,26 @@ ASSISTANT_KINDS = ("tool", "text", "thinking")
 DEFAULT_ROLE = "general-purpose"
 
 _FILE_TOOLS = {"Read": "reading", "Edit": "editing", "MultiEdit": "editing",
-               "Write": "writing", "NotebookEdit": "editing"}
-_SHELL_TOOLS = ("Bash", "PowerShell")
+               "Write": "writing", "NotebookEdit": "editing",
+               "read_file": "reading", "edit_file": "editing",
+               "write_file": "writing", "patch": "editing"}
+_SHELL_TOOLS = ("Bash", "PowerShell", "run_command", "terminal")
+_AGY_SENDER_RE = re.compile(r"sender=([0-9a-f-]{8,})|\[Subagent|subagent", re.I)
+_AGY_LOGS_REL = (".system_generated", "logs")
+_AGY_TRANSCRIPTS = ("transcript.jsonl", "transcript_full.jsonl")
+
+
+def _unwrap_agy_arg(val):
+    if isinstance(val, str):
+        s = val.strip()
+        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+            try:
+                decoded = json.loads(s)
+                if isinstance(decoded, str):
+                    return decoded
+            except ValueError:
+                pass
+    return val
 
 
 def _text(value) -> str:
@@ -93,19 +120,20 @@ def describe_tool_use(name, tool_input) -> str:
     name = _text(name) or "tool"
     inp = tool_input if isinstance(tool_input, dict) else {}
     if name in _FILE_TOOLS:
-        target = _clip(_base_name(inp.get("file_path") or inp.get("notebook_path")), NAME_CHARS)
+        target = _clip(_base_name(inp.get("file_path") or inp.get("notebook_path")
+                                  or inp.get("Path") or inp.get("path")), NAME_CHARS)
         return f"{_FILE_TOOLS[name]} {target}".strip()
     if name in _SHELL_TOOLS:
-        return f"running: {_clip(inp.get('command'), COMMAND_CHARS)}"
-    if name == "Grep":
-        return f"searching for '{_clip(inp.get('pattern'), PATTERN_CHARS)}'"
-    if name == "Glob":
-        return f"finding {_clip(inp.get('pattern'), PATTERN_CHARS)}"
-    if name == "WebSearch":
+        return f"running: {_clip(inp.get('command') or inp.get('CommandLine'), COMMAND_CHARS)}"
+    if name in ("Grep", "grep_search", "search_files"):
+        return f"searching for '{_clip(inp.get('pattern') or inp.get('Query') or inp.get('query'), PATTERN_CHARS)}'"
+    if name in ("Glob", "find_by_name"):
+        return f"finding {_clip(inp.get('pattern') or inp.get('Pattern'), PATTERN_CHARS)}"
+    if name in ("WebSearch", "search_web"):
         return "searching the web"
-    if name == "WebFetch":
-        return f"fetching {_clip(_host(inp.get('url')), NAME_CHARS)}".strip()
-    if name in ("Agent", "Task"):
+    if name in ("WebFetch", "web_extract"):
+        return f"fetching {_clip(_host(inp.get('url') or inp.get('Url')), NAME_CHARS)}".strip()
+    if name in ("Agent", "Task", "invoke_subagent", "delegate_task"):
         return "starting a helper"
     if name == "Skill":
         skill = _clip(inp.get("skill"), NAME_CHARS)
@@ -123,6 +151,21 @@ def classify_line(record) -> tuple:
     if not isinstance(record, dict):
         return None, None, None
     rtype = record.get("type")
+    # Antigravity CLI transcript records carry step_index + type
+    if "step_index" in record and rtype in ("PLANNER_RESPONSE", "USER_INPUT", "GENERIC", "SYSTEM_MESSAGE"):
+        if rtype in ("USER_INPUT", "GENERIC"):
+            return "user", None, None
+        if rtype == "PLANNER_RESPONSE":
+            tcs = [tc for tc in (record.get("tool_calls") or []) if isinstance(tc, dict)]
+            if tcs:
+                tc = tcs[-1]
+                raw_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                args = {k: _unwrap_agy_arg(v) for k, v in raw_args.items()}
+                return "tool", describe_tool_use(tc.get("name"), args), None
+            if isinstance(record.get("content"), str) and record["content"].strip():
+                return "text", None, "end_turn"
+            return "thinking", None, None
+        return None, None, None
     if rtype == "user":
         return "user", None, None
     if rtype != "assistant":
@@ -178,14 +221,44 @@ def read_meta(path: Path):
     return data if isinstance(data, dict) else None
 
 
+def _read_antigravity_header(path: Path):
+    """Return `(role, task)` when `path`'s first record is an Antigravity subagent SYSTEM_MESSAGE, else None."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if not (isinstance(obj, dict) and "step_index" in obj and obj.get("type") == "SYSTEM_MESSAGE"):
+                    return None
+                content = _text(obj.get("content"))
+                if not _AGY_SENDER_RE.search(content):
+                    return None
+                role_m = re.search(r"(?:role|agent)\s*[:=]\s*([A-Za-z0-9_.-]+)", content, re.I)
+                role = _clip(role_m.group(1), NAME_CHARS) if role_m else DEFAULT_ROLE
+                first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
+                return role, _clip(first_line, TASK_CHARS)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 class _Agent:
     __slots__ = ("agent_id", "meta_path", "jsonl_path", "role", "task", "offset", "last_kind",
-                 "last_stop", "last_growth", "alive", "stopped", "meta_mtime", "status")
+                 "last_stop", "last_growth", "alive", "stopped", "meta_mtime", "status",
+                 "source", "hermes_msg_id")
 
-    def __init__(self, agent_id: str, meta_path: Path):
+    def __init__(self, agent_id: str, meta_path: Path = None, jsonl_path: Path = None,
+                 source: str = "claude"):
         self.agent_id = agent_id
         self.meta_path = meta_path
-        self.jsonl_path = meta_path.with_name(meta_path.name[:-len(META_SUFFIX)] + TRANSCRIPT_SUFFIX)
+        if jsonl_path is not None:
+            self.jsonl_path = jsonl_path
+        elif meta_path is not None:
+            self.jsonl_path = meta_path.with_name(meta_path.name[:-len(META_SUFFIX)] + TRANSCRIPT_SUFFIX)
+        else:
+            self.jsonl_path = None
         self.role = DEFAULT_ROLE
         self.task = ""
         self.offset = 0
@@ -196,9 +269,12 @@ class _Agent:
         self.stopped = False
         self.meta_mtime = None
         self.status = ""
+        self.source = source
+        self.hermes_msg_id = 0
 
     def public(self) -> dict:
-        return {"id": f"agent-{self.agent_id}", "name": self.role, "role": self.role,
+        prefix = "agent-" if self.source == "claude" else f"{self.source}-"
+        return {"id": f"{prefix}{self.agent_id}", "name": self.role, "role": self.role,
                 "task": self.task}
 
 
@@ -208,8 +284,9 @@ class AgentWatcher:
 
     def __init__(self, dirs, clock=time.time, alive_window=ALIVE_WINDOW_S,
                  done_quiet=DONE_QUIET_S, unsure_quiet=UNSURE_QUIET_S, stale=STALE_S,
-                 rescan=RESCAN_S):
+                 rescan=RESCAN_S, hermes_db=None):
         self.dirs = [Path(d) for d in dirs]
+        self.hermes_db = Path(hermes_db) if hermes_db else None
         self.clock = clock
         self.alive_window = alive_window
         self.done_quiet = done_quiet
@@ -220,6 +297,10 @@ class AgentWatcher:
         self.errors = 0          # passes over one agent that raised; that agent is skipped, not the rest
         self.last_error = ""
         self._last_scan = None
+
+    @property
+    def watch_count(self) -> int:
+        return len(self.dirs) + (1 if self.hermes_db and self.hermes_db.is_file() else 0)
 
     # ── public ──────────────────────────────────────────────────────────────
 
@@ -233,8 +314,12 @@ class AgentWatcher:
             self._last_scan = now
             grown = self._scan(now, events, first)
         for agent in list(self.agents.values()):
+            if agent.source == "hermes":
+                continue
             if agent.alive or agent.agent_id in grown:
                 self._guarded(self._advance, agent, now, events)
+        if self.hermes_db is not None:
+            self._poll_hermes(now, events)
         return events
 
     def alive(self) -> list:
@@ -258,48 +343,73 @@ class AgentWatcher:
                 pass
 
     def _listing(self):
-        """(agent id, meta path, transcript size or None) for every agent file pair on disk."""
+        """(key, meta_path, jsonl_path, size_or_None, source) for Claude Code and Antigravity subagents."""
         for base in self.dirs:
             try:
-                sessions = [e.path for e in os.scandir(base) if e.is_dir()]
+                sessions = [e for e in os.scandir(base) if e.is_dir()]
             except OSError:
                 continue
-            for session in sessions:
+            for session_entry in sessions:
+                session = session_entry.path
+                # Claude Code subagents: <base>/<session>/subagents/agent-<id>.meta.json
                 try:
                     entries = list(os.scandir(os.path.join(session, AGENT_DIR)))
                 except OSError:
-                    continue  # most sessions never started an agent
-                sizes = {}
-                for entry in entries:
-                    if entry.name.startswith(AGENT_PREFIX) and entry.name.endswith(TRANSCRIPT_SUFFIX):
+                    entries = []
+                if entries:
+                    sizes = {}
+                    for entry in entries:
+                        if entry.name.startswith(AGENT_PREFIX) and entry.name.endswith(TRANSCRIPT_SUFFIX):
+                            try:
+                                sizes[entry.name[:-len(TRANSCRIPT_SUFFIX)]] = entry.stat().st_size
+                            except OSError:
+                                pass
+                    for entry in entries:
+                        if entry.name.startswith(AGENT_PREFIX) and entry.name.endswith(META_SUFFIX):
+                            stem = entry.name[:-len(META_SUFFIX)]
+                            agent_id = stem[len(AGENT_PREFIX):]
+                            if AGENT_ID_RE.match(agent_id):
+                                yield agent_id, Path(entry.path), None, sizes.get(stem), "claude"
+                    continue
+                # Antigravity CLI subagents: <brain>/<conv-id>/.system_generated/logs/transcript.jsonl
+                logs_dir = Path(session, *_AGY_LOGS_REL)
+                tpath = next((logs_dir / n for n in _AGY_TRANSCRIPTS if (logs_dir / n).is_file()), None)
+                if tpath is not None:
+                    conv_id = session_entry.name
+                    if AGENT_ID_RE.match(conv_id):
                         try:
-                            sizes[entry.name[:-len(TRANSCRIPT_SUFFIX)]] = entry.stat().st_size
+                            size = tpath.stat().st_size
                         except OSError:
-                            pass
-                for entry in entries:
-                    if entry.name.startswith(AGENT_PREFIX) and entry.name.endswith(META_SUFFIX):
-                        stem = entry.name[:-len(META_SUFFIX)]
-                        agent_id = stem[len(AGENT_PREFIX):]
-                        if AGENT_ID_RE.match(agent_id):
-                            yield agent_id, Path(entry.path), sizes.get(stem)
+                            size = None
+                        yield conv_id, None, tpath, size, "antigravity"
 
     def _scan(self, now: float, events: list, first: bool) -> set:
         """Register new agents, drop vanished ones; returns the ids of agents
         outside the room whose transcript grew (a resume, to be read this pass)."""
         seen, grown = set(), set()
-        for agent_id, meta_path, size in self._listing():
+        for agent_id, meta_path, jsonl_path, size, source in self._listing():
+            if source == "antigravity" and agent_id not in self.agents:
+                header = _read_antigravity_header(jsonl_path)
+                if header is None:
+                    continue
             seen.add(agent_id)
             agent = self.agents.get(agent_id)
             if agent is not None:
                 if not agent.alive and size is not None and size != agent.offset:
                     grown.add(agent_id)
                 continue
-            agent = _Agent(agent_id, meta_path)
-            if not self._load_meta(agent):
-                continue  # half-written: registered on a later pass, when it is whole
+            agent = _Agent(agent_id, meta_path=meta_path, jsonl_path=jsonl_path, source=source)
+            if source == "claude":
+                if not self._load_meta(agent):
+                    continue  # half-written: registered on a later pass, when it is whole
+            else:
+                header = _read_antigravity_header(jsonl_path)
+                if header is None:
+                    continue
+                agent.role, agent.task = header
             self.agents[agent_id] = agent
             self._guarded(self._adopt_existing if first else self._adopt_new, agent, now, events)
-        for agent_id in [i for i in self.agents if i not in seen]:
+        for agent_id in [i for i, a in self.agents.items() if a.source != "hermes" and i not in seen]:
             agent = self.agents.pop(agent_id)
             if agent.alive:
                 self._complete(agent, "gone", events)
@@ -370,7 +480,7 @@ class AgentWatcher:
 
     @staticmethod
     def _working(agent: _Agent, status: str) -> dict:
-        return {"type": "agent_working", "agentId": f"agent-{agent.agent_id}", "status": status}
+        return {"type": "agent_working", "agentId": agent.public()["id"], "status": status}
 
     def _finished_reason(self, agent: _Agent, now: float) -> str:
         quiet = now - agent.last_growth
@@ -386,7 +496,7 @@ class AgentWatcher:
     def _complete(self, agent: _Agent, result: str, events: list) -> None:
         agent.alive = False
         agent.status = ""
-        events.append({"type": "agent_completed", "agentId": f"agent-{agent.agent_id}",
+        events.append({"type": "agent_completed", "agentId": agent.public()["id"],
                        "result": result})
 
     def _resumes(self, agent: _Agent, kinds: list) -> bool:
@@ -415,7 +525,8 @@ class AgentWatcher:
                 if agent.alive:
                     agent.last_growth = now
                 elif self._resumes(agent, [kind for kind, _, _ in classified]):
-                    self._load_meta(agent)
+                    if agent.meta_path is not None:
+                        self._load_meta(agent)
                     agent.stopped = False
                     agent.alive = True
                     agent.last_growth = now
@@ -427,24 +538,131 @@ class AgentWatcher:
             return
         for status in statuses[-MAX_STATUS_PER_POLL:]:
             events.append(self._working(agent, status))
-        try:
-            meta_mtime = agent.meta_path.stat().st_mtime
-        except OSError:
-            meta_mtime = agent.meta_mtime
-        if meta_mtime != agent.meta_mtime:
-            self._load_meta(agent)
-            if agent.stopped:
-                self._complete(agent, "stopped", events)
-                return
+        if agent.meta_path is not None:
+            try:
+                meta_mtime = agent.meta_path.stat().st_mtime
+            except OSError:
+                meta_mtime = agent.meta_mtime
+            if meta_mtime != agent.meta_mtime:
+                self._load_meta(agent)
+                if agent.stopped:
+                    self._complete(agent, "stopped", events)
+                    return
         reason = self._finished_reason(agent, now)
         if reason:
             self._complete(agent, reason, events)
 
+    def _poll_hermes(self, now: float, events: list) -> None:
+        """Read active Hermes Agent subagent rows from state.db (read-only)."""
+        if not self.hermes_db or not self.hermes_db.is_file():
+            return
+        cutoff = now - self.alive_window
+        try:
+            con = _connect_db(f"file:{self.hermes_db.as_posix()}?mode=ro", uri=True, timeout=1)
+        except sqlite3.Error as e:
+            self.errors += 1
+            self.last_error = f"{type(e).__name__} on hermes state.db"
+            return
+        try:
+            rows = con.execute(
+                "SELECT id, title, model_config, started_at, ended_at, end_reason, last_activity_at "
+                "FROM sessions WHERE source = 'subagent' "
+                "AND (ended_at IS NULL OR COALESCE(last_activity_at, started_at, 0) >= ?)",
+                (cutoff,),
+            ).fetchall()
+            seen = set()
+            for sid, title, model_cfg, started_at, ended_at, end_reason, last_act in rows:
+                if not isinstance(sid, str) or not AGENT_ID_RE.match(sid):
+                    continue
+                key = f"hermes:{sid}"
+                seen.add(key)
+                activity = float(last_act or started_at or now)
+                agent = self.agents.get(key)
+                if agent is None:
+                    agent = _Agent(sid, source="hermes")
+                    role = DEFAULT_ROLE
+                    if isinstance(model_cfg, str):
+                        try:
+                            cfg = json.loads(model_cfg)
+                            if isinstance(cfg, dict) and isinstance(cfg.get("_role"), str):
+                                role = _clip(cfg["_role"], NAME_CHARS) or DEFAULT_ROLE
+                        except ValueError:
+                            pass
+                    agent.role = role
+                    agent.task = _clip(title, TASK_CHARS)
+                    agent.last_growth = activity
+                    self.agents[key] = agent
+                if ended_at is not None or now - activity > self.stale:
+                    if agent.alive:
+                        self._complete(agent, _text(end_reason) or "done", events)
+                    continue
+                if not agent.alive and now - activity <= self.alive_window:
+                    agent.alive = True
+                    agent.last_growth = activity
+                    events.append({"type": "agent_spawned", "agent": agent.public()})
+                if agent.alive:
+                    agent.last_growth = max(agent.last_growth, activity)
+                    mrows = con.execute(
+                        "SELECT id, tool_calls FROM messages "
+                        "WHERE session_id = ? AND id > ? AND tool_calls IS NOT NULL "
+                        "ORDER BY id ASC",
+                        (sid, agent.hermes_msg_id),
+                    ).fetchall()
+                    statuses = []
+                    for mid, tc_raw in mrows:
+                        agent.hermes_msg_id = max(agent.hermes_msg_id, int(mid))
+                        try:
+                            tcs = json.loads(tc_raw) if isinstance(tc_raw, str) else []
+                        except ValueError:
+                            tcs = []
+                        for tc in (tcs if isinstance(tcs, list) else []):
+                            if not isinstance(tc, dict):
+                                continue
+                            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+                            name = fn.get("name")
+                            raw_args = fn.get("arguments")
+                            if isinstance(raw_args, str):
+                                try:
+                                    raw_args = json.loads(raw_args)
+                                except ValueError:
+                                    raw_args = {}
+                            status = describe_tool_use(name, raw_args if isinstance(raw_args, dict) else {})
+                            if status:
+                                agent.status = status
+                                statuses.append(status)
+                    for status in statuses[-MAX_STATUS_PER_POLL:]:
+                        events.append(self._working(agent, status))
+            for key in [k for k, a in self.agents.items() if a.source == "hermes" and k not in seen]:
+                agent = self.agents.pop(key)
+                if agent.alive:
+                    self._complete(agent, "gone", events)
+        except sqlite3.Error:
+            self.errors += 1
+            self.last_error = "sqlite3.Error on hermes state.db"
+        finally:
+            con.close()
+
+
+def default_hermes_db():
+    """Path to Hermes Agent's state.db if present on disk, else None."""
+    try:
+        try:
+            from ..hermes_bridge.hermes_home import hermes_home
+        except ImportError:
+            skills = str(Path(__file__).resolve().parents[1])
+            if skills not in sys.path:
+                sys.path.insert(0, skills)
+            from hermes_bridge.hermes_home import hermes_home
+        db = hermes_home() / "state.db"
+    except Exception:
+        db = Path.home() / ".hermes" / "state.db"
+    return db if db.is_file() else None
+
 
 def default_watch_dirs(scan_all: bool = False, extra_dirs: list = None) -> list:
-    """The Claude Code transcript folders to watch: the brain's own and every
-    registered project's (conversation ingest's discovery, reused as is), every
-    folder under ~/.claude/projects with scan_all, plus extra_dirs."""
+    """Transcript folders to watch: Claude Code project folders (the brain's own and
+    registered projects', or every folder under ~/.claude/projects with scan_all),
+    Antigravity CLI's brain directory (~/.gemini/antigravity-cli/brain), plus extra_dirs."""
     try:
         from ..conversation import conversation_ingest as ingest
     except ImportError:

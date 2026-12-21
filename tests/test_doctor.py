@@ -6,8 +6,6 @@ import pytest
 
 import doctor
 
-_REAL_VERSION_PROBE = doctor._installed_claude_version
-
 
 def _gh_answers(installed=True, logged_in=True, auth_status_rc=0):
     import subprocess
@@ -26,14 +24,15 @@ def _gh_answers(installed=True, logged_in=True, auth_status_rc=0):
 
 @pytest.fixture(autouse=True)
 def _no_machine_probes(monkeypatch):
-    """Whole-doctor runs must not shell out to the installed `claude` nor scan the
+    """Whole-doctor runs must not probe external CLIs (`gh`, pixelbrowse) nor scan the
     real ~/.claude/projects; the tests of those checks stub what they need."""
     from conversation import conversation_ingest
     import local_ci
-    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: None)
     monkeypatch.setattr(local_ci, "_gh", _gh_answers(installed=False))   # no real gh call
     monkeypatch.setattr(conversation_ingest, "brain_dir_unresolved", lambda: False)
     monkeypatch.setattr(conversation_ingest, "_default_source_dirs", lambda: [])
+    import pixelbrowse
+    monkeypatch.setattr(pixelbrowse, "status", lambda: (False, "stubbed"))   # no real PATH or browser scan
 
 
 def test_bare_root_is_fresh_clone(fake_repo):
@@ -190,6 +189,97 @@ def test_projects_yaml_warns_on_missing_ref_file(fake_repo):
     assert doctor.check_projects_yaml(root)["level"] == doctor.OK
 
 
+# ── SIMP-D1-242: a project's ref file is its only instruction file ───────────
+
+def _instruction_repo(fake_repo, ref_text="rules\n"):
+    root = fake_repo(config={"onboarding_complete": True})
+    proj = root / "proj"
+    proj.mkdir()
+    (proj / "CLAUDE.md.ref").write_text(ref_text, encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {proj.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: P\n", encoding="utf-8")
+    return root, proj
+
+
+def test_instruction_files_ok_with_only_the_ref_file(fake_repo):
+    import doctor
+    root, _ = _instruction_repo(fake_repo)
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.OK and res["detail"] == "1 project(s), ref file only"
+
+
+def test_instruction_files_ok_without_projects_yaml(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    assert doctor.check_instruction_files(root) == {
+        "name": "instruction files", "level": doctor.OK, "detail": "no projects", "remedy": ""}
+
+
+def test_instruction_files_warns_on_a_pointer_claude_md(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo)
+    (proj / "CLAUDE.md").write_text("see CLAUDE.md.ref\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: CLAUDE.md" in res["detail"]
+
+
+def test_instruction_files_lists_each_extra_by_project_name(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo)
+    other = root / "other"
+    other.mkdir()
+    (other / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    (other / "AGENTS.md").write_text("pointer\n", encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {proj.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: P\n  a:\n    path: {other.as_posix()}\n    ref_file: CLAUDE.md.ref\n"
+        f"    ticket_prefix: A\n", encoding="utf-8")
+    (proj / "AGENTS.md").write_text("pointer\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and res["detail"] == "a: AGENTS.md; p: AGENTS.md"
+
+
+def test_instruction_files_accepts_an_upstream_agents_md_named_by_the_marker_line(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="- Upstream file kept: `AGENTS.md` (his instructions, never edited here)\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    assert doctor.check_instruction_files(root)["level"] == doctor.OK
+
+
+def test_instruction_files_warns_on_an_agents_md_the_ref_file_does_not_name_as_upstream(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(fake_repo, ref_text="Rules only.\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: AGENTS.md" in res["detail"]
+
+
+def test_instruction_files_prose_naming_upstream_does_not_exempt_the_file(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="Never edit `AGENTS.md` here: it is upstream's\n")
+    (proj / "AGENTS.md").write_text("upstream's file\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and "p: AGENTS.md" in res["detail"]
+
+
+def test_instruction_files_deleted_upstream_claude_md_line_does_not_exempt_it(fake_repo):
+    import doctor
+    root, proj = _instruction_repo(
+        fake_repo, ref_text="- Upstream's `CLAUDE.md` is deleted here on purpose.\n")
+    (proj / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
+    res = doctor.check_instruction_files(root)
+    assert res["level"] == doctor.WARN and res["detail"] == "p: CLAUDE.md"
+
+
+def test_instruction_files_check_runs_right_after_projects_yaml():
+    import doctor
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_projects_yaml") + 1] == "check_instruction_files"
+
+
 # ── SIMP-D1-139: an entry with no branch: is normal (project layer) ──────────
 
 def test_projects_yaml_accepts_a_branchless_entry_and_still_warns_on_a_missing_path(fake_repo):
@@ -223,7 +313,77 @@ def test_memory_sweep_check_states(fake_repo):
     assert doctor.check_memory_sweep(root)["level"] == doctor.FAIL
 
 
-# ── SIMP-D2-148: Claude Code version stamp ───────────────────────────────────
+# ── SIMP-D2-233 weekly file sweep ────────────────────────────────────────────
+
+def test_file_sweep_check_states(fake_repo):
+    import json
+    import file_sweep
+    root = fake_repo(config={"onboarding_complete": True})
+    assert doctor.FILE_SWEEP_STATE_REL == file_sweep.STATE_REL                  # the same file the sweep writes
+    state = root / doctor.FILE_SWEEP_STATE_REL
+    memory = root / "database" / "memory" / "memory_sweep_state.json"
+    # a fresh machine: neither sweep has run, the memory sweep's WARN is the one warning
+    assert not memory.exists()
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, "not run yet: waits for the first weekly sweep")
+    memory.write_text(json.dumps({"pending": []}), encoding="utf-8")                  # no last_run yet
+    assert doctor.check_file_sweep(root)["level"] == doctor.OK
+    # the memory sweep ran but the file sweep never did: the chain is broken
+    memory.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00", "pending": []}), encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.WARN, "never ran (the weekly memory sweep runs it; simplex files sweep runs it now)")
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    recent, old = now - timedelta(days=13, hours=23), now - timedelta(days=14, hours=1)
+    summary = "scanned: 2 candidate(s), 2 queued, 0 dropped, 2 pending"
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary, "pending": [{"id": "F1"}, {"id": "F2"}]}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, f"last run {recent.isoformat()[:10]}: {summary}")
+    # live pending count overrides stale last_run_summary suffix after resolve
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary, "pending": []}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK,
+        f"last run {recent.isoformat()[:10]}: scanned: 2 candidate(s), 2 queued, 0 dropped, 0 pending")
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary, "pending": [{"id": "F2"}]}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root)["detail"].endswith(", 1 pending")
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": "scanned: 0 candidate(s)", "pending": []}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, f"last run {recent.isoformat()[:10]}: scanned: 0 candidate(s), 0 pending")
+    state.write_text(json.dumps({"last_run": recent.isoformat(), "last_run_error": None,
+                                 "last_run_summary": "", "pending": []}),
+                     encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.OK, f"last run {recent.isoformat()[:10]}: 0 pending")
+    state.write_text(json.dumps({"last_run": old.isoformat(), "last_run_error": None,
+                                 "last_run_summary": summary}), encoding="utf-8")
+    assert doctor.check_file_sweep(root) == doctor._result(
+        "file sweep", doctor.WARN, f"last run {old.isoformat()[:10]}, over 14 days ago: the weekly sweep has "
+                                   f"not run it; simplex files sweep runs it now")
+    state.write_text(json.dumps({"last_run": old.replace(tzinfo=None).isoformat()}), encoding="utf-8")
+    assert doctor.check_file_sweep(root)["level"] == doctor.WARN          # a naive time reads as UTC
+    state.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00",
+                                 "last_run_error": {"at": "2026-11-30", "error": "RuntimeError: git ls-files failed"}}),
+                     encoding="utf-8")
+    res = doctor.check_file_sweep(root)
+    assert res["level"] == doctor.FAIL and res["detail"] == "last run failed: RuntimeError: git ls-files failed"
+    assert "simplex files sweep" in res["remedy"]
+    state.write_text("{nope", encoding="utf-8")
+    res = doctor.check_file_sweep(root)
+    assert res["level"] == doctor.FAIL and "simplex files sweep" in res["remedy"]
+    state.write_text("[]", encoding="utf-8")
+    assert doctor.check_file_sweep(root)["level"] == doctor.FAIL
+    assert doctor.check_file_sweep in doctor.CHECKS
+
+
+# ── version tuple helper & SIMP-D1-320 removal ───────────────────────────────
 
 def test_versions_compare_as_numbers_not_strings():
     assert doctor._version_tuple("2.1.291 (Claude Code)") == (2, 1, 291)
@@ -233,67 +393,12 @@ def test_versions_compare_as_numbers_not_strings():
     assert doctor._version_tuple("no version here") is None and doctor._version_tuple("") is None
 
 
-def _claude_says(monkeypatch, text):
-    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: text)
-    return doctor.check_claude_code_version(None)
-
-
-def test_claude_version_older_or_equal_is_ok(monkeypatch):
-    monkeypatch.setattr(doctor, "CLAUDE_CODE_VERIFIED_VERSION", "2.1.291")
-    same = _claude_says(monkeypatch, "2.1.291 (Claude Code)")
-    assert same["level"] == doctor.OK and same["detail"] == "verified against 2.1.291, installed 2.1.291"
-    older = _claude_says(monkeypatch, "2.1.99 (Claude Code)")     # 99 < 291 only as a number
-    assert older["level"] == doctor.OK and "installed 2.1.99" in older["detail"]
-
-
-def test_claude_version_newer_warns_and_says_what_to_do(monkeypatch):
-    monkeypatch.setattr(doctor, "CLAUDE_CODE_VERIFIED_VERSION", "2.1.291")
-    newer = _claude_says(monkeypatch, "2.1.1000 (Claude Code)")
-    assert newer["level"] == doctor.WARN
-    assert "verified against 2.1.291" in newer["detail"] and "installed 2.1.1000" in newer["detail"]
-    assert "re-run the compatibility audit" in newer["remedy"] and "SIMP-D2-148" in newer["remedy"]
-    assert "CLAUDE_CODE_VERIFIED_VERSION" in newer["remedy"]
-
-
-def test_claude_cli_missing_is_information_not_a_failure(monkeypatch):
-    missing = _claude_says(monkeypatch, None)
-    assert missing["level"] == doctor.OK
-    assert "verified against" in missing["detail"] and "installed: claude CLI not on PATH" in missing["detail"]
-    silent = _claude_says(monkeypatch, "")       # on PATH, but timed out or printed nothing
-    assert silent["level"] == doctor.OK and "installed: unknown" in silent["detail"]
-
-
-def test_installed_version_probe_never_raises(monkeypatch):
-    monkeypatch.setattr(doctor, "_installed_claude_version", _REAL_VERSION_PROBE)   # the probe itself
-    calls = []
-
-    def fake_run(cmd, **kw):
-        calls.append((cmd, kw.get("timeout")))
-        raise doctor.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
-    assert doctor._installed_claude_version() is None and calls == []      # absent: nothing is run
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: "/opt/bin/claude")
-    assert doctor._installed_claude_version() == ""
-    assert calls == [(["/opt/bin/claude", "--version"], 10)]
-    monkeypatch.setattr(doctor.subprocess, "run",
-                        lambda cmd, **kw: doctor.subprocess.CompletedProcess(cmd, 0, "2.1.291 (Claude Code)\n", ""))
-    assert doctor._installed_claude_version() == "2.1.291 (Claude Code)"
-
-
-def test_verified_version_is_stamped_in_common():
+def test_claude_code_version_check_removed():
     import _common
-    assert doctor._version_tuple(_common.CLAUDE_CODE_VERIFIED_VERSION) == (2, 1, 293)
-    assert doctor.check_claude_code_version in doctor.CHECKS
-
-
-def test_a_newer_claude_is_a_warning_and_never_changes_the_exit_code(fake_repo, monkeypatch, capsys):
-    monkeypatch.setattr(doctor, "_installed_claude_version", lambda: "9.0.0 (Claude Code)")
-    monkeypatch.setattr(doctor, "CHECKS", [doctor.check_claude_code_version])
-    rc = _run_main(monkeypatch, ["--root", str(fake_repo())])
-    out = capsys.readouterr().out
-    assert rc == 0
-    assert "[WARN] claude code: verified against" in out and "RESULT: HEALTHY with 1 warning(s)" in out
+    assert not hasattr(doctor, "check_claude_code_version")
+    assert not hasattr(doctor, "_installed_claude_version")
+    assert not hasattr(_common, "CLAUDE_CODE_VERIFIED_VERSION")
+    assert all(c.__name__ != "check_claude_code_version" for c in doctor.CHECKS)
 
 
 # ── SIMP-L3-059: local ci can report ──────────────────────────────────────────
@@ -728,16 +833,24 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 1:i + 7] == READINESS
     assert names[i + 7:i + 9] == ["check_statusline", "check_memory_tree"]   # SIMP-L3-050, plan step C14
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
-    assert len(doctor.CHECKS) == 32
+    assert names[-1] == "check_hermes"               # SIMP-D1-319: optional Hermes wiring check
+    assert names[names.index("check_agy_hooks") + 1] == "check_agy_config"
+    assert len(doctor.CHECKS) == 43   # SIMP-D1-326 added check_file_index; SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+
 
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
-    """A fake home folder: Path.home() points into tmp_path."""
+    """A fake home folder: Path.home() and user-home env vars point into tmp_path."""
     from pathlib import Path
     fake = tmp_path / "home"
     fake.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake))
+    monkeypatch.setenv("HOME", str(fake))
+    monkeypatch.setenv("USERPROFILE", str(fake))
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delenv("HERMES_DATA_DIR_SUFFIX", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(fake / "AppData" / "Local"))
     return fake
 
 
@@ -833,7 +946,10 @@ def _full_project(fake_projects, home, monkeypatch):
     proj = fake_projects["proj_dir"]
     bindir = proj / "venv" / ("Scripts" if os.name == "nt" else "bin")
     bindir.mkdir(parents=True)
-    (proj / "venv" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    # A real home: on Windows the symlinked venv launcher reads this file and runs home's python.exe
+    # ("home = x" made it fail with "No Python at", SIMP-D2-239).
+    base = Path(getattr(sys, "_base_executable", sys.executable)).parent
+    (proj / "venv" / "pyvenv.cfg").write_text(f"home = {base}\n", encoding="utf-8")
     python = bindir / ("python.exe" if os.name == "nt" else "python")
     try:
         os.symlink(sys.executable, python)
@@ -875,8 +991,14 @@ def test_project_manifest_warns_on_every_missing_need(fake_repo, fake_projects, 
     (fake_projects["proj_dir"] / "simplex-systems.md").unlink()
     res = doctor.check_project_manifest(root)
     assert (res["level"], res["detail"]) == (
-        doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills (+1 more)")
-    assert res["remedy"] == "install the skill kit into ~/.claude/skills/kit"
+        doctor.WARN,
+        "alpha - required skill kit not found in user skills "
+        "(~/.claude/skills, ~/.hermes/skills, ~/.gemini/antigravity-cli/skills) (+1 more)",
+    )
+    assert res["remedy"] == (
+        "install the skill kit into your AI CLI's skills folder "
+        "(e.g. ~/.claude/skills/kit, ~/.hermes/skills/kit, or ~/.gemini/antigravity-cli/skills/kit)"
+    )
 
 
 def test_project_manifest_required_skill_needs_its_skill_md(fake_repo, fake_projects, home, monkeypatch):
@@ -885,7 +1007,52 @@ def test_project_manifest_required_skill_needs_its_skill_md(fake_repo, fake_proj
     _full_project(fake_projects, home, monkeypatch)
     (home / ".claude" / "skills" / "kit" / "SKILL.md").unlink()
     res = doctor.check_project_manifest(root)
-    assert (res["level"], res["detail"]) == (doctor.WARN, "alpha - required skill kit not found in ~/.claude/skills")
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN,
+        "alpha - required skill kit not found in user skills "
+        "(~/.claude/skills, ~/.hermes/skills, ~/.gemini/antigravity-cli/skills)",
+    )
+
+
+@pytest.mark.parametrize("location", ["hermes-top", "hermes-category", "antigravity"])
+def test_project_manifest_accepts_required_skill_in_hermes_or_antigravity(
+        fake_repo, fake_projects, home, monkeypatch, location):
+    """SIMP-D1-330: requires.skills passes when installed only under Hermes (top-level or
+    one category folder deep) or Antigravity CLI, with ~/.claude/skills absent."""
+    import shutil
+    import sys
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    shutil.rmtree(home / ".claude" / "skills")
+    if location == "hermes-top":
+        target = doctor._hermes_skills_dir() / "kit"
+        if sys.platform != "win32":
+            assert doctor._hermes_skills_dir() == home / ".hermes" / "skills"
+    elif location == "hermes-category":
+        target = doctor._hermes_skills_dir() / "productivity" / "kit"
+    else:
+        target = home / ".gemini" / "antigravity-cli" / "skills" / "kit"
+    target.mkdir(parents=True)
+    # Folder without SKILL.md is still missing
+    assert doctor.check_project_manifest(root)["level"] == doctor.WARN
+    (target / "SKILL.md").write_text("x\n", encoding="utf-8")
+    res = doctor.check_project_manifest(root)
+    assert res["level"] == doctor.OK
+
+
+def test_project_manifest_accepts_required_skill_under_custom_hermes_home(
+        fake_repo, fake_projects, home, tmp_path, monkeypatch):
+    """SIMP-D1-330: requires.skills respects an explicit HERMES_HOME override."""
+    import shutil
+    root = _manifest_root(fake_repo, fake_projects)
+    _full_project(fake_projects, home, monkeypatch)
+    shutil.rmtree(home / ".claude" / "skills")
+    custom = tmp_path / "custom-hermes"
+    (custom / "skills" / "productivity" / "kit").mkdir(parents=True)
+    (custom / "skills" / "productivity" / "kit" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(custom))
+    res = doctor.check_project_manifest(root)
+    assert res["level"] == doctor.OK
 
 
 def test_project_manifest_warns_when_the_project_python_is_gone(fake_repo, fake_projects, home, monkeypatch):
@@ -965,12 +1132,13 @@ def test_project_manifest_compares_the_relays_program_path(fake_repo, fake_proje
     res = doctor.check_project_manifest(root)
     assert (res["level"], res["detail"]) == (
         doctor.WARN, f"alpha - relay resolved {program} to {other}, doctor to {resolved}")
-    assert res["remedy"] == f"make {program} resolve to one path on Claude Code's PATH and the shell's"
+    assert res["remedy"] == f"make {program} resolve to one path on the agent hook's PATH and the shell's"
     why = f"program {program} not found on the hook's PATH"
     _relay_row(root, monkeypatch, "stop/prog", f"project=alpha path={why}: could not start: {why}")
     res = doctor.check_project_manifest(root)
     assert (res["level"], res["detail"]) == (
         doctor.WARN, f"alpha - relay could not start {program} ({why}), doctor finds {resolved}")
+    assert res["remedy"] == f"put {program} on the agent hook's PATH"
 
 
 # check_brain_python
@@ -1105,7 +1273,7 @@ def test_generated_paths_ignored_by_the_brains_gitignore(fake_repo):
     _brain_copy(root)
     res = doctor.check_generated_ignored(root)
     assert (res["name"], res["level"], res["detail"]) == (
-        "generated paths ignored", doctor.OK, "6 generated path patterns ignored by .gitignore")
+        "generated paths ignored", doctor.OK, "11 generated path patterns ignored by .gitignore")
 
 
 def test_generated_paths_not_ignored_fail(fake_repo):
@@ -1136,7 +1304,7 @@ def test_generated_paths_also_in_the_exclude_block_are_ok(fake_repo):
         "\n".join([generator.EXCLUDE_BEGIN, *generator.EXCLUDE_PATTERNS, generator.EXCLUDE_END]) + "\n",
         encoding="utf-8")
     res = doctor.check_generated_ignored(root)
-    assert (res["level"], res["detail"]) == (doctor.OK, "6 generated path patterns ignored by .gitignore")
+    assert (res["level"], res["detail"]) == (doctor.OK, "11 generated path patterns ignored by .gitignore")
 
 
 def test_generated_paths_ignored_only_by_the_exclude_block_warn(fake_repo):
@@ -1381,21 +1549,144 @@ def test_statusline_unreadable_copy_warns_and_never_fails(fake_repo, home, monke
         doctor.WARN, "cannot read the statusline copies (PermissionError: denied)")
 
 
+def test_agy_statusline_states(fake_repo, home):
+    root = fake_repo()
+    assert doctor.check_agy_statusline(root)["level"] == doctor.OK
+
+    live = home / ".gemini" / "antigravity-cli" / "statusline.sh"
+    live.parent.mkdir(parents=True, exist_ok=True)
+    live.write_bytes(b"#!/bin/sh\necho agy\n")
+    assert doctor.check_agy_statusline(root)["level"] == doctor.OK
+
+    repo = root / "scripts" / "agy_statusline.sh"
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    repo.write_bytes(b"#!/bin/sh\r\necho agy\r\n")  # CRLF normalized to LF
+    ok = doctor.check_agy_statusline(root)
+    assert ok["level"] == doctor.OK and "matches" in ok["detail"]
+
+    live.write_bytes(b"#!/bin/sh\necho drifted\n")
+    warn = doctor.check_agy_statusline(root)
+    assert warn["level"] == doctor.WARN and "differs" in warn["detail"]
+    assert "agy_statusline.sh" in warn["remedy"]
+
+
+def test_agy_hooks_states(fake_repo):
+    import json
+    root = fake_repo()
+    # Missing on bare repo -> OK
+    bare = doctor.check_agy_hooks(root)
+    assert bare["level"] == doctor.OK
+
+    # Adapter exists without .agents/hooks.json -> WARN
+    adapter = root / "src" / "utils" / "agent_skills" / "antigravity_hooks.py"
+    adapter.parent.mkdir(parents=True, exist_ok=True)
+    adapter.write_text("# adapter\n", encoding="utf-8")
+    missing_cfg = doctor.check_agy_hooks(root)
+    assert missing_cfg["level"] == doctor.WARN and ".agents/hooks.json" in missing_cfg["detail"]
+
+    # Invalid JSON -> FAIL
+    hooks_file = root / ".agents" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True, exist_ok=True)
+    hooks_file.write_text("{not valid json", encoding="utf-8")
+    bad_json = doctor.check_agy_hooks(root)
+    assert bad_json["level"] == doctor.FAIL
+
+    # Missing event -> FAIL
+    hooks_file.write_text(json.dumps({
+        "simplex-mind": {
+            "SessionStart": [{"type": "command", "command": "antigravity_hooks.py SessionStart"}],
+        }
+    }), encoding="utf-8")
+    missing_ev = doctor.check_agy_hooks(root)
+    assert missing_ev["level"] == doctor.FAIL and "PreInvocation" in missing_ev["detail"]
+
+    # Valid -> OK
+    hooks_file.write_text(json.dumps({
+        "simplex-mind": {
+            "SessionStart": [{"type": "command", "command": "antigravity_hooks.py SessionStart"}],
+            "PreInvocation": [{"type": "command", "command": "antigravity_hooks.py PreInvocation"}],
+            "PreToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command": "antigravity_hooks.py PreToolUse"}]}],
+            "PostToolUse": [{"matcher": "read_file", "hooks": [{"type": "command", "command": "antigravity_hooks.py PostToolUse"}]}],
+            "Stop": [{"type": "command", "command": "antigravity_hooks.py Stop"}],
+        }
+    }), encoding="utf-8")
+    ok = doctor.check_agy_hooks(root)
+    assert ok["level"] == doctor.OK and "antigravity_hooks.py" in ok["detail"]
+
+
+def test_agy_config_states(fake_repo):
+    import json
+    root = fake_repo()
+
+    # Absent on bare repo -> OK
+    bare = doctor.check_agy_config(root)
+    assert bare["level"] == doctor.OK and "not on this branch" in bare["detail"]
+
+    # Trigger active check by creating .agents/ (no skills.json) -> WARN
+    (root / ".agents").mkdir(parents=True, exist_ok=True)
+    missing_skills = doctor.check_agy_config(root)
+    assert missing_skills["level"] == doctor.WARN and ".agents/skills.json missing" in missing_skills["detail"]
+
+    # Invalid JSON -> FAIL
+    skills_file = root / ".agents" / "skills.json"
+    skills_file.write_text("{not valid json", encoding="utf-8")
+    bad_json = doctor.check_agy_config(root)
+    assert bad_json["level"] == doctor.FAIL
+
+    # Missing .claude/skills entry -> FAIL
+    skills_file.write_text(json.dumps({"entries": [{"path": ".other/skills"}]}), encoding="utf-8")
+    missing_entry = doctor.check_agy_config(root)
+    assert missing_entry["level"] == doctor.FAIL and ".claude/skills" in missing_entry["detail"]
+
+    # Valid skills.json + small AGENTS.md without overflow -> OK
+    skills_file.write_text(json.dumps({"entries": [{"path": ".claude/skills"}]}), encoding="utf-8")
+    (root / "AGENTS.md").write_text("# small\n", encoding="utf-8")
+    small_ok = doctor.check_agy_config(root)
+    assert small_ok["level"] == doctor.OK and "no overflow needed" in small_ok["detail"]
+
+    # Large AGENTS.md (> 24,000 bytes) without overflow file -> WARN
+    (root / "AGENTS.md").write_text("x" * 24_001, encoding="utf-8")
+    missing_overflow = doctor.check_agy_config(root)
+    assert missing_overflow["level"] == doctor.WARN and "agents-overflow*.md is missing" in missing_overflow["detail"]
+
+    # Empty overflow file -> FAIL
+    rules_dir = root / ".agents" / "rules"
+    rules_dir.mkdir(parents=True, exist_ok=True)
+    overflow = rules_dir / "agents-overflow.md"
+    overflow.write_text("", encoding="utf-8")
+    empty_overflow = doctor.check_agy_config(root)
+    assert empty_overflow["level"] == doctor.FAIL and "empty" in empty_overflow["detail"]
+
+    # Oversized (> 24,000 bytes) overflow file -> FAIL
+    overflow.write_text("y" * 24_001, encoding="utf-8")
+    big_overflow = doctor.check_agy_config(root)
+    assert big_overflow["level"] == doctor.FAIL and "24001 bytes" in big_overflow["detail"]
+
+    # Valid skills.json + valid overflow chunk -> OK
+    overflow.write_text("# overflow chunk\n", encoding="utf-8")
+    valid_ok = doctor.check_agy_config(root)
+    assert valid_ok["level"] == doctor.OK and "1 overflow rule chunk(s)" in valid_ok["detail"]
+
+
 # check_memory_tree (tree_status: memory_tree.py)
 
-def _memory_db(root, version, memories=0, nodes=(), links=()):
+def _memory_db(root, version, memories=0, nodes=(), links=(), scopes=None):
     """A memory.db under root at schema `version` (5: no tree tables, 6: with
     them), `memories` active entries plus one inactive, `nodes` paths
-    (a path without '/' is a scope root) and `links` (entry id, path)."""
+    (a path without '/' is a scope root) and `links` (entry id, path).
+    `scopes` (one per memory) adds a scope column; without it there is none."""
     import sqlite3
     from memory import memory_db
     db = root / "database" / "memory" / "memory.db"
     con = sqlite3.connect(db)
     try:
         con.execute("CREATE TABLE memory_entries (id INTEGER PRIMARY KEY, content TEXT, "
-                    "is_active INTEGER DEFAULT 1)")
+                    "is_active INTEGER DEFAULT 1" + (", scope TEXT" if scopes else "") + ")")
         for i in range(memories):
-            con.execute("INSERT INTO memory_entries (content) VALUES (?)", (f"memory {i}",))
+            if scopes:
+                con.execute("INSERT INTO memory_entries (content, scope) VALUES (?, ?)", (f"memory {i}", scopes[i]))
+            else:
+                con.execute("INSERT INTO memory_entries (content) VALUES (?)", (f"memory {i}",))
         con.execute("INSERT INTO memory_entries (content, is_active) VALUES ('retired', 0)")
         if version >= 6:
             memory_db._migration_6_memory_tree(con)
@@ -1426,7 +1717,8 @@ def test_tree_status_without_the_tree_tables_is_not_built_and_adds_none(fake_rep
     db = _memory_db(fake_repo(), 5, memories=3)
     before = _tables(db)
     assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": False,
-                                           "active": 3, "nodes": 0, "placed": 0, "built": False}
+                                           "active": 3, "nodes": 0, "placed": 0, "unsorted": 0,
+                                           "unplaced_scopes": {}, "built": False}
     assert _tables(db) == before == ["memory_entries"]
 
 
@@ -1443,7 +1735,21 @@ def test_tree_status_of_a_loaded_tree_counts_nodes_and_placed(fake_repo):
                     links=((1, "global/tools"), (1, "global/tools/clamps"), (2, "global/tools/clamps"),
                            (5, "global/tools")))                       # entry 5 is the inactive one
     assert memory_tree.tree_status(db) == {"success": True, "exists": True, "tables": True,
-                                           "active": 4, "nodes": 2, "placed": 2, "built": True}
+                                           "active": 4, "nodes": 2, "placed": 2, "unsorted": 0,
+                                           "unplaced_scopes": {"global": 2}, "built": True}
+
+
+def test_tree_status_counts_the_memories_in_each_scopes_unsorted_node(fake_repo):
+    from memory import memory_tree
+    db = _memory_db(fake_repo(), 6, memories=5,
+                    nodes=("global", "global/unsorted", "global/tools", "global/tools/unsorted",
+                           "alpha", "alpha/unsorted"),
+                    links=((1, "global/unsorted"), (1, "alpha/unsorted"), (2, "alpha/unsorted"),
+                           (3, "global/tools/unsorted"), (4, "global/tools"),
+                           (6, "global/unsorted")))           # entry 6 is the inactive one
+    status = memory_tree.tree_status(db)
+    # a level-2 node named unsorted is an ordinary node; #1 counts once
+    assert (status["placed"], status["unsorted"]) == (4, 2)
 
 
 @pytest.mark.parametrize("version", [5, 6])
@@ -1464,7 +1770,8 @@ def test_tree_status_never_creates_a_missing_db(fake_repo):
     from memory import memory_tree
     db = fake_repo() / "database" / "memory" / "memory.db"
     assert memory_tree.tree_status(db) == {"success": True, "exists": False, "tables": False,
-                                           "active": 0, "nodes": 0, "placed": 0, "built": True}
+                                           "active": 0, "nodes": 0, "placed": 0, "unsorted": 0,
+                                           "unplaced_scopes": {}, "built": True}
     assert not db.exists()
 
 
@@ -1476,21 +1783,135 @@ def test_tree_status_defaults_to_memory_dbs_path(mem_db):
     assert memory_tree.tree_status()["active"] == 1
 
 
-def test_memory_tree_check_warns_until_built(fake_repo):
+def _upkeep(root, at="2026-10-18T04:30:00Z", error=None, build=None):
+    """The record every real memory tree upkeep run writes beside memory.db."""
+    import json
+    state = {"tree_maintain": {"at": at, "summary": "filed 0", "error": error}}
+    if build:
+        state["build"] = build
+    (root / "database" / "memory" / "memory_tree_state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_memory_tree_check_unbuilt_is_ok_while_the_build_is_switched_off(fake_repo, monkeypatch):
+    from memory import memory_tree
+    monkeypatch.setattr(memory_tree, "TREE_BUILD_READY", False)
     root = fake_repo()
     _memory_db(root, 5, memories=3)
     res = doctor.check_memory_tree(root)
-    assert (res["name"], res["level"], res["detail"]) == (
-        "memory tree", doctor.WARN, "3 active memories have no place in the memory tree")
-    assert res["remedy"] == ("build it: simplex memory tree draft, review the draft file, then "
-                             "simplex memory tree apply <file> (CLAUDE.md, Memory tree)")
+    assert (res["name"], res["level"], res["detail"], res["remedy"]) == (
+        "memory tree", doctor.OK, "not built yet: the first build is switched off (memory_tree.TREE_BUILD_READY); "
+                                  "the weekly memory sweep builds it once it is on", "")
 
 
-def test_memory_tree_check_ok_once_built(fake_repo):
+def test_memory_tree_check_unbuilt_warns_once_the_build_is_ready(fake_repo, monkeypatch):
+    from memory import memory_tree
+    monkeypatch.setattr(memory_tree, "TREE_BUILD_READY", True)
+    root = fake_repo()
+    _memory_db(root, 6, memories=3, nodes=("global",), links=((1, "global"),))     # roots only
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN, "not built yet",
+        "the weekly memory sweep builds it; to build now: simplex memory tree maintain")
+
+
+def test_memory_tree_check_ok_once_built_and_every_memory_placed(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=3, nodes=("global", "global/tools", "global/unsorted"),
+               links=((1, "global/tools"), (2, "global/unsorted"), (3, "global/unsorted")))
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 node(s), 3 of 3 active memories placed, 2 in unsorted, last upkeep never")
+    _upkeep(root)
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "2 node(s), 3 of 3 active memories placed, 2 in unsorted, last upkeep 2026-10-18")
+
+
+def test_memory_tree_check_warns_when_memories_stay_unplaced(fake_repo):
     root = fake_repo()
     _memory_db(root, 6, memories=3, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    _upkeep(root)
     res = doctor.check_memory_tree(root)
-    assert (res["level"], res["detail"]) == (doctor.OK, "1 node(s), 1 of 3 active memories placed")
+    assert (res["level"], res["detail"]) == (
+        doctor.WARN, "1 node(s), 1 of 3 active memories placed, 0 in unsorted, last upkeep 2026-10-18")
+    assert res["remedy"] == ("2 unplaced: the weekly memory sweep files them; to file now: "
+                             "simplex memory tree maintain")
+
+
+def test_memory_tree_check_warns_when_the_last_upkeep_failed(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=1, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    _upkeep(root, error="grow: disk full")
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"] == "1 node(s), 1 of 1 active memories placed, 0 in unsorted, last upkeep 2026-10-18"
+    assert res["remedy"] == ("the last upkeep failed (grow: disk full): see logs/memory_sweep.log, then "
+                             "simplex memory tree maintain")
+
+
+def test_memory_tree_check_names_unregistered_scopes_without_warning(fake_repo):
+    """SIMP-D1-147: a memory of a project projects.yaml no longer registers
+    cannot be filed; doctor names the scope and stays OK. A registered
+    project's unplaced memory still warns."""
+    root = fake_repo()
+    (root / "projects.yaml").write_text("machine: T9\nprojects:\n  alpha:\n    path: /tmp/alpha\n",
+                                        encoding="utf-8")
+    _memory_db(root, 6, memories=4, nodes=("global", "global/tools"), links=((1, "global/tools"),),
+               scopes=["global", "beta", "beta", "gamma"])
+    _upkeep(root)
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.OK, "1 node(s), 1 of 4 active memories placed, 0 in unsorted, last upkeep 2026-10-18; "
+                   "3 in unregistered scope(s) beta, gamma (not in projects.yaml): not filed", "")
+    import sqlite3
+    con = sqlite3.connect(root / "database" / "memory" / "memory.db")
+    con.execute("INSERT INTO memory_entries (content, scope) VALUES ('an alpha memory', 'alpha')")
+    con.commit()
+    con.close()
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"].endswith("3 in unregistered scope(s) beta, gamma (not in projects.yaml): not filed")
+    assert res["remedy"].startswith("1 unplaced: ")
+
+
+def test_memory_tree_check_knows_the_you_and_simplex_mind_scopes(fake_repo):
+    """SIMP-D1-180: unplaced memories of 'you' and 'simplex_mind' are filable (the upkeep files them),
+    so they warn instead of being named as unregistered scopes."""
+    root = fake_repo()
+    (root / "projects.yaml").write_text("machine: T9\nprojects:\n  alpha:\n    path: /tmp/alpha\n",
+                                        encoding="utf-8")
+    _memory_db(root, 6, memories=4, nodes=("simplex_mind", "simplex_mind/tools"),
+               links=((1, "simplex_mind/tools"),), scopes=["simplex_mind", "you", "simplex_mind", "beta"])
+    _upkeep(root)
+    res = doctor.check_memory_tree(root)
+    assert res["level"] == doctor.WARN
+    assert res["detail"].endswith("1 in unregistered scope(s) beta (not in projects.yaml): not filed")
+    assert res["remedy"].startswith("2 unplaced: ")
+
+
+def test_memory_tree_check_warns_while_the_first_build_is_incomplete(fake_repo):
+    """Fix round 1: a first build cut short leaves nodes; doctor warns until an
+    upkeep finishes it from the recorded draft, not 'built' with an OK."""
+    root = fake_repo()
+    _memory_db(root, 6, memories=2, nodes=("global", "global/tools"), links=((1, "global/tools"), (2, "global/tools")))
+    _upkeep(root, error="build: OperationalError: database is locked",
+            build={"draft": "/x/memory_tree_draft-1.yaml", "status": "in_progress"})
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN, "first build incomplete (1 node(s) so far, draft /x/memory_tree_draft-1.yaml): "
+                     "build: OperationalError: database is locked",
+        "the weekly memory sweep finishes it from that draft; to finish now: simplex memory tree maintain")
+    _upkeep(root, build={"draft": "/x/memory_tree_draft-1.yaml", "status": "complete"})
+    assert doctor.check_memory_tree(root)["level"] == doctor.OK
+
+
+def test_memory_tree_check_reads_an_unreadable_tree_state_as_no_upkeep(fake_repo):
+    root = fake_repo()
+    _memory_db(root, 6, memories=1, nodes=("global", "global/tools"), links=((1, "global/tools"),))
+    (root / "database" / "memory" / "memory_tree_state.json").write_text("{not json", encoding="utf-8")
+    res = doctor.check_memory_tree(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK, "1 node(s), 1 of 1 active memories placed, 0 in unsorted, last upkeep never")
 
 
 def test_memory_tree_check_ok_with_no_memories_or_no_db(fake_repo):
@@ -1502,7 +1923,7 @@ def test_memory_tree_check_ok_with_no_memories_or_no_db(fake_repo):
     _memory_db(root, 6)
     res = doctor.check_memory_tree(root)
     assert (res["level"], res["detail"]) == (
-        doctor.OK, "no memories yet (the tree grows through memory_write --path)")
+        doctor.OK, "no memories yet (each new memory is filed when it is written)")
 
 
 def test_memory_tree_check_warns_on_an_unreadable_db(fake_repo):
@@ -1640,3 +2061,312 @@ def test_venv_missing_points_at_the_installer_on_every_os(fake_repo, monkeypatch
     monkeypatch.setattr(doctor.sys, "platform", platform)
     res = doctor.check_venv(fake_repo())
     assert (res["level"], res["detail"], res["remedy"]) == (doctor.WARN, "no venv directory", fix)
+
+
+def test_venv_drift_names_the_one_command_that_installs_both_requirement_files(fake_repo, monkeypatch):
+    """SIMP-L3-010: a venv without ruff passed with `pip install -r requirements.txt` as the remedy."""
+    from memory import session_digest
+    root = fake_repo()
+    (root / "venv").mkdir()
+    fix = session_digest.venv_install_command()
+    issues = [f"DEP MISSING in venv: pytest-xdist (requirements-dev.txt); run {fix}",
+              f"DEP MISSING in venv: ruff (requirements-dev.txt); run {fix}",
+              "DEP DRIFT: pyyaml installed 6.0.1, requirements.txt pins 6.0.3"]
+    monkeypatch.setattr(session_digest, "_check_venv_drift", lambda: issues)
+    res = doctor.check_venv(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN,
+        "DEP MISSING in venv: pytest-xdist (requirements-dev.txt); DEP MISSING in venv: ruff "
+        "(requirements-dev.txt); DEP DRIFT: pyyaml installed 6.0.1, requirements.txt pins 6.0.3",
+        fix)                                                   # the command once, as the remedy
+    assert res["remedy"].endswith("-m pip install -r requirements.txt -r requirements-dev.txt -e .")
+
+
+def test_venv_ok_names_both_requirement_files(fake_repo, monkeypatch):
+    from memory import session_digest
+    root = fake_repo()
+    (root / "venv").mkdir()
+    monkeypatch.setattr(session_digest, "_check_venv_drift", lambda: [])
+    res = doctor.check_venv(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "deps match requirements.txt and requirements-dev.txt")
+
+
+# SIMP-D2-207: run_checks(skip=...) and the doctor_stop.py registration
+
+def test_run_checks_leaves_out_the_skipped_checks_and_runs_all_by_default(monkeypatch, tmp_path):
+    def check_a(root):
+        return doctor._result("a", doctor.OK, "")
+
+    def check_b(root):
+        return doctor._result("b", doctor.WARN, "")
+    monkeypatch.setattr(doctor, "CHECKS", [check_a, check_b])
+    assert [r["name"] for r in doctor.run_checks(tmp_path)] == ["a", "b"]
+    assert [r["name"] for r in doctor.run_checks(tmp_path, skip=(check_b,))] == ["a"]
+    assert doctor.CHECKS == [check_a, check_b]                      # not mutated
+
+
+def test_check_hooks_fails_naming_doctor_stop_when_it_is_not_registered(tmp_path):
+    import json
+    from conftest import REPO_ROOT
+    root = tmp_path / "brainroot"
+    (root / ".claude").mkdir(parents=True)
+    data = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert doctor.check_hooks(REPO_ROOT)["level"] == doctor.OK
+    data["hooks"]["Stop"] = [e for e in data["hooks"]["Stop"] if "doctor_stop.py" not in json.dumps(e)]
+    (root / ".claude" / "settings.json").write_text(json.dumps(data), encoding="utf-8")
+    res = doctor.check_hooks(root)
+    assert res["level"] == doctor.FAIL and res["detail"] == "not registered: doctor_stop.py"
+
+
+# ── SIMP-D2-211: does Claude Code hand the SessionStart hook its CLAUDE_PID ──
+
+UUID_A = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+UUID_B = "11111111-2222-3333-4444-555555555555"
+
+
+def _start_rows(root, monkeypatch, rows):
+    """SessionStart trace rows (session id, reason) in <root>/database/hooks.db, oldest first."""
+    from memory import hook_state
+    monkeypatch.setattr(hook_state, "DB_PATH", root / "database" / "hooks.db")
+    for sid, reason in rows:
+        hook_state.log_event("session_digest", sid, "session_start", "recorded", reason=reason)
+
+
+def test_tab_project_check_runs_beside_hook_events():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_hook_events") + 1] == "check_tab_project"
+
+
+def test_tab_project_with_no_hooks_db_or_no_clear_is_ok(fake_repo, monkeypatch):
+    root = fake_repo()
+    res = doctor.check_tab_project(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "tab project", doctor.OK, "no hooks.db yet (created on first hook run)")
+    _start_rows(root, monkeypatch, [(UUID_A, "source=startup pid=missing project=none why=setting")])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "no /clear seen in 7 days")
+
+
+@pytest.mark.parametrize("reason", ["source=clear pid=missing project=alpha why=no-process-key",
+                                    "source=clear pid=82124 project=alpha why=no-process-key"])
+def test_tab_project_warns_when_the_newest_clear_had_no_usable_pid(fake_repo, monkeypatch, reason):
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_B, "source=clear pid=4321 project=alpha why=inherited"),
+                                    (UUID_A, reason)])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN,
+        "Claude Code did not hand the SessionStart hook a usable CLAUDE_PID: a tab takes the machine setting "
+        "at /clear (SIMP-D2-211)",
+        "check the newest session_digest / session_start row in database/hooks.db")
+
+
+def test_tab_project_names_the_why_of_the_newest_real_clear(fake_repo, monkeypatch):
+    """A hand-run hook's made-up session id is not a real session: it is skipped."""
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_A, "source=clear pid=missing project=alpha why=no-process-key"),
+                                    (UUID_B, "source=clear pid=4321 project=alpha why=pending"),
+                                    ("s9", "source=clear pid=missing project=beta why=no-process-key"),
+                                    (UUID_A, "source=compact pid=missing project=beta why=no-process-key")])
+    res = doctor.check_tab_project(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "newest /clear had CLAUDE_PID (why=pending)")
+
+
+def test_tab_project_ignores_rows_older_than_7_days_and_never_fails(fake_repo, monkeypatch):
+    import sqlite3
+    root = fake_repo()
+    _start_rows(root, monkeypatch, [(UUID_A, "source=clear pid=missing project=alpha why=no-process-key")])
+    con = sqlite3.connect(root / "database" / "hooks.db")
+    con.execute("UPDATE hook_events SET created_at = datetime('now', '-8 days')")
+    con.commit()
+    con.close()
+    assert doctor.check_tab_project(root)["detail"] == "no /clear seen in 7 days"
+    (root / "database" / "hooks.db").unlink()
+    (root / "database" / "hooks.db").write_bytes(b"not a database at all, just bytes" * 20)
+    assert doctor.check_tab_project(root)["level"] != doctor.FAIL
+
+
+# ── SIMP-D2-223: the rule files the index names and rule_guard guards exist ──
+
+def _rule_tree(root, index_rows=("docs/rules/120-projects.md",)):
+    import rule_guard
+    for rel in [r["file"] for r in rule_guard.RULES] + list(index_rows):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("rules\n", encoding="utf-8")
+    rows = "\n".join(f"| x | y | `{rel}` |" for rel in index_rows)
+    (root / "CLAUDE.md").write_text(f"# x\n\n## Rule index\n\n| Id | Before | Read |\n|---|---|---|\n{rows}\n\n"
+                                    "## Next\n\n`docs/rules/999-not-in-the-index.md`\n", encoding="utf-8")
+
+
+def test_rule_index_ok_counts_indexed_and_guarded_files(tmp_path):
+    import rule_guard
+    _rule_tree(tmp_path, ("docs/rules/120-projects.md", "docs/rules/610-cli.md"))
+    res = doctor.check_rule_index(tmp_path)
+    assert res["level"] == doctor.OK and res["detail"] == f"2 rule files, {len(rule_guard.RULES)} guarded"
+
+
+def test_rule_index_warns_on_a_missing_guarded_file(tmp_path):
+    _rule_tree(tmp_path)
+    (tmp_path / "docs/rules/630-git.md").unlink()
+    res = doctor.check_rule_index(tmp_path)
+    assert res["level"] == doctor.WARN and res["detail"] == "missing rule files: docs/rules/630-git.md"
+
+
+def test_rule_index_warns_on_a_missing_indexed_file(tmp_path):
+    _rule_tree(tmp_path, ("docs/rules/610-cli.md",))
+    (tmp_path / "docs/rules/610-cli.md").unlink()
+    res = doctor.check_rule_index(tmp_path)
+    assert res["level"] == doctor.WARN and "docs/rules/610-cli.md" in res["detail"]
+
+
+def test_rule_index_without_an_index_is_ok(tmp_path):
+    (tmp_path / "CLAUDE.md").write_text("# an older branch\n", encoding="utf-8")
+    assert doctor.check_rule_index(tmp_path) == doctor._result("rule index", doctor.OK, "no rule index")
+    assert doctor.check_rule_index(tmp_path / "nowhere")["detail"] == "no rule index"
+
+
+def test_rule_index_holds_on_this_checkout():
+    from conftest import REPO_ROOT
+    assert doctor.check_rule_index(REPO_ROOT)["level"] == doctor.OK
+
+
+# ── SIMP-D1-326: per-file SQLite index DB health & integrity checks ─────────
+
+def _file_index_repo(tmp_path, *, include_fail_hit=False, include_unclassified=False):
+    import yaml
+
+    root = tmp_path / "idx_repo"
+    root.mkdir(parents=True)
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.com")
+    _git(root, "config", "user.name", "t")
+    (root / "docs").mkdir()
+    (root / "src").mkdir()
+    cfg = {
+        "version": 1,
+        "roles": [
+            {"name": "docs", "audience": "internal", "patterns": ["docs/**"]},
+            {"name": "code", "audience": "internal", "patterns": ["src/**"]},
+        ],
+        "rules": [
+            {
+                "id": "no-forbidden",
+                "description": "No forbidden token",
+                "severity": "fail",
+                "pattern": "FORBIDDEN_TOKEN",
+                "roles": ["code"],
+            }
+        ],
+        "chains": [],
+        "critical_terms": [
+            {"tag": "claude", "pattern": "claude", "ignore_case": True, "match_path": True},
+        ],
+    }
+    (root / "docs" / "repo_consistency.yaml").write_text(
+        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
+    )
+    body = "'''App module.'''\nFORBIDDEN_TOKEN = 1\n" if include_fail_hit else "'''App module.'''\nx = 'claude'\n"
+    (root / "src" / "app.py").write_text(body, encoding="utf-8")
+    if include_unclassified:
+        (root / "stray.txt").write_text("orphan\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def test_file_index_check_registered_right_after_repo_consistency():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert doctor.check_file_index in doctor.CHECKS
+    assert names[names.index("check_repo_consistency") + 1] == "check_file_index"
+
+
+def test_file_index_check_states(tmp_path):
+    import file_index
+
+    # 1. OK when docs/repo_consistency.yaml does not exist
+    empty = tmp_path / "no_cfg"
+    empty.mkdir()
+    res = doctor.check_file_index(empty)
+    assert res == doctor._result("file index", doctor.OK, "no consistency config")
+
+    # 2. WARN (never FAIL) when database/file_index.db is missing
+    root = _file_index_repo(tmp_path)
+    res = doctor.check_file_index(root)
+    assert res["level"] == doctor.WARN
+    assert "database/file_index.db not built yet" in res["detail"]
+    assert "simplex files sync" in res["remedy"]
+
+    # 3. OK after sync_index on a clean repo
+    file_index.sync_index(root)
+    res = doctor.check_file_index(root)
+    assert res["level"] == doctor.OK
+    assert "2 tracked files indexed" in res["detail"]
+    assert "LLM summaries" in res["detail"]
+
+    # 4. WARN when a tracked file changes or a new tracked file is added after sync
+    (root / "src" / "app.py").write_text("'''App module.'''\nx = 'claude updated'\n", encoding="utf-8")
+    (root / "src" / "extra.py").write_text("'''Extra.'''\n", encoding="utf-8")
+    _git(root, "add", "src/extra.py")
+    res = doctor.check_file_index(root)
+    assert res["level"] == doctor.WARN
+    assert "1 missing" in res["detail"]
+    assert "1 stale" in res["detail"]
+    assert "simplex files sync" in res["remedy"]
+
+    # 5. FAIL on fail-severity audit hit in a fresh DB (remedy names both audit and sync)
+    bad_hit_root = _file_index_repo(tmp_path / "fail_hit", include_fail_hit=True)
+    file_index.sync_index(bad_hit_root)
+    res = doctor.check_file_index(bad_hit_root)
+    assert res["level"] == doctor.FAIL
+    assert "1 fail hit(s)" in res["detail"]
+    assert "simplex files audit" in res["remedy"]
+    assert "simplex files sync" in res["remedy"]
+
+    # Fixing the fail violation on disk immediately flips check_file_index to WARN (stale)
+    (bad_hit_root / "src" / "app.py").write_text("'''App module.'''\nx = 'fixed'\n", encoding="utf-8")
+    res_fixed = doctor.check_file_index(bad_hit_root)
+    assert res_fixed["level"] == doctor.WARN
+    assert "1 stale" in res_fixed["detail"]
+    assert "simplex files sync" in res_fixed["remedy"]
+
+    # 6. WARN (not FAIL) on unclassified-only file in a fresh DB (matches check_repo_consistency)
+    unclass_root = _file_index_repo(tmp_path / "unclass", include_unclassified=True)
+    file_index.sync_index(unclass_root)
+    res = doctor.check_file_index(unclass_root)
+    assert res["level"] == doctor.WARN
+    assert "1 unclassified file(s)" in res["detail"]
+    assert "simplex files audit" in res["remedy"]
+    assert "simplex files sync" in res["remedy"]
+
+
+def test_db_integrity_checks_file_index_db_when_present(tmp_path):
+    import sqlite3
+    import file_index
+
+    root = _file_index_repo(tmp_path)
+    file_index.sync_index(root)
+    ok_res = doctor.check_db_integrity(root)
+    assert ok_res["level"] == doctor.OK
+    assert "1 database(s)" in ok_res["detail"]
+
+    # Inject a foreign-key violation into file_index.db -> check_db_integrity fails
+    db_path = root / "database" / "file_index.db"
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("PRAGMA foreign_keys=OFF")
+        con.execute(
+            "INSERT INTO file_tags (path, tag, source, match_count) VALUES ('ghost.py', 'claude', 'auto', 1)"
+        )
+        con.commit()
+    finally:
+        con.close()
+    fk_res = doctor.check_db_integrity(root)
+    assert fk_res["level"] == doctor.FAIL
+    assert "file_index.db" in fk_res["detail"]
+    assert "foreign-key violation" in fk_res["detail"]
+
+    # Corrupt file_index.db -> check_db_integrity fails
+    db_path.write_bytes(b"corrupt non-sqlite bytes" * 20)
+    corrupt_res = doctor.check_db_integrity(root)
+    assert corrupt_res["level"] == doctor.FAIL
+    assert "file_index.db" in corrupt_res["detail"]

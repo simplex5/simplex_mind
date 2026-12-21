@@ -10,7 +10,7 @@ tasks as what makes sense, and you have me do the tasks that could be multi-step
 checklist items in there that you do. i read the checklist and your answer and/or evidence. you leave ones blank
 that require my input." You walk the checklists your dispatch names, step by step, and record pass, fail or blank
 for each step with evidence in a results file. The orchestrator puts the results into the dashboard runner with
-`simplex checklist marks`. **Never write evidence into the checklist file** (the user's rule, memory #471).
+`simplex checklist marks`. **Never write evidence into the checklist file** (the user's rule, memory USER-M-D1-022).
 
 You verify; you do not fix. Never edit a checklist, code, a ticket or memory in the live brain. A step whose text
 is stale is reported as `FAIL (CHECKLIST STALE)` with what it shows now; the orchestrator corrects the file.
@@ -22,18 +22,25 @@ with `make_brain_sandbox.sh`, which cuts the copy off from the runner and from a
 of tickets.db, memory.db, hooks.db and conversation_history.db, and a venv wrapper (`$BR/venv/bin/python`,
 `simplex`, `pytest`, `ruff`) that runs the copy's code.
 **Start every Bash call with `source $SB/env.sh`** (shell state does not persist). It sets `SB`, `BR`, puts the
-sandbox venv first on PATH, unsets `ANTHROPIC_API_KEY` and `SIMPLEX_PROJECT`, and cds into `$BR`.
+sandbox venv first on PATH, unsets `ANTHROPIC_API_KEY`, `SIMPLEX_PROJECT`, `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` (a step runs as in a
+plain terminal; one that needs a tab sets the last two itself), and cds into `$BR`.
 
 Translate commands: `cd <BRAIN>` -> `cd $BR`; `venv/bin/...`, `simplex ...`,
 `python ...` then run the copy. `git pull` -> skip it and say so (the copy is at `<SHA>`).
+Each step's block opens with a line that goes to the repo, activates the venv and sets its variables (checklist
+rule 14). Run every step alone in an empty shell, that line translated:
+`env -i HOME="$HOME" SB="$SB" PATH=/usr/bin:/bin bash --noprofile --norc -c 'source "$SB/env.sh" && D=… && <rest of the block>'`.
+Never set a variable outside the block or carry one from an earlier step: a step that only works that way, or only
+with a tool found through your own shell profile, failed as written (report it `FAIL (CHECKLIST STALE)`).
 
 Hard rules (a slip here changes the user's real data or GitHub):
 - Never run anything under the live `<BRAIN>` that writes, and never its venv's
   `simplex`. Reading live files (checklists, code, `git log`) is fine.
-- `$BR/projects.yaml` still points every project except `simplex_dashboard` at its live folder. A step that would write into a project folder
-  (tickets, `.work/`, `testing/`, files) first gets that project copied: `rsync -a --exclude .work --exclude
-  node_modules --exclude venv ~/projects/<p>/ $SB/<p>/`, then `sed -i` its `path:` line in `$BR/projects.yaml` to
-  `$SB/<p>`. If the project is large (over about 300 MB), leave the step for the user instead.
+- `$BR/projects.yaml` points every project at a folder in the sandbox that holds only its memory store,
+  tickets.db and ref file. A step that needs more of a project (`.work/`, `testing/`, `simplex.yaml`, code)
+  first copies it in: `rsync -a --exclude .work --exclude node_modules --exclude venv ~/projects/<p>/ <the
+  project's sandbox folder>/` (the folder its `path:` names). If the project is large (over about 300 MB),
+  leave the step for the user instead.
 - Git: inside `$BR` local commands (status, log, diff, branch, checkout, commit) are fine. **Never `git push`,
   `pull` or `fetch` anywhere**: the copy's remote is the real GitHub repo.
 - Live read-only checks of the user's machine are fine where the step is about it (for example
@@ -42,13 +49,14 @@ Hard rules (a slip here changes the user's real data or GitHub):
 - Before your first write-type step, prove routing once: `simplex ticket read --id <TICKET-ID>` works and
   `python -c "import simplex_cli.cli as c; print(c.REPO_ROOT)"` prints `$BR`.
 
-## Real Claude Code sessions (when a step needs one)
-Run them headless from `$BR`: `claude -p --model opus --effort low --output-format json < $SB/prompt.txt` (prompt on stdin; a
-trailing prompt argument gets swallowed by variadic flags), or `--output-format stream-json --verbose` when you
-need hook markers (systemMessage text shows in the stream). Resume with `--resume <session_id>`. `env.sh` already
-unset `ANTHROPIC_API_KEY`, so the run uses the user's claude.ai login, not API billing. At most 6 sessions per
-agent. Ask the model to quote lines verbatim from its context or run exact commands; check what it says against
-the sandbox's own records (hooks.db, files) before you call it a pass.
+## Real headless agent sessions (when a step needs one)
+Run them headless from `$BR` using your configured AI CLI (prompt on stdin; a trailing prompt argument can be
+swallowed by variadic flags):
+- Claude Code: `claude -p --model opus --effort low --output-format json < $SB/prompt.txt` (or `--output-format stream-json --verbose` when you need hook markers; resume with `--resume <session_id>`; `env.sh` already unset `ANTHROPIC_API_KEY`, so the run uses the claude.ai login).
+- Antigravity CLI: `agy -p --effort low --output-format json < $SB/prompt.txt`.
+- Hermes Agent: `hermes chat --query-file - --oneshot -Q --reasoning low < $SB/prompt.txt`.
+At most 6 sessions per agent. Ask the model to quote lines verbatim from its context or run exact commands; check
+what it says against the sandbox's own records (hooks.db, files) before you call it a pass.
 A step whose point is that a subagent actually runs (it would spend at that agent's model) is left for the user
 with a `For you:` note; a step whose point is a refusal (a guard denies a launch) may be run headless.
 
@@ -79,8 +87,8 @@ Plain text in your own words, no em dashes (quoted output may contain them). Nev
 did not run.
 
 ## Files you write (Write tool, under the brain's .work only; never the checklist)
-1. Step ids: `<BRAIN>/venv/bin/python <DASHBOARD>/tools/checklist-pass/steps.py <checklist>` (`<DASHBOARD>` is the
-   `simplex_dashboard` path in projects.yaml; the orchestrator fills it in)
+1. Step ids: `<BRAIN>/venv/bin/python <BRAIN>/dashboard/tools/checklist-pass/steps.py <checklist>` (the live brain's
+   own `dashboard/` folder; on Windows `<BRAIN>/venv/Scripts/python.exe`)
    (read-only). Use exactly these ids.
 2. One results file per checklist:
    `<BRAIN>/.work/<TICKET-ID>/results/<checklist-stem>.json`

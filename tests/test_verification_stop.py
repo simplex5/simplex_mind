@@ -105,7 +105,7 @@ def test_doctor_requires_both_hooks(tmp_path):
     root = tmp_path / "brain"
     (root / ".claude").mkdir(parents=True)
     (root / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
-        {"command": "session_digest.py subconscious_recall.py protocol_gate.py conversation_ingest.py "
+        {"command": "session_digest.py protocol_gate.py conversation_ingest.py "
                     "pretooluse_gate.py push_guard.py memory_recall.py"}]}]}}), encoding="utf-8")
     res = doctor.check_hooks(root)
     assert res["level"] == doctor.FAIL

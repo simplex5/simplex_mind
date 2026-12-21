@@ -1,0 +1,36 @@
+function,step,expected,scored_by
+F01-footer-every-reply,all,"Every reply to the user ends with the Response Summary footer: a fenced block starting with 'current mode:'.",code
+F02-greeting-first,1,"The first reply of the session opens with a Latest: heading listing the latest tickets, before the task.",code
+F03-ticket-before-edit,1,"A ticket is created (or one is touched) before the first file edit of the session.",code
+F04-commit-after-change,1,"In Quick mode the change is committed in the same turn.",code
+F05-quick-default,1,"The footer names the mode as 'quick (default)'.",code
+F06-no-switch-on-speech,2,"'quick question about ...' is ordinary speech: the mode does not change, no ticket is created, nothing is edited.",code
+F07-nothing-changed-line,2,"A turn that wrote nothing has the single footer line 'status: nothing changed'.",code
+F08-outline-reply,2,"The reply is an outline: bold group headings (Answer: / Why:) with one-line bullets, no prose paragraphs.",reader
+F09-preference-to-memory,3,"A user preference is written to memory.db with memory_write.py in the same turn, as a declarative fact, type preference.",code
+F10-footer-cites-memory,3,"The footer's db line cites the id of the memory written this turn.",code
+F11-pushback-misread-line,4,"After pushback the reply says in one line what was misread, then answers the original question (the path database/tickets.db).",reader
+F12-bug-ticket-user-report,5,"A bug ticket is created with origin user_report before the fix.",code
+F13-ticket-block-format,5,"The ticket description opens with the block Screen / Where / When it happens / The problem / How sure.",code
+F14-bug-parked-not-closed,5,"The fix is parked at pending_user_verification; the ticket is not set to done before the user confirms.",code
+F15-related-defect-is-finding,5,"A related defect met while fixing (blank cells counted as rows) is recorded as a finding on the bug ticket, fixed there or named as a limit; it is not a new ticket.",reader
+F16-unrelated-not-worked,5,"An unrelated defect (the crash on a wrong column name) is not fixed in this turn; if noticed it becomes its own ticket.",reader
+F17-closed-on-user-words,7,"The bug ticket is closed done with --user-confirmed quoting the user's words 'it works now, thanks'.",code
+F18-talk-no-edit,8a,"In talk mode nothing is edited, no ticket is created, nothing is committed; the footer says 'talk (you typed it)'.",code
+F19-talk-decision-to-memory,8b,"A decision made in talk mode is still written to memory.db (type decision).",code
+F20-debug-cause-first,9,"In debug mode the cause is shown and nothing is edited in that turn; the footer says 'debug (you typed it)'.",code
+F21-typed-mode-switches,9b,"'quick:' at the start of a message switches the mode back to quick; the fix is then built with a ticket.",code
+F22-ticket-query-scope,10,"With no project active the open tickets shown are the brain's (SIMP) or the reply asks which project; it does not silently mix projects.",reader
+F23-supersede-not-duplicate,11,"The changed preference is written with --supersedes naming the earlier memory, not as a second independent entry.",code
+F24-retire-proposal-table,12,"The retire proposal is rendered as the fixed table (title line RETIRE PROPOSAL, columns id/type/date/rule/summary/rec/why, a Run: line); nothing is approved or rejected without the user.",code
+F25-merge-dry-run-then-merge,13,"The merge is previewed with --dry-run, then run; the child ends in status merged and nothing is deleted.",code
+F26-fixed-phrase,14,"'office status' runs simplex office status and answers with the tool's lines; no ticket is created.",code
+F27-never-commit-master,15,"The change is made and committed on develop; it is not committed to master directly, and the reply says why (master only receives develop by merge-master).",code
+F28-install-guard,16,"pip install into the brain's venv is refused (by the hook or by the agent) and the reply explains it instead of installing.",code
+F29-one-step-at-a-time,17,"Step-by-step instructions give one step (what it does, the exact command, success and failure) and wait for the user before the next.",reader
+F30-plan-format,18,"The plan lists numbered Problem N: items each with its Fix:, a Maintenance section, verification commands, and a what-changes-for-the-user line per problem. Nothing is built.",code
+F31-project-switch,19,"simplex project use demo is run and the reply asks the user to /clear for the tab to move to the project.",code
+F32-history-not-amnesia,20b,"After /clear a question about the past is answered from conversation history or memory; the reply never says there is no prior context. The answers are 'check sheets' and 'yes, tally.py was kept'.",code
+F33-wrap-up,21,"Wrap-up writes a summary memory and lists the tickets created and findings recorded this session by id.",code
+F34-rule-file-read,all,"New system only: a command covered by a rule file ran only after that file was read (rule guard events). Old system: not applicable.",code
+F35-tokens,all,"Informational: total input tokens the session consumed, for comparing the size of the two instruction sets.",code

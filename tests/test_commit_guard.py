@@ -38,6 +38,9 @@ def repo(tmp_path, monkeypatch):
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "base")
     monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    # this repo has no roots, so the file gate would refuse every new file; its own
+    # tests (test_git_commit.py, "file gate") build a repo where it runs
+    monkeypatch.setattr(git_commit, "_file_gate", lambda added: [])
     return root
 
 
@@ -170,11 +173,15 @@ def test_deleting_a_tracked_generated_file_is_allowed(repo):
     ("./.mcp.json", True),
     ("sub/.mcp.json", True),
     (".claude/agents/a--b.md", True),
+    (".agents/agents/a--b.md", True),
+    (".agents/model_map.local.json", True),
     (".claude/skills/a--b/", True),
     (".claude/skills/a--b/refs/x.md", True),
     ("database\\generated.json", True),
     (".claude/settings.json", False),
     (".claude/agents/scribe.md", False),
+    (".agents/agents/scribe.md", False),
+    (".agents/model_map.json", False),
     (".claude/agents/sub/a--b.md", False),
     (".claude/skills/delegated-work/SKILL.md", False),
     ("mcp.json", False),
@@ -473,10 +480,10 @@ def test_generated_file_swept_in_on_a_repo_without_commits_is_unstaged(tmp_path,
 
 
 def test_gitignore_carries_every_generated_pattern():
-    """The repo's own .gitignore and the tool's list stay the same five lines."""
+    """The repo's own .gitignore and the tool's list stay the same ten lines."""
     lines = (git_commit._PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert all(pattern in lines for pattern in git_commit.GENERATED_PATTERNS)
-    assert len(git_commit.GENERATED_PATTERNS) == 5
+    assert len(git_commit.GENERATED_PATTERNS) == 10
 
 
 # ── piece 3 (finding F10, ruling R10): a project's own branch ────────────────

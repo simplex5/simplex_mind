@@ -1,7 +1,8 @@
 """
 Tool: ticket_update.py
 Purpose: CLI to update a ticket's status, priority, notes, title, description,
-         subject / epic, type (SIMP-D2-157), and its findings (SIMP-D2-155)
+         subject / epic, size (SIMP-D1-200), fast mark (SIMP-D1-208), type
+         (SIMP-D2-157), and its findings (SIMP-D2-155)
 
 Usage:
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --status done
@@ -9,6 +10,8 @@ Usage:
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-003 --title "New title"
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-005 --target other-project --status done
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --subject mob-combat --epic PROJ-009
+    python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --size L    # none clears
+    python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --fast 3f9c2ab  # none clears
     python src/utils/agent_skills/tickets/ticket_update.py --id PROJ-001 --type consideration \
         --subject placeholder-mobs     # re-type; a user-reported bug also needs --user-confirmed
 
@@ -25,7 +28,8 @@ the field updates run (so `--resolve-finding 1 --as fixed --status done` works
 in one call), then --note. Each finding step prints its own OK line and stays
 recorded even when a later step is denied — a finding is never lost. A
 closure-guard denial still leaves status / priority / title / type / note
-untouched. A re-type appends the note `Re-typed <old> -> <new>` itself.
+untouched. A re-type appends the note `Re-typed <old> -> <new>` itself; --fast
+appends `Fast build: unchecked since <sha>` or `Fast mark cleared (was <sha>)`.
 
 Output:
     OK PROJ-001 updated
@@ -37,7 +41,7 @@ import sys
 
 from ticket_db import (update_ticket, append_note, get_ticket, add_finding, resolve_finding,
                        promote_finding, VALID_STATUSES, VALID_PRIORITIES, VALID_TYPES,
-                       RESOLVE_STATES)
+                       VALID_SIZES, RESOLVE_STATES)
 try:
     from .._common import cli_finish
 except ImportError:
@@ -47,6 +51,12 @@ except ImportError:
 def _finding_number(raw: str) -> int:
     """'2' or 'F2' -> 2."""
     return int(str(raw).strip().lstrip('Ff'))
+
+
+def _size(raw: str) -> str:
+    """'m' -> 'M'; '' or 'none' -> '' (clears the size)."""
+    text = str(raw).strip()
+    return '' if text.lower() in ('', 'none') else text.upper()
 
 
 def _fail(result: dict) -> None:
@@ -88,6 +98,15 @@ def main():
     parser.add_argument('--epic', default=None,
                         help='ID of the ticket in the same DB that acts as this one\'s epic; '
                              '"" or none clears.')
+    parser.add_argument('--size', default=None, type=_size, choices=VALID_SIZES + [''],
+                        metavar='{S,M,L}',
+                        help='size track for delegated work (S small, M normal, L large); '
+                             'picks the agent variants; "" or none clears (SIMP-D1-200)')
+    parser.add_argument('--fast', default=None, metavar='SHA',
+                        help='fast mark (SIMP-D1-208): the commit this fast build\'s unchecked '
+                             'code starts from (7 to 40 hex characters). While it is set, '
+                             '--status done is denied and size S is refused; harden at M or L '
+                             '(review, fix), then "" or none clears it. Appends a note.')
     parser.add_argument('--finding', action='append', default=[], metavar='TEXT',
                         help='Record something found while working this ticket (SIMP-D2-155); '
                              'repeatable. It starts open and holds the ticket open (closure '
@@ -136,6 +155,10 @@ def main():
         fields['subject'] = args.subject
     if args.epic is not None:
         fields['epic'] = args.epic
+    if args.size is not None:
+        fields['size'] = args.size
+    if args.fast is not None:
+        fields['fast_base'] = args.fast
 
     if bool(args.resolve_finding) != bool(args.resolve_as):
         print("ERROR --resolve-finding and --as go together: "
@@ -151,8 +174,8 @@ def main():
     finding_ops = bool(args.finding or args.resolve_finding or args.promote_finding)
     if not fields and not args.note and not finding_ops:
         print("ERROR No fields to update. Provide --status, --priority, --type, --note, "
-              "--title, --description, --user-facing, --checklist, --subject, --epic, "
-              "--finding, --resolve-finding or --promote-finding.")
+              "--title, --description, --user-facing, --checklist, --subject, --epic, --size, "
+              "--fast, --finding, --resolve-finding or --promote-finding.")
         sys.exit(1)
 
     # Findings run FIRST and each stands on its own: what was found stays

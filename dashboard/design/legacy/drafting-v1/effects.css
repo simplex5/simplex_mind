@@ -1,0 +1,15 @@
+:root{
+/* Flat drafting shadows — hard offset plates, never blurred glows */
+--shadow-plate:6px 6px 0 rgba(22,19,15,0.07);
+--shadow-plate-sm:3px 3px 0 rgba(22,19,15,0.08);
+--shadow-pop:8px 8px 0 rgba(22,19,15,0.1);
+/* Sheet textures */
+--bg-grid-fine:repeating-linear-gradient(0deg,rgba(22,19,15,0.045) 0 1px,transparent 1px 24px),repeating-linear-gradient(90deg,rgba(22,19,15,0.045) 0 1px,transparent 1px 24px);
+--bg-dots:radial-gradient(rgba(22,19,15,0.14) 1px,transparent 1px);
+--bg-dots-size:20px 20px;
+/* Motion — quick, precise, no bounce */
+--ease-draft:cubic-bezier(0.2,0,0,1); /* @kind other */
+--dur-fast:120ms; /* @kind other */
+--dur-base:180ms; /* @kind other */
+--dur-draw:900ms; /* @kind other */
+}

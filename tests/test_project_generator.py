@@ -69,6 +69,11 @@ def gen(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setattr(generator, "BRAIN_ROOT", brain)
     monkeypatch.setattr(generator, "HOME", home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delenv("HERMES_DATA_DIR_SUFFIX", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     dirs = {name: tmp_path / f"proj_{name}" for name in ("alpha", "beta", "shared", "gamma")}
     for d in dirs.values():
         d.mkdir()
@@ -810,6 +815,45 @@ def test_a_required_skill_folder_without_skill_md_is_missing(gen):
     assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")
 
 
+@pytest.mark.parametrize("location", ["hermes-top", "hermes-category", "antigravity"])
+def test_required_skill_installed_in_hermes_or_antigravity_clears_warning(gen, location):
+    """SIMP-D1-330: simplex project use accepts required skills installed only under
+    Hermes (top-level or one category folder deep) or Antigravity CLI."""
+    import sys
+    if location == "hermes-top":
+        target = generator.hermes_skills_dir() / "vendor-skill"
+        if sys.platform != "win32":
+            assert generator.hermes_skills_dir() == gen["home"] / ".hermes" / "skills"
+    elif location == "hermes-category":
+        target = generator.hermes_skills_dir() / "productivity" / "vendor-skill"
+    else:
+        target = gen["home"] / ".gemini" / "antigravity-cli" / "skills" / "vendor-skill"
+    target.mkdir(parents=True)
+    # Empty folder without SKILL.md still warns
+    assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")
+    (target / "SKILL.md").write_text("x\n", encoding="utf-8")
+    assert "WARN required skill vendor-skill not found" not in _use(gen, "alpha")
+
+
+def test_required_skill_respects_custom_hermes_home_and_monkeypatched_home(gen, tmp_path, monkeypatch):
+    """SIMP-D1-330: respects HERMES_HOME override and generator.HOME monkeypatching."""
+    custom = tmp_path / "custom-hermes"
+    (custom / "skills" / "productivity" / "vendor-skill").mkdir(parents=True)
+    (custom / "skills" / "productivity" / "vendor-skill" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(custom))
+    assert "WARN required skill vendor-skill not found" not in _use(gen, "alpha")
+
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    other_home = tmp_path / "other-home"
+    monkeypatch.setattr(generator, "HOME", other_home)
+    other_hermes = generator.hermes_skills_dir()
+    assert other_home in other_hermes.parents
+    assert "WARN required skill vendor-skill not found" in _use(gen, "alpha")
+    (other_hermes / "vendor-skill").mkdir(parents=True)
+    (other_hermes / "vendor-skill" / "SKILL.md").write_text("x\n", encoding="utf-8")
+    assert "WARN required skill vendor-skill not found" not in _use(gen, "alpha")
+
+
 # ── C12a (SIMP-D1-131): side by side, shared entries, v1 records, the lock, the exclude block ──
 
 def _beta_shares(g, url="http://127.0.0.1:8080/mcp"):
@@ -1202,7 +1246,7 @@ def test_a_git_file_git_cannot_read_skips_the_block_with_a_warn(gen):
     assert generator.generated_projects() == ["beta"]
 
 
-# clean's 24-hour warning (hooks.db read-only)
+# clean's 24-hour refusal and, confirmed, its warning (hooks.db read-only; SIMP-D1-259)
 
 def _stamp(session, project, started, updated):
     import sqlite3
@@ -1229,7 +1273,8 @@ def _utc_ago(hours):
     return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def test_clean_warns_about_a_session_of_the_project_seen_in_the_last_24_hours(gen):
+def test_clean_refuses_while_a_session_of_the_project_was_seen_in_the_last_24_hours(gen):
+    """SIMP-D1-259: the session check refuses before any write unless the user's words are given."""
     from project_relay import fastcheck
     _use(gen, "alpha")
     _use(gen, "beta")
@@ -1240,22 +1285,120 @@ def test_clean_warns_about_a_session_of_the_project_seen_in_the_last_24_hours(ge
     _stamp("s-gamma", "gamma", recent, recent)      # a project not being removed
     _stamp("s-branch", None, recent, recent)        # branch mode
     db = Path(fastcheck.HOOKS_DB)
-    before = db.read_bytes()
-    removed, warnings = generator.clean(all=True)
-    assert removed == ["alpha", "beta"]
+    before, outputs = db.read_bytes(), gen["snapshot"]()
+    assert ".claude/agents/alpha--builder.md" in outputs and outputs["<record>"]
+    for confirmed in (None, "", "   "):
+        with pytest.raises(generator.InUseError) as e:
+            generator.clean(all=True, confirmed=confirmed)
+        assert e.value.lines == [f"REFUSED nothing was removed: a session of alpha was active in the last 24 hours "
+                                 f"(last seen {recent} UTC); it would lose alpha's agents and skills"]
+        assert gen["snapshot"]() == outputs and not generator.lock_path().exists()
+    assert generator.generated_projects() == ["alpha", "beta"]
+    assert generator.clean("beta") == (["beta"], [])            # three days quiet: no refusal, no flag
+    removed, warnings = generator.clean(all=True, confirmed="yes clean it")
+    assert removed == ["alpha"]
     assert warnings == [f"WARN a session of alpha was active in the last 24 hours (last seen {recent} UTC); "
                         "it loses alpha's agents and skills until simplex project use alpha runs again"]
     assert db.read_bytes() == before                # read-only
     assert generator.generated_projects() == []
 
 
-def test_clean_warns_from_the_stamp_alone(gen):
+def test_clean_refuses_from_the_stamp_alone(gen):
     _use(gen, "beta")
     started = _utc_ago(2)
     _stamp("s-beta", "beta", started, started)
-    assert generator.clean("beta")[1] == [
+    with pytest.raises(generator.InUseError):
+        generator.clean("beta")
+    assert generator.clean("beta", confirmed="go")[1] == [
         f"WARN a session of beta was active in the last 24 hours (last seen {started} UTC); "
         "it loses beta's agents and skills until simplex project use beta runs again"]
+
+
+def test_clean_is_not_refused_by_another_projects_session_or_an_old_one(gen):
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    recent, old = _utc_ago(0.5), _utc_ago(25)
+    _stamp("s-gamma", "gamma", recent, recent)      # generated nowhere, not being removed
+    _stamp("s-alpha", "alpha", recent, recent)      # alpha stays
+    _stamp("s-beta", "beta", old, old)              # just over 24 hours
+    _event("s-beta", old)
+    assert generator.clean("beta") == (["beta"], [])
+    assert generator.generated_projects() == ["alpha"]
+
+
+def test_clean_refuses_when_hooks_db_cannot_be_read(gen, monkeypatch, tmp_path):
+    """Fail closed: whether a session is running is not known."""
+    from project_relay import fastcheck
+    bad = tmp_path / "hooks.db"
+    bad.write_bytes(b"this is not a database at all" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    outputs = gen["snapshot"]()
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    (line,) = e.value.lines
+    assert line.startswith("REFUSED nothing was removed: hooks.db cannot be read (DatabaseError: ")
+    assert line.endswith("); whether a session of alpha, beta is running is not known")
+    assert gen["snapshot"]() == outputs
+    removed, warnings = generator.clean("alpha", confirmed="the user said so")
+    assert removed == ["alpha"] and len(warnings) == 1
+    assert warnings[0].startswith("WARN hooks.db cannot be read (DatabaseError: ")
+    assert warnings[0].endswith("); whether a session of alpha is running is not known")
+
+
+def _hooks_sql(sql, *args):
+    import sqlite3
+    from memory import hook_state
+    conn = sqlite3.connect(str(hook_state.DB_PATH))
+    conn.execute(sql, args)
+    conn.commit()
+    conn.close()
+
+
+@pytest.mark.parametrize("damage,error", [
+    ("DROP TABLE hook_events", "OperationalError: no such table: hook_events"),
+    ("UPDATE hook_session_state SET state = '{not json' WHERE session_id = 's-other'",
+     "ValueError: the stamp of session s-other is not a JSON object"),
+    ("UPDATE hook_session_state SET state = '[1, 2]' WHERE session_id = 's-other'",
+     "ValueError: the stamp of session s-other is not a JSON object"),
+])
+def test_clean_fails_closed_on_a_failed_event_query_or_an_unparseable_stamp(gen, damage, error):
+    """Fix round 1 of SIMP-D1-259: no read failure falls back to "not in use"."""
+    _use(gen, "alpha")
+    old = _utc_ago(30)
+    _stamp("s-alpha", "alpha", old, old)            # an old stamp: only an event would show it in use
+    _event("s-alpha", _utc_ago(0.5))
+    _stamp("s-other", "gamma", old, old)
+    _hooks_sql(damage)
+    outputs = gen["snapshot"]()
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == [f"REFUSED nothing was removed: hooks.db cannot be read ({error}); whether a session "
+                             "of alpha is running is not known"]
+    assert gen["snapshot"]() == outputs and generator.generated_projects() == ["alpha"]
+    assert generator.clean("alpha", confirmed="the user's words") == (
+        ["alpha"], [f"WARN hooks.db cannot be read ({error}); whether a session of alpha is running is not known"])
+    assert generator.generated_projects() == []
+
+
+def test_clean_of_a_project_with_nothing_generated_is_not_refused_by_its_session(gen):
+    _use(gen, "alpha")
+    recent = _utc_ago(0.5)
+    _stamp("s-gamma", "gamma", recent, recent)      # gamma is in use but generated nothing
+    outputs = gen["snapshot"]()
+    assert generator.clean("gamma") == ([], [])
+    assert gen["snapshot"]() == outputs
+
+
+def test_clean_with_a_hooks_db_and_no_stamps_is_not_refused(gen):
+    """A fresh clone's hooks.db (scripts/readiness_check.sh): the schema, no session of the project."""
+    from memory import hook_state
+    from project_relay import fastcheck
+    hook_state.set_state("x", "s-other", {"a": 1})              # creates the schema
+    assert Path(fastcheck.HOOKS_DB).is_file()
+    _use(gen, "beta")
+    assert generator.clean(all=True) == (["beta"], [])
 
 
 def test_clean_with_no_hooks_db_warns_nothing(gen, monkeypatch, tmp_path):
@@ -1265,6 +1408,92 @@ def test_clean_with_no_hooks_db_warns_nothing(gen, monkeypatch, tmp_path):
     assert generator.clean("beta") == (["beta"], [])
     assert not (tmp_path / "no-hooks.db").exists()
 
+
+
+# clean's in-use check reads a Hermes session's own record (SIMP-D1-260)
+
+def _hermes(session, state, when):
+    """A hermes_project row for `session` holding `state`, its `at` and updated_at both `when`."""
+    from memory import hook_state
+    assert hook_state.set_state(hook_state.HERMES_PROJECT_HOOK, session, {**state, "at": when})
+    _hooks_sql("UPDATE hook_session_state SET updated_at = ? WHERE session_id = ? AND hook = ?",
+               when, session, hook_state.HERMES_PROJECT_HOOK)
+
+
+def _refused_for(project, when):
+    return [f"REFUSED nothing was removed: a session of {project} was active in the last 24 hours "
+            f"(last seen {when} UTC); it would lose {project}'s agents and skills"]
+
+
+def test_clean_counts_a_hermes_session_for_its_records_project_not_its_stamp(gen):
+    """A Hermes session stamped with alpha that switched to no project no longer holds alpha;
+    one stamped with none that switched to beta holds beta."""
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    recent, old = _utc_ago(0.5), _utc_ago(48)
+    _stamp("h-left", "alpha", recent, recent)
+    _hermes("h-left", {"project": "", "by": "clear"}, recent)
+    _stamp("h-joined", None, old, old)
+    _hermes("h-joined", {"project": "beta", "by": "use"}, recent)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    assert e.value.lines == _refused_for("beta", recent)
+    assert generator.clean("alpha") == (["alpha"], [])
+    assert generator.generated_projects() == ["beta"]
+
+
+def test_clean_counts_a_hermes_record_with_no_stamp_and_its_latest_time(gen):
+    _use(gen, "alpha")
+    old, at, updated = _utc_ago(30), _utc_ago(3), _utc_ago(1)
+    from memory import hook_state
+    assert hook_state.set_state(hook_state.HERMES_PROJECT_HOOK, "h-nostamp",
+                                {"project": "alpha", "by": "use", "at": at})
+    _hooks_sql("UPDATE hook_session_state SET updated_at = ? WHERE session_id = 'h-nostamp'", updated)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == _refused_for("alpha", updated)
+    _hermes("h-nostamp", {"project": "alpha", "by": "use"}, old)       # every time over 24 hours
+    _event("h-nostamp", _utc_ago(0.2))                                  # but a hook event is recent
+    with pytest.raises(generator.InUseError):
+        generator.clean("alpha")
+
+
+def test_clean_is_not_refused_by_an_old_hermes_record(gen):
+    _use(gen, "alpha")
+    old = _utc_ago(30)
+    _hermes("h-old", {"project": "alpha", "by": "use"}, old)
+    _stamp("h-old", "alpha", old, old)
+    assert generator.clean("alpha") == (["alpha"], [])
+
+
+def test_clean_counts_a_hermes_child_for_its_parents_project(gen):
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    old, recent = _utc_ago(40), _utc_ago(0.5)
+    _hermes("h-parent", {"project": "alpha", "by": "use"}, old)         # the parent is quiet
+    _hermes("h-child", {"follow": "h-parent", "by": "child"}, recent)  # its child is not
+    _stamp("h-orphan-parent", "beta", old, old)                         # a parent with only a stamp
+    _hermes("h-orphan", {"follow": "h-orphan-parent", "by": "child"}, recent)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    assert e.value.lines == _refused_for("alpha", recent) + _refused_for("beta", recent)
+
+
+@pytest.mark.parametrize("rows,error", [
+    ({"h-bad": {"neither": 1}}, "the project record of Hermes session h-bad cannot be read"),
+    ({"h-a": {"follow": "h-b"}, "h-b": {"follow": "h-a"}}, "the project record of Hermes session h-a cannot be read"),
+])
+def test_clean_fails_closed_on_an_unreadable_hermes_record(gen, rows, error):
+    from memory import hook_state
+    _use(gen, "alpha")
+    for session, state in rows.items():
+        assert hook_state.set_state(hook_state.HERMES_PROJECT_HOOK, session, state)
+    outputs = gen["snapshot"]()
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == [f"REFUSED nothing was removed: hooks.db cannot be read (ValueError: {error}); "
+                             "whether a session of alpha is running is not known"]
+    assert gen["snapshot"]() == outputs
 
 # ── C12a design item 4: the edit tools every session watches ─────────────────
 
@@ -1332,3 +1561,244 @@ def test_watched_read_only_actions_follow_the_watched_edit_tools_union(tmp_path,
     path.write_text(json.dumps(record), encoding="utf-8")
     monkeypatch.setattr(generated, "GENERATED_JSON", path)
     assert generated.watched_read_only_actions(project) == expected
+
+
+# ── size variants (spec 3.4, SIMP-D1-200) ─────────────────────────────────────
+
+SIZED = textwrap.dedent("""\
+    ---
+    name: engineer
+    description: Engineers the change.
+    claude_code:
+      tools: [Read, Edit, Bash]
+      sizes:
+        s: {model: haiku, effort: high}
+        m: {model: opus, effort: medium}
+        l: {model: opus, effort: high}
+      color: blue
+    ---
+
+    You engineer what the brief says.
+    """)
+
+
+def _sized_beta(g, role_text):
+    g["write"]("beta", "roles/engineer.md", role_text)
+    g["man"]("beta", {**BETA, "roles": ["roles/helper.md", "roles/engineer.md"]})
+
+
+def test_a_role_with_sizes_writes_one_agent_per_size(gen):
+    _sized_beta(gen, SIZED)
+    _use(gen, "beta")
+    brain = gen["brain"]
+    agents = sorted(p.name for p in (brain / ".claude/agents").iterdir())
+    assert agents == ["beta--engineer-l.md", "beta--engineer-m.md", "beta--engineer-s.md", "beta--helper.md"]
+    bodies = set()
+    tracks = {"s": "S track (small, fully specified work, no design choice).",
+              "m": "M track (one coherent change built in one go).",
+              "l": "L track (large or risky work - migrations, several parts, more than one repo)."}
+    for size, model, effort in (("s", "haiku", "high"), ("m", "opus", "medium"), ("l", "opus", "high")):
+        path = brain / f".claude/agents/beta--engineer-{size}.md"
+        meta, body = _front(path)
+        # the brain's own variants lead with the same track sentence (.claude/agents/implementer-*.md)
+        brain_variant = (Path(__file__).resolve().parents[1] / f".claude/agents/implementer-{size}.md")
+        assert _front(brain_variant)[0]["description"].startswith(tracks[size])
+        assert meta == {"name": f"beta--engineer-{size}",
+                        "description": f"{tracks[size]} Engineers the change.",
+                        "tools": "Read, Edit, Bash", "model": model, "effort": effort, "color": "blue"}
+        # the other keys in their order, the size's model and effort where sizes: sits
+        assert list(meta) == ["name", "description", "tools", "model", "effort", "color"]
+        assert "sizes" not in path.read_text(encoding="utf-8")
+        bodies.add(body)
+    assert bodies == {"\nYou engineer what the brief says.\n"}
+    # the record names each variant, and nothing differs from it
+    files = generator.read_record()["generated"]["beta"]["files"]
+    assert sorted(files) == [f".claude/agents/beta--engineer-{s}.md" for s in "lms"] + [
+        ".claude/agents/beta--helper.md"]
+    assert generator.check("beta") == []
+    # clean removes every variant
+    assert generator.clean("beta") == (["beta"], [])
+    assert not (brain / ".claude/agents").exists() or not any((brain / ".claude/agents").iterdir())
+
+
+def test_a_role_with_only_some_sizes_writes_only_those(gen):
+    _sized_beta(gen, SIZED.replace("    s: {model: haiku, effort: high}\n", ""))
+    _use(gen, "beta")
+    agents = sorted(p.name for p in (gen["brain"] / ".claude/agents").iterdir())
+    assert agents == ["beta--engineer-l.md", "beta--engineer-m.md", "beta--helper.md"]
+
+
+def test_a_sizes_model_and_effort_replace_the_role_level_ones_in_place(gen):
+    role = SIZED.replace("  tools: [Read, Edit, Bash]\n",
+                         "  model: sonnet\n  tools: [Read, Edit, Bash]\n  effort: low\n")
+    _sized_beta(gen, role.replace("    s: {model: haiku, effort: high}\n", "")
+                         .replace("    l: {model: opus, effort: high}\n", ""))
+    _use(gen, "beta")
+    text = (gen["brain"] / ".claude/agents/beta--engineer-m.md").read_text(encoding="utf-8")
+    assert text.startswith("---\nname: beta--engineer-m\ndescription: M track (one coherent change built in one "
+                           "go). Engineers the change.\nmodel: opus\n"
+                           "tools: Read, Edit, Bash\neffort: medium\ncolor: blue\n---\n")
+
+
+def test_a_role_without_sizes_renders_exactly_as_before(gen):
+    """The output of a role with no sizes: is pinned byte for byte."""
+    _use(gen, "alpha")
+    assert (gen["brain"] / ".claude/agents/alpha--builder.md").read_bytes() == (
+        b"---\nname: alpha--builder\ndescription: \"Builds things: carefully\"\nmodel: opus\neffort: high\n"
+        b"tools: Read, Edit, mcp__WebTool__create_script\n---\n\nYou build what the brief says.\n")
+    role = manifest.load(gen["project"]("alpha"), gen["projects"]()).roles[0]
+    assert generator.render_agent("alpha", role) == generator.render_agent("alpha", role, None)
+
+
+@pytest.mark.parametrize("sizes, message", [
+    ("sizes: {xl: {model: opus, effort: high}}", "claude_code.sizes.xl is not a size (use s, m, l)"),
+    ("sizes: {m: {model: opus}}", "claude_code.sizes.m.effort is required and must be a string"),
+    ("sizes: {m: {model: opus, effort: 3}}", "claude_code.sizes.m.effort is required and must be a string"),
+    ("sizes: {m: {model: opus, effort: high, tools: [Read]}}",
+     "claude_code.sizes.m: unknown key tools (only model and effort)"),
+    ("sizes: {m: opus}", "claude_code.sizes.m must be a mapping of model and effort"),
+    ("sizes: [s, m]", "claude_code.sizes must be a mapping of s, m, l"),
+    ("sizes: {}", "claude_code.sizes must be a mapping of s, m, l"),
+    ("other: {a: 1}", "claude_code.other must be a value or a list of values"),    # still the only mapping
+])
+def test_malformed_sizes_are_refused_naming_the_role_file(gen, sizes, message):
+    _sized_beta(gen, f"---\nname: engineer\ndescription: E.\nclaude_code:\n  {sizes}\n---\nBody\n")
+    with pytest.raises(ManifestError) as e:
+        manifest.load(gen["project"]("beta"), gen["projects"]())
+    assert message in str(e.value)
+    if "sizes" in sizes:
+        assert str(e.value).startswith("roles[1]: roles/engineer.md: ")
+
+
+def test_a_role_named_like_another_roles_size_variant_is_refused(gen):
+    _sized_beta(gen, SIZED)
+    gen["write"]("beta", "roles/clash.md", "---\nname: engineer-m\ndescription: C.\n---\nC.\n")
+    gen["man"]("beta", {**BETA, "roles": ["roles/engineer.md", "roles/clash.md"]})
+    before = gen["snapshot"]()
+    with pytest.raises(GeneratorError, match="two roles generate .claude/agents/beta--engineer-m.md"):
+        _use(gen, "beta")
+    assert gen["snapshot"]() == before
+
+
+def test_use_and_clean_emit_antigravity_agents_when_model_map_exists(gen):
+    """SIMP-D2-272: when .agents/model_map.json exists in the brain, `use` emits
+    both .claude/agents/<p>--*.md and .agents/agents/<p>--*.md and `clean` removes both."""
+    brain = gen["brain"]
+    (brain / ".agents").mkdir(parents=True, exist_ok=True)
+    (brain / ".agents" / "model_map.json").write_text(
+        json.dumps({
+            "version": 1,
+            "brain_roles": {},
+            "project_default_rules": {
+                "opus_or_fable_high": "inherit",
+                "opus_or_fable_medium": "inherit",
+                "haiku_high": "flash_lite",
+                "haiku_low": "flash_lite",
+            },
+            "tool_map": {"Read": ["read_file"], "Edit": ["edit_file"], "Bash": ["run_command", "manage_task"]},
+            "mcp_tools": ["call_mcp_tool", "list_resources", "read_resource"],
+            "all_tools": ["read_file", "edit_file", "run_command", "manage_task"],
+        }),
+        encoding="utf-8",
+    )
+    (brain / ".agents" / "model_map.local.json").write_text(
+        json.dumps({"project_role_overrides": {"alpha--checker": "flash"}}),
+        encoding="utf-8",
+    )
+    _use(gen, "alpha")
+    assert (brain / ".agents/agents/alpha--builder.md").is_file()
+    assert (brain / ".agents/agents/alpha--checker.md").is_file()
+    b_meta, b_body = _front(brain / ".agents/agents/alpha--builder.md")
+    c_meta, _ = _front(brain / ".agents/agents/alpha--checker.md")
+    assert b_meta["name"] == "alpha--builder"
+    assert b_meta["subagent"] is True and b_meta["mainAgent"] is False
+    assert b_meta["model"] == "inherit"
+    assert "effort" not in b_meta
+    assert "read_file" in b_meta["tools"] and "send_message" in b_meta["tools"]
+    assert b_body.strip() == "You build what the brief says."
+    assert c_meta["model"] == "flash"  # local override wins over default rule
+
+    generator.clean(name="alpha", confirmed="clean alpha")
+    assert not (brain / ".agents/agents/alpha--builder.md").exists()
+    assert not (brain / ".agents/agents/alpha--checker.md").exists()
+
+
+def test_use_and_clean_emit_hermes_agents_and_skills_when_model_map_exists(gen):
+    """SIMP-D1-319: when .hermes/model_map.json exists in the brain, `use` emits
+    .hermes/agents/<p>--*.md (loadable by hermes_bridge/roles.py + agent_guard) and
+    .hermes/skills/<p>--*/, and `clean` removes them cleanly."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "utils" / "agent_skills"))
+    import agent_guard
+    from hermes_bridge import roles as hermes_roles
+
+    brain = gen["brain"]
+    (brain / ".hermes").mkdir(parents=True, exist_ok=True)
+    (brain / ".hermes" / "model_map.json").write_text(
+        json.dumps({
+            "version": 1,
+            "brain_roles": {},
+            "project_default_rules": {
+                "opus_or_fable_high": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "high"},
+                "opus_or_fable_medium": {"provider": "google-ai-ultra", "model": "gemini-4-hydrogen", "reasoning_effort": "medium"},
+                "sonnet_high": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "high"},
+                "sonnet_medium": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+                "haiku_high": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "high"},
+                "haiku_low": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "low"},
+                "default": {"provider": "google-ai-ultra", "model": "gemini-4-neon", "reasoning_effort": "medium"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    (brain / ".hermes" / "model_map.local.json").write_text(
+        json.dumps({
+            "project_role_overrides": {
+                "alpha--checker": {"provider": "google-ai-ultra", "model": "gemini-4-carbon", "reasoning_effort": "low"}
+            }
+        }),
+        encoding="utf-8",
+    )
+    _use(gen, "alpha")
+
+    builder_path = brain / ".hermes/agents/alpha--builder.md"
+    checker_path = brain / ".hermes/agents/alpha--checker.md"
+    skill_path = brain / ".hermes/skills/alpha--deploy/SKILL.md"
+    script_path = brain / ".hermes/skills/alpha--deploy/scripts/run.py"
+    assert builder_path.is_file()
+    assert checker_path.is_file()
+    assert skill_path.is_file()
+    assert script_path.read_bytes() == b"print('run')\r\n"
+
+    # hermes_bridge/roles.py + agent_guard parse the generated role files cleanly
+    assert set(hermes_roles.role_names(brain)) == {"alpha--builder", "alpha--checker"}
+    loaded_builder = hermes_roles.load_role(brain, "alpha--builder")
+    loaded_checker = hermes_roles.load_role(brain, "alpha--checker")
+    assert loaded_builder["model"] == "gemini-4-hydrogen"
+    assert loaded_builder["provider"] == "google-ai-ultra"
+    assert loaded_builder["reasoning_effort"] == "high"
+    assert loaded_builder["body"].strip() == "You build what the brief says."
+    assert loaded_checker["model"] == "gemini-4-carbon"
+    assert loaded_checker["reasoning_effort"] == "low"
+
+    guard_def = agent_guard.parse_definition(builder_path)
+    assert guard_def["name"] == "alpha--builder"
+    assert guard_def["model"] == "gemini-4-hydrogen"
+    assert guard_def["tools"] == []
+
+    # SKILL.md frontmatter name rewritten to <project>--<procedure>
+    assert "name: alpha--deploy" in skill_path.read_text(encoding="utf-8")
+    assert generator.check("alpha") == []
+
+    generator.clean(name="alpha", confirmed="clean alpha")
+    assert not builder_path.exists()
+    assert not checker_path.exists()
+    assert not (brain / ".hermes/skills/alpha--deploy").exists()
+
+
+def test_exclude_patterns_include_hermes_and_align_with_git_commit():
+    """EXCLUDE_PATTERNS covers .hermes/ generated outputs and aligns with git_commit.GENERATED_PATTERNS."""
+    import git_commit
+    for pattern in (".hermes/agents/*--*.md", ".hermes/skills/*--*/", ".hermes/model_map.local.json"):
+        assert pattern in generator.EXCLUDE_PATTERNS
+        assert pattern in git_commit.GENERATED_PATTERNS
+    assert set(git_commit.GENERATED_PATTERNS) <= set(generator.EXCLUDE_PATTERNS)

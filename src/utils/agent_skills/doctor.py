@@ -31,22 +31,29 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 sys_path_entry = str(Path(__file__).parent)
 if sys_path_entry not in sys.path:
     sys.path.insert(0, sys_path_entry)
 
 try:
-    from ._common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION
+    from ._common import REPO_ROOT, connect_db
 except ImportError:
-    from _common import REPO_ROOT, CLAUDE_CODE_VERIFIED_VERSION
+    from _common import REPO_ROOT, connect_db
 
 try:
     from . import project_resolver
 except ImportError:
     import project_resolver
 
+try:
+    from . import rule_guard
+except ImportError:
+    import rule_guard
+
 OK, WARN, FAIL = "ok", "warn", "fail"
+INFO = "info"        # worth knowing, nothing to do: never counted as a warning or a failure
 HOUSE_IDENTITY = ("simplex5", "dev@simplex5.com")
 
 
@@ -64,15 +71,95 @@ def classify_onboarding(root: Path = REPO_ROOT) -> str:
     # create empty memory.db/tickets.db (and the Stop hook fills
     # conversation_history.db) before anyone checks, so a fresh clone opened in
     # Claude Code looked established (SIMP-L3-002). Only recorded work counts.
+    # Memories count in the combined file and in every store of the split
+    # layout (SIMP-D1-180), where a fresh clone starts.
     evidence = [
         (root / "database" / "memory" / "memory.db", "memory_entries"),
         (root / "database" / "tickets.db", "tickets"),
-    ]
+    ] + [(path, "memory_entries") for _, path in _split_stores(root)]
     return "lost_config" if any(_has_rows(db, t) for db, t in evidence) else "fresh_clone"
 
 
+def _combined_memory(root: Path) -> Optional[Path]:
+    """<root>/database/memory/memory.db while it is the combined memory file:
+    memory_db's layout rule (it holds memory rows, or cannot be read so its
+    error shows); None otherwise (missing, empty or no rows: the split
+    layout, SIMP-D1-180)."""
+    from memory import memory_db
+    old = root / "database" / "memory" / "memory.db"
+    return old if memory_db._holds_memories(old) else None
+
+
+def _split_stores(root: Path) -> list:
+    """[(scope, path)] of the split layout's memory stores under `root` that
+    exist (SIMP-D1-180): 'you', 'simplex_mind', each project <root>/projects.yaml
+    registers and every file in the scopes folder, at
+    project_resolver.get_memory_db_path's paths (the brain's own taken
+    relative to `root`, so a test's root reads its own); each file once."""
+    resolver_root = Path(project_resolver._REPO_ROOT)
+
+    def at_root(path) -> Path:
+        try:
+            return root / Path(path).relative_to(resolver_root)
+        except ValueError:
+            return Path(path)
+
+    from memory import memory_db
+    names = ["you", "simplex_mind"] + [p["name"] for p in _root_projects(root)
+                                       if p["name"] not in ("you", "simplex_mind")]
+    found, seen = [], set()      # a store whose folder cannot be entered is listed: its check says why (F31)
+    for name in names:
+        try:
+            path = at_root(project_resolver.get_memory_db_path(name))
+        except ValueError:
+            continue
+        if memory_db._store_exists(path) and path not in seen:
+            found.append((name, path))
+            seen.add(path)
+    scopes_dir = at_root(project_resolver.get_memory_scopes_dir())
+    try:
+        extra = sorted(scopes_dir.glob("*.db")) if scopes_dir.is_dir() else []
+    except OSError:
+        extra = []
+    if extra:
+        for path in extra:
+            if memory_db._store_exists(path) and path not in seen:
+                found.append((path.stem, path))
+                seen.add(path)
+    return found
+
+
+def stray_combined(root: Path) -> Optional[str]:
+    """The problem text when <root>/database/memory/memory.db holds memories
+    while stores that only `simplex memory split` writes hold some too (the
+    'you' and simplex_mind stores, the scopes folder, a project that is not
+    commit_db; a commit_db project's store can arrive through git before this
+    computer splits): code from before the split (an older brain branch)
+    made the combined file again, and while it holds rows every tool reads it
+    alone (review minor 6, SIMP-D1-180). None otherwise."""
+    combined = _combined_memory(root)
+    if combined is None:
+        return None
+    synced = {p["name"] for p in _root_projects(root) if project_resolver.flag_on(p.get("commit_db"))}
+    held = [(scope, path) for scope, path in _split_stores(root)
+            if scope not in synced and path != combined and _has_rows(path, "memory_entries")]
+    if not held:
+        return None
+    return (f"{combined} holds memories again although memory is split ({', '.join(s for s, _ in held)} "
+            f"store(s) hold memories too, e.g. {held[0][1]}): every tool reads only that file while it has rows, "
+            f"so the stores' memories are out of recall and new writes land in it (code from before the split, "
+            f"such as an older brain branch, made it)")
+
+
+STRAY_COMBINED_FIX = ("move it out of the way: mv database/memory/memory.db database/memory/archive/stray-memory.db "
+                      "(nothing is deleted), then write again any memory in it that the stores lack")
+
+
 def _has_rows(db_path: Path, table: str) -> bool:
-    if not db_path.exists():
+    try:
+        if not db_path.exists():
+            return False
+    except OSError:          # its folder cannot be entered: no evidence either way
         return False
     try:
         return _count_ro(db_path, f"SELECT EXISTS(SELECT 1 FROM {table})")[0] == 1
@@ -85,7 +172,7 @@ def _result(name: str, level: str, detail: str, remedy: str = "") -> dict:
 
 
 def _count_ro(db_path: Path, query: str):
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         return con.execute(query).fetchone()
     finally:
@@ -141,6 +228,46 @@ def check_projects_yaml(root: Path) -> dict:
     return _result("projects.yaml", OK, f"{n} project(s), machine {data.get('machine')}")
 
 
+INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
+
+
+def check_instruction_files(root: Path) -> dict:
+    """SIMP-D1-242: a project's ref file is its only instruction file. A CLAUDE.md or
+    AGENTS.md beside it is an extra, unless the ref file has the line
+    '- Upstream file kept: `<name>`' (an upstream's file kept in a fork)."""
+    try:
+        projects = _parsed_yaml(root).get("projects") or {}
+    except Exception:   # unparseable: check_projects_yaml reports it
+        return _result("instruction files", OK, "no projects")
+    if not projects:
+        return _result("instruction files", OK, "no projects")
+    extras, checked = [], 0
+    for name in sorted(projects, key=str):
+        cfg = projects[name] if isinstance(projects[name], dict) else {}
+        path, ref_file = cfg.get("path"), cfg.get("ref_file")
+        if not path or not ref_file or not Path(path).expanduser().exists():
+            continue
+        checked += 1
+        proj = Path(path).expanduser()
+        try:
+            ref_text = (proj / ref_file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            ref_text = ""
+        for fname in INSTRUCTION_FILES:
+            if fname == ref_file or not (proj / fname).exists():
+                continue
+            marker = f"- Upstream file kept: `{fname}`"
+            if any(line.startswith(marker) for line in ref_text.splitlines()):
+                continue
+            extras.append(f"{name}: {fname}")
+    if extras:
+        return _result("instruction files", WARN, "; ".join(extras),
+                       "a project's ref file is its only instruction file (docs/rules/120-projects.md, Ref files are agent-agnostic): "
+                       "fold anything still needed into the ref file, then git rm the extra file in that project, "
+                       "or, for an upstream's file in a fork, add the line '- Upstream file kept: `<name>`' to the ref file")
+    return _result("instruction files", OK, f"{checked} project(s), ref file only")
+
+
 def check_ticket_dbs(root: Path) -> dict:
     brain_db = root / "database" / "tickets.db"
     if not brain_db.exists():
@@ -170,15 +297,151 @@ def check_ticket_dbs(root: Path) -> dict:
     return _result("tickets", OK, "; ".join(parts))
 
 
-def check_memory_db(root: Path) -> dict:
-    db = root / "database" / "memory" / "memory.db"
-    if not db.exists():
-        return _result("memory", FAIL, "memory.db missing", "run: python3 src/utils/agent_skills/init.py")
-    try:
-        n, last = _count_ro(db, "SELECT COUNT(*), MAX(created_at) FROM memory_entries")
+def check_memory_db(root: Path):
+    """The combined memory.db while it holds memories: one result, as before
+    the split. The split layout (SIMP-D1-180): a "memory" result (FAIL when
+    the simplex_mind store is missing, which init.py creates), then one
+    "memory store <scope>" result per store file: its schema version, its
+    integrity_check and foreign_key_check, its entries."""
+    db = _combined_memory(root)
+    if db is not None:
+        try:
+            n, last = _count_ro(db, "SELECT COUNT(*), MAX(created_at) FROM memory_entries")
+        except sqlite3.Error as e:
+            return _result("memory", FAIL, f"unreadable ({e})", "restore from simplex backup")
+        stray = stray_combined(root)
+        if stray:
+            return _result("memory", FAIL, f"{n} entries in the combined file: {stray}", STRAY_COMBINED_FIX)
         return _result("memory", OK, f"{n} entries, last write {str(last)[:10] if last else 'never'}")
+    stores = _split_stores(root)
+    results = [_check_store(scope, path) for scope, path in stores]
+    total = sum(r.pop("entries", 0) or 0 for r in results)
+    last = max((x for x in (r.pop("last", None) for r in results) if x), default=None)
+    if "simplex_mind" not in [scope for scope, _ in stores]:
+        head = _result("memory", FAIL, "the simplex_mind store is missing (memory is one store per scope)",
+                       "run: python3 src/utils/agent_skills/init.py")
+    else:
+        head = _result("memory", OK, f"{total} entries in {len(stores)} store(s), last write "
+                                     f"{str(last)[:10] if last else 'never'}")
+    return [head] + results
+
+
+def _check_store(scope: str, path: Path) -> dict:
+    """One store file: schema version against memory_db's migrations,
+    integrity_check, foreign_key_check, its entries (keys entries and last
+    for check_memory_db's total, taken out before the result is shown)."""
+    from memory import memory_db
+    name = f"memory store {scope}"
+    current = memory_db.MIGRATIONS[-1][0]
+    try:
+        con = connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
+        try:
+            (version,) = con.execute("PRAGMA user_version").fetchone()
+            (integrity,) = con.execute("PRAGMA integrity_check").fetchone()
+            fk_rows = con.execute("PRAGMA foreign_key_check").fetchall()
+            n, last = con.execute("SELECT COUNT(*), MAX(created_at) FROM memory_entries").fetchone()
+        finally:
+            con.close()
     except sqlite3.Error as e:
-        return _result("memory", FAIL, f"unreadable ({e})", "restore from simplex backup")
+        return _result(name, FAIL, f"{path}: unreadable ({e})", "restore from simplex backup")
+    problems = []
+    if integrity != "ok":
+        problems.append(f"integrity_check says {integrity!r}")
+    if fk_rows:
+        problems.append(f"{len(fk_rows)} foreign-key violation(s)")
+    if version > current:
+        problems.append(f"schema v{version} is newer than this code's v{current}")
+    if problems:
+        return _result(name, FAIL, f"{path}: " + "; ".join(problems),
+                       "restore from simplex backup, or update this checkout")
+    detail = f"{n} entries, schema v{version}, integrity and foreign keys clean"
+    if version < current:
+        result = _result(name, WARN, f"{detail}; behind v{current}",
+                         "it migrates on its next open (any simplex memory command)")
+    else:
+        result = _result(name, OK, detail)
+    result.update(entries=n, last=last)
+    return result
+
+
+SPLIT_WORK_DAYS = 7    # a simplex memory split work folder older than this is reported
+
+
+def _size(path: Path) -> int:
+    """Bytes of a file, or of every file under a folder."""
+    if path.is_file():
+        return path.stat().st_size
+    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+
+
+def _human(size: int) -> str:
+    if size < 1024:
+        return f"{size} bytes"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KiB"
+    return f"{size / (1024 * 1024):.1f} MiB"
+
+
+def check_memory_split_leftovers(root: Path) -> list:
+    """What simplex memory split leaves (SIMP-D1-180, piece 4), as INFO: each
+    database/memory/split-work/<UTC> folder older than SPLIT_WORK_DAYS days
+    (by its name, else its modification time) with its size, and each file in
+    database/memory/archive/ (the archived combined file, kept by design).
+    [] when there is neither."""
+    from datetime import datetime, timedelta, timezone
+    memory = root / "database" / "memory"
+    out = []
+    work = memory / "split-work"
+    if work.is_dir():
+        cutoff = datetime.now(timezone.utc) - timedelta(days=SPLIT_WORK_DAYS)
+        for folder in sorted(p for p in work.iterdir() if p.is_dir()):
+            try:
+                made = datetime.strptime(folder.name[:16], "%Y%m%d-%H%M%SZ").replace(tzinfo=timezone.utc)
+            except ValueError:
+                made = datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc)
+            if made < cutoff:
+                out.append(_result("memory split work", INFO,
+                                   f"{folder} ({_human(_size(folder))}), left by simplex memory split on "
+                                   f"{made:%Y-%m-%d}",
+                                   "nothing needs it once the split is checked; delete the folder when you like"))
+    archive = memory / "archive"
+    if archive.is_dir():
+        for path in sorted(p for p in archive.iterdir() if p.is_file() and p.name.endswith("-memory.db")):
+            out.append(_result("memory archive", INFO,
+                               f"{path} ({_human(_size(path))}): archived combined memory file, kept by design"))
+    return out
+
+
+def check_memory_ids(root: Path) -> list:
+    """A memory id active in two stores of the split layout (SIMP-D1-180,
+    ruling #695): it can follow a merge where one computer moved a memory to
+    another store while the other edited it. WARN per id, naming both stores;
+    OK with two stores or more and none; [] with fewer (or the combined
+    file). A store that cannot be read is left to its own check."""
+    if _combined_memory(root) is not None:
+        return []
+    stores = _split_stores(root)
+    if len(stores) < 2:
+        return []
+    where = {}
+    for scope, path in stores:
+        try:
+            con = connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
+            try:
+                ids = [r[0] for r in con.execute("SELECT id FROM memory_entries WHERE is_active = 1")]
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        for entry_id in ids:
+            where.setdefault(entry_id, []).append(f"{scope} ({path})")
+    twice = sorted((i, s) for i, s in where.items() if len(s) > 1)
+    if not twice:
+        return [_result("memory ids", OK, f"no memory id active in two of {len(stores)} stores")]
+    return [_result("memory ids", WARN, f"{entry_id} is active in {' and '.join(found)}",
+                    "the two rows came from a merge: compare them, keep the right one active and close the "
+                    f"other in its store (simplex memory read --id {entry_id} shows one of them only)")
+            for entry_id, found in twice]
 
 
 def check_conversation_db(root: Path) -> dict:
@@ -198,50 +461,8 @@ def check_conversation_db(root: Path) -> dict:
         return _result("history", FAIL, f"unreadable ({e})", "restore from simplex backup")
 
 
-def check_subconscious(root: Path) -> dict:
-    index = root / "database" / "memory" / "subconscious_index.json"
-    pieces = root / "subconscious"
-    if not index.exists():
-        if pieces.exists() and any(pieces.glob("*.md")):
-            return _result("subconscious", FAIL, "index not built",
-                           "run: python3 src/utils/agent_skills/subconscious/subconscious_index.py")
-        return _result("subconscious", OK, "no pieces (nothing to index)")
-    try:
-        from memory.session_digest import _check_subconscious_index_staleness
-        stale = _check_subconscious_index_staleness()
-    except Exception as e:
-        return _result("subconscious", WARN, f"staleness check failed ({e})", "run doctor from the repo root")
-    if stale:
-        return _result("subconscious", WARN, "index stale — pieces/keywords edited after last build",
-                       "run: python3 src/utils/agent_skills/subconscious/subconscious_index.py")
-    return _result("subconscious", OK, "index built and fresh")
-
-
-def check_subconscious_audit(root: Path) -> dict:
-    """Weekly subconscious miss audit (SIMP-D2-130; replaced autotune)."""
-    state_path = root / "database" / "memory" / "subconscious_audit_state.json"
-    if not state_path.exists():
-        return _result("subconscious audit", WARN, "never run (expected before the first weekly run)",
-                       "run: simplex subconscious audit --dry-run, then without --dry-run")
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        return _result("subconscious audit", FAIL, f"state file unreadable ({e})",
-                       "delete it and re-run simplex subconscious audit (labels are re-bought)")
-    err = state.get("last_run_error")
-    if err:
-        return _result("subconscious audit", FAIL, f"last run failed: {err.get('error', 'unknown')}",
-                       "check logs/subconscious_audit.log")
-    pending = len(state.get("pending", []))
-    detail = (f"last run {str(state.get('last_run', 'unknown'))[:10]}, "
-              f"{len(state.get('labels', {}))} prompts labelled")
-    if pending:
-        detail += f", {pending} trigger candidates pending review"
-    return _result("subconscious audit", OK, detail)
-
-
 def check_memory_sweep(root: Path) -> dict:
-    """Weekly retire sweep (SIMP-D2-102): same state-file contract as the subconscious audit."""
+    """Weekly retire sweep (SIMP-D2-102): a state file with last_run, last_run_error and pending."""
     state_path = root / "database" / "memory" / "memory_sweep_state.json"
     if not state_path.exists():
         return _result("memory sweep", WARN, "never run (expected before the first weekly cron run)",
@@ -262,6 +483,181 @@ def check_memory_sweep(root: Path) -> dict:
     return _result("memory sweep", OK, detail)
 
 
+# file_sweep.STATE_REL: read here with plain json, file_sweep is not imported
+FILE_SWEEP_STATE_REL = "database/file_sweep_state.json"
+FILE_SWEEP_STALE_DAYS = 14      # two missed weekly runs
+
+
+def check_file_sweep(root: Path) -> dict:
+    """Weekly file sweep (SIMP-D2-233, rule 640): the weekly memory sweep runs it;
+    its state file holds last_run, last_run_summary and last_run_error. Never run
+    is OK while the memory sweep has never run either (a fresh machine waits for
+    the first weekly run; the memory sweep's own WARN says so), else WARN."""
+    name = "file sweep"
+    state_path = root / FILE_SWEEP_STATE_REL
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        if not isinstance(state, dict):
+            raise ValueError(f"not a JSON object: {type(state).__name__}")
+    except (OSError, ValueError) as e:
+        return _result(name, FAIL, f"state file unreadable ({e})",
+                       f"move {FILE_SWEEP_STATE_REL} aside and run: simplex files sweep")
+    err = state.get("last_run_error")
+    if err:
+        error = err.get("error", "unknown") if isinstance(err, dict) else err
+        return _result(name, FAIL, f"last run failed: {error}",
+                       "run: simplex files sweep (it prints the error; logs/memory_sweep.log has the weekly run)")
+    if not state.get("last_run"):
+        if not _memory_sweep_ran(root):     # a fresh machine: the first weekly run is still ahead
+            return _result(name, OK, "not run yet: waits for the first weekly sweep")
+        return _result(name, WARN, "never ran (the weekly memory sweep runs it; simplex files sweep runs it now)")
+    day = str(state["last_run"])[:10]
+    if _older_than_days(state["last_run"], FILE_SWEEP_STALE_DAYS):
+        return _result(name, WARN, f"last run {day}, over {FILE_SWEEP_STALE_DAYS} days ago: the weekly sweep has "
+                                   f"not run it; simplex files sweep runs it now")
+    pending_val = state.get("pending")
+    pending = len(pending_val) if isinstance(pending_val, list) else 0
+    summary = str(state.get("last_run_summary") or "").strip()
+    if summary:
+        updated, n_subs = re.subn(r",\s*\d+\s+pending\s*$", f", {pending} pending", summary)
+        detail = f"last run {day}: {updated if n_subs else f'{summary}, {pending} pending'}"
+    else:
+        detail = f"last run {day}: {pending} pending"
+    return _result(name, OK, detail)
+
+
+def check_repo_consistency(root: Path) -> dict:
+    """Tracked file roles, consistency rules, and file-chain couplings (SIMP-D1-325):
+    OK when no config exists or all tracked files are classified with 0 hits; WARN on
+    warn-severity hits, unclassified files, or broken chain patterns; FAIL on fail-severity
+    hits or an invalid config."""
+    name = "repo consistency"
+    cfg_path = root / "docs" / "repo_consistency.yaml"
+    if not cfg_path.exists():
+        return _result(name, OK, "no consistency config")
+    try:
+        from . import repo_consistency
+    except ImportError:
+        import repo_consistency
+    try:
+        cfg = repo_consistency.load_config(root)
+    except Exception as e:
+        return _result(name, FAIL, f"config invalid: {e}", "fix docs/repo_consistency.yaml")
+
+    report = repo_consistency.audit(root, config=cfg)
+    fail_count = report["fail_count"]
+    warn_count = report["warn_count"]
+    unclassified = report["unclassified"]
+    broken_chains = report["broken_chains"]
+    hits = report["hits"]
+
+    if fail_count > 0:
+        fail_hits = [h for h in hits if h["severity"] == "fail"]
+        sample = ", ".join(f"{h['rule_id']} ({h['path']}:{h['line']})" for h in fail_hits[:3])
+        parts = [f"{fail_count} fail violation(s): {sample}"]
+        if warn_count:
+            parts.append(f"{warn_count} warn")
+        if unclassified:
+            parts.append(f"{len(unclassified)} unclassified")
+        if broken_chains:
+            parts.append(f"{len(broken_chains)} broken chain(s)")
+        return _result(name, FAIL, "; ".join(parts), "run: simplex files audit")
+
+    if unclassified or warn_count > 0 or broken_chains:
+        parts = []
+        if warn_count:
+            warn_hits = [h for h in hits if h["severity"] == "warn"]
+            sample = ", ".join(f"{h['rule_id']} ({h['path']}:{h['line']})" for h in warn_hits[:3])
+            parts.append(f"{warn_count} warn violation(s): {sample}")
+        if unclassified:
+            sample = ", ".join(unclassified[:3])
+            parts.append(f"{len(unclassified)} unclassified file(s): {sample}")
+        if broken_chains:
+            sample = ", ".join(f"{b['chain_id']} ({b['pattern']})" for b in broken_chains[:3])
+            parts.append(f"{len(broken_chains)} broken chain pattern(s): {sample}")
+        return _result(name, WARN, "; ".join(parts), "run: simplex files audit")
+
+    return _result(name, OK, f"{report['total_files']} tracked files classified, 0 violations")
+
+
+def check_file_index(root: Path) -> dict:
+    """Per-file SQLite index DB health (SIMP-D1-326): OK when no consistency config
+    exists or database/file_index.db is fresh and clean; WARN when missing, stale,
+    or holding unclassified files; FAIL on fail-severity audit hits in a fresh index."""
+    name = "file index"
+    if not (root / "docs" / "repo_consistency.yaml").is_file():
+        return _result(name, OK, "no consistency config")
+    try:
+        from . import file_index
+    except ImportError:
+        import file_index
+    health = file_index.index_health(root)
+    status = health["status"]
+    if status == "missing":
+        return _result(
+            name,
+            WARN,
+            f"database/file_index.db not built yet ({health['tracked_count']} tracked files)",
+            "run: simplex files sync",
+        )
+    if status == "unhealthy":
+        parts = []
+        if health["fail_hits"]:
+            parts.append(f"{health['fail_hits']} fail hit(s)")
+        if health["unclassified_count"]:
+            parts.append(f"{health['unclassified_count']} unclassified file(s)")
+        if health["warn_hits"]:
+            parts.append(f"{health['warn_hits']} warn hit(s)")
+        level = FAIL if health["fail_hits"] > 0 else WARN
+        return _result(
+            name,
+            level,
+            "; ".join(parts) or "index unhealthy",
+            "run: simplex files audit && simplex files sync",
+        )
+    if status == "stale":
+        parts = []
+        if health["missing_paths"]:
+            parts.append(f"{len(health['missing_paths'])} missing")
+        if health["extra_paths"]:
+            parts.append(f"{len(health['extra_paths'])} extra")
+        if health["stale_count"]:
+            parts.append(f"{health['stale_count']} stale")
+        if health["config_stale"]:
+            parts.append("config changed")
+        return _result(name, WARN, "; ".join(parts) or "index out of date", "run: simplex files sync")
+    return _result(
+        name,
+        OK,
+        f"{health['indexed_count']} tracked files indexed, "
+        f"{health['tag_count']} tag rows ({health['manual_tag_count']} manual), "
+        f"{health['llm_summary_count']} LLM summaries",
+    )
+
+
+def _memory_sweep_ran(root: Path) -> bool:
+    """True when the weekly memory sweep, which runs the file sweep, has a
+    last_run (check_memory_sweep reports its own state and errors)."""
+    try:
+        state = json.loads((root / "database" / "memory" / "memory_sweep_state.json").read_text(encoding="utf-8"))
+        return bool(isinstance(state, dict) and state.get("last_run"))
+    except (OSError, ValueError):
+        return False
+
+
+def _older_than_days(stamp, days: int) -> bool:
+    """True when an ISO time (a naive one read as UTC) is more than `days` ago;
+    False when it does not parse."""
+    from datetime import datetime, timedelta, timezone
+    try:
+        at = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - at > timedelta(days=days)
+
+
 def check_venv(root: Path) -> dict:
     if not (root / "venv").is_dir():
         if sys.platform.startswith("win"):
@@ -270,13 +666,16 @@ def check_venv(root: Path) -> dict:
             fix = "run scripts/bootstrap.sh — until venv/ exists the hooks fall back to system python3"
         return _result("venv", WARN, "no venv directory", fix)
     try:
-        from memory.session_digest import _check_venv_drift
+        from memory.session_digest import _check_venv_drift, venv_install_command
         issues = _check_venv_drift()
     except Exception as e:
         return _result("venv", WARN, f"drift check failed ({e})", "run doctor from the repo root")
     if issues:
-        return _result("venv", WARN, "; ".join(issues), "pip install -r requirements.txt")
-    return _result("venv", OK, "deps match requirements.txt pins")
+        fix = venv_install_command()
+        suffix = f"; run {fix}"   # each DEP MISSING carries the command; doctor names it once, as the remedy
+        issues = [i[:-len(suffix)] if i.endswith(suffix) else i for i in issues]
+        return _result("venv", WARN, "; ".join(issues), fix)
+    return _result("venv", OK, "deps match requirements.txt and requirements-dev.txt")
 
 
 def check_hooks(root: Path) -> dict:
@@ -287,15 +686,43 @@ def check_hooks(root: Path) -> dict:
         blob = json.dumps(json.loads(settings.read_text(encoding="utf-8")))
     except (OSError, json.JSONDecodeError) as e:
         return _result("hooks", FAIL, f"settings.json unparseable ({e})", "restore it from git")
-    required = ["session_digest.py", "subconscious_recall.py", "protocol_gate.py",
+    required = ["session_digest.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py", "pip_guard.py",
-                "memory_recall.py", "evidence_capture.py", "verification_stop.py",
-                "agent_guard.py"]
+                "rm_guard.py", "memory_recall.py", "evidence_capture.py", "verification_stop.py",
+                "agent_guard.py", "doctor_stop.py", "private_data_guard.py", "rule_guard.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
-    return _result("hooks", OK, "digest, recall, gate, memory-recall, ingest, ticket-gate, push-guard, "
-                                "pip-guard, evidence-capture, verify-gate, agent-guard registered")
+    return _result("hooks", OK, "digest, gate, memory-recall, ingest, ticket-gate, push-guard, "
+                                "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard, "
+                                "doctor-stop, private-data-guard, rule-guard registered")
+
+
+_RULE_PATH_RE = re.compile(r"`(docs/rules/[\w.-]+\.md)`")
+
+
+def check_rule_index(root: Path) -> dict:
+    """SIMP-D2-223: every rule file CLAUDE.md's Rule index names and every one
+    rule_guard.RULES guards exists. A missing guarded file makes the guard skip it
+    (rule-file-missing); a missing indexed one leaves a moment with no rules. A
+    CLAUDE.md with no index (an older branch) is OK."""
+    name = "rule index"
+    try:
+        text = (root / "CLAUDE.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    start = text.find("## Rule index")
+    if start < 0:
+        return _result(name, OK, "no rule index")
+    end = text.find("\n## ", start + 1)
+    indexed = set(_RULE_PATH_RE.findall(text[start:end if end > 0 else len(text)]))
+    guarded = {r["file"] for r in rule_guard.RULES}
+    missing = sorted(p for p in indexed | guarded if not (root / p).is_file())
+    if missing:
+        return _result(name, WARN, f"missing rule files: {', '.join(missing)}",
+                       "restore the file from git, or correct CLAUDE.md's Rule index or rule_guard.RULES "
+                       "(src/utils/agent_skills/rule_guard.py)")
+    return _result(name, OK, f"{len(indexed)} rule files, {len(guarded)} guarded")
 
 
 def check_db_integrity(root: Path) -> dict:
@@ -308,6 +735,7 @@ def check_db_integrity(root: Path) -> dict:
         root / "database" / "tickets.db",
         root / "database" / "conversation_history.db",
         root / "database" / "hooks.db",
+        root / "database" / "file_index.db",
     ]
     issues, checked = [], 0
     for db in dbs:
@@ -315,7 +743,7 @@ def check_db_integrity(root: Path) -> dict:
             continue  # presence is the other checks' job
         checked += 1
         try:
-            con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+            con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
             try:
                 fk_rows = con.execute("PRAGMA foreign_key_check").fetchall()
                 (integrity,) = con.execute("PRAGMA integrity_check").fetchone()
@@ -354,6 +782,42 @@ def check_hook_events(root: Path) -> dict:
     except sqlite3.Error as e:
         return _result("hook events", FAIL, f"hooks.db unreadable ({e})",
                        "delete database/hooks.db — it is rebuilt on the next prompt")
+
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def check_tab_project(root: Path) -> dict:
+    """Whether Claude Code hands the SessionStart hook its process id
+    (SIMP-D2-211): a tab keeps its project across /clear only through
+    CLAUDE_PID, an undocumented variable. Reads the newest SessionStart trace
+    row of the last 7 days written after a /clear by a real session (a UUID
+    session id; a hand-run hook's made-up id is ignored). Never FAIL."""
+    name = "tab project"
+    db = root / "database" / "hooks.db"
+    if not db.exists():
+        return _result(name, OK, "no hooks.db yet (created on first hook run)")
+    try:
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT session_id, reason FROM hook_events WHERE hook = 'session_digest' "
+                "AND check_name = 'session_start' AND reason LIKE 'source=clear %' "
+                "AND created_at > datetime('now', '-7 days') ORDER BY id DESC").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return _result(name, WARN, f"hooks.db unreadable ({e})", "see the hook events line")
+    reason = next((r for s, r in rows if isinstance(s, str) and _UUID_RE.fullmatch(s)), None)
+    if reason is None:
+        return _result(name, OK, "no /clear seen in 7 days")
+    words = dict(w.split("=", 1) for w in str(reason).split() if "=" in w)
+    if words.get("pid") == "missing" or words.get("why") == "no-process-key":
+        return _result(name, WARN,
+                       "Claude Code did not hand the SessionStart hook a usable CLAUDE_PID: a tab takes "
+                       "the machine setting at /clear (SIMP-D2-211)",
+                       "check the newest session_digest / session_start row in database/hooks.db")
+    return _result(name, OK, f"newest /clear had CLAUDE_PID (why={words.get('why', 'unknown')})")
 
 
 def check_git_identity(root: Path) -> dict:
@@ -528,7 +992,7 @@ def _root_projects(root: Path) -> list:
         projects.append({"name": name, "path": str(Path(str(cfg.get("path", ""))).expanduser()),
                          "ticket_prefix": cfg.get("ticket_prefix", name.upper()[:4]),
                          "ref_file": cfg.get("ref_file"), "branch": cfg.get("branch"),
-                         "manifest": cfg.get("manifest")})
+                         "manifest": cfg.get("manifest"), "commit_db": cfg.get("commit_db", False)})
     return projects
 
 
@@ -557,7 +1021,7 @@ def _relay_path(root: Path, project: str, checks):
 
     Accepted limit: the caller judges a failed relay start from the logged
     path's shape (not absolute = the reason it could not start). A relative
-    folder on Claude Code's PATH can therefore read as "could not start", and a
+    folder on the agent hook's PATH can therefore read as "could not start", and a
     launch that found the program but then failed reads OK."""
     db = root / "database" / "hooks.db"
     if not checks or not db.exists():
@@ -565,7 +1029,7 @@ def _relay_path(root: Path, project: str, checks):
     prefix = f"project={project} path="
     marks = ", ".join("?" for _ in checks)
     try:
-        con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
         try:
             rows = con.execute(f"SELECT reason FROM hook_events WHERE hook = 'project_relay' "
                                f"AND check_name IN ({marks}) ORDER BY id DESC LIMIT 200",
@@ -588,6 +1052,18 @@ def _relay_path(root: Path, project: str, checks):
 def _manifest_file(project: dict) -> str:
     named = project.get("manifest")
     return str(Path(str(project.get("path", ""))).expanduser() / (named or "simplex.yaml"))
+
+
+def _hermes_skills_dir() -> Path:
+    """Hermes's user skills folder ($HERMES_HOME/skills, else platform default)."""
+    from project_relay import generator
+    return generator.hermes_skills_dir(home=Path.home())
+
+
+def _required_skill_installed(skill: str) -> bool:
+    """True when `skill`'s SKILL.md exists under Claude Code, Hermes, or Antigravity user skills."""
+    from project_relay import generator
+    return generator.required_skill_installed(skill, home=Path.home())
 
 
 def check_project_manifest(root: Path) -> dict:
@@ -639,14 +1115,19 @@ def check_project_manifest(root: Path) -> dict:
         last = _relay_path(root, setting, checks)
         if last and not os.path.isabs(last):       # path= then holds why it could not start
             problems.append((f"relay could not start {program} ({last}), doctor finds {resolved}",
-                             f"put {program} on Claude Code's PATH"))
+                             f"put {program} on the agent hook's PATH"))
         elif last and os.path.normcase(last) != os.path.normcase(resolved):
             problems.append((f"relay resolved {program} to {last}, doctor to {resolved}",
-                             f"make {program} resolve to one path on Claude Code's PATH and the shell's"))
+                             f"make {program} resolve to one path on the agent hook's PATH and the shell's"))
     for skill in spec.requires.skills:
-        if not (Path.home() / ".claude" / "skills" / skill / "SKILL.md").is_file():     # SIMP-D2-184
-            problems.append((f"required skill {skill} not found in ~/.claude/skills",
-                             f"install the skill {skill} into ~/.claude/skills/{skill}"))
+        if not _required_skill_installed(skill):     # SIMP-D2-184, SIMP-D1-330
+            problems.append((
+                f"required skill {skill} not found in user skills "
+                "(~/.claude/skills, ~/.hermes/skills, ~/.gemini/antigravity-cli/skills)",
+                f"install the skill {skill} into your AI CLI's skills folder "
+                f"(e.g. ~/.claude/skills/{skill}, ~/.hermes/skills/{skill}, or "
+                f"~/.gemini/antigravity-cli/skills/{skill})",
+            ))
     for program in spec.requires.programs:
         if not shutil.which(program):
             problems.append((f"required program {program} not found on PATH", f"install {program}"))
@@ -731,7 +1212,10 @@ def check_relay_registration(root: Path) -> dict:
     return _result(name, OK, f"registered on {len(RELAY_EVENTS)} events; ticket gate and evidence capture on ^mcp__")
 
 
-GENERATED_PATHS = (".claude/agents/demo--role.md", ".claude/skills/demo--proc/SKILL.md", ".mcp.json",
+GENERATED_PATHS = (".claude/agents/demo--role.md", ".agents/agents/demo--role.md",
+                   ".agents/model_map.local.json", ".claude/skills/demo--proc/SKILL.md",
+                   ".hermes/agents/demo--role.md", ".hermes/model_map.local.json",
+                   ".hermes/skills/demo--proc/SKILL.md", ".mcp.json",
                    ".claude/settings.local.json", "database/generated.json", "database/generated-backup/x")
 
 
@@ -876,6 +1360,43 @@ def check_project_repos(root: Path) -> dict:
     return _result(name, OK, f"{checked} project repo(s) with a remote: nothing unpushed")
 
 
+def check_project_db_git(root: Path) -> list:
+    """Each `commit_db: true` project (SIMP-D1-180) whose merge driver or
+    hooks are missing on this computer (the second computer after cloning):
+    WARN with the setup command. OK when every one is wired; [] when no
+    project commits its databases."""
+    try:
+        from . import project_db_git
+    except ImportError:
+        import project_db_git
+    projects = [p for p in _root_projects(root)
+                if p["name"] != "simplex_mind" and project_resolver.flag_on(p.get("commit_db"))]
+    if not projects:
+        return []
+    out = []
+    for project in projects:
+        state = project_db_git.local_state(project)
+        command = project_db_git.setup_command(project["name"])
+        if state["repo"]:
+            # The setup refuses a missing folder or one that is no git repo: the repo comes first.
+            path = project["path"]
+            if Path(path).is_dir() and any(Path(path).iterdir()):   # git will not clone into a folder with files
+                remedy = (f"git cannot clone into a folder that is not empty: move {path} aside, clone the "
+                          f"project's repo to {path}, copy back what the clone lacks, then {command}")
+            else:
+                remedy = f"clone the project's repo to {path} (or correct its path in projects.yaml), then {command}"
+            out.append(_result("project databases", WARN, f"{project['name']}: {state['repo']}", remedy))
+            continue
+        problems = project_db_git.local_problems(state)
+        if problems:
+            out.append(_result("project databases", WARN,
+                               f"{project['name']}: on this computer " + "; ".join(problems), command))
+    if not out:
+        out.append(_result("project databases", OK, f"{_cut([p['name'] for p in projects], 5)}: merge driver and "
+                                                     f"hooks set on this computer"))
+    return out
+
+
 def _local_mcp_servers(root: Path) -> list:
     """The MCP servers in ~/.claude.json's local scope for the brain folder.
     Raises OSError or ValueError when the file exists but cannot be read."""
@@ -963,25 +1484,178 @@ def check_statusline(root: Path) -> dict:
                    "(an edit made in the live copy goes the other way and is committed)")
 
 
+def check_agy_statusline(root: Path) -> dict:
+    """The live Antigravity CLI statusline ~/.gemini/antigravity-cli/statusline.sh
+    against scripts/agy_statusline.sh (SIMP-D2-275), CRLF normalized to LF.
+    Optional, so never FAIL and OK when not installed."""
+    name = "agy statusline"
+    repo = root / "scripts" / "agy_statusline.sh"
+    live = Path.home() / ".gemini" / "antigravity-cli" / "statusline.sh"
+    if not live.is_file():
+        return _result(name, OK, "not installed (optional)")
+    if not repo.is_file():
+        return _result(name, OK, "scripts/agy_statusline.sh not on this branch: nothing to compare")
+    try:
+        same = live.read_bytes().replace(b"\r\n", b"\n") == repo.read_bytes().replace(b"\r\n", b"\n")
+    except OSError as e:
+        return _result(name, WARN, f"cannot read the agy statusline copies ({type(e).__name__}: {e})",
+                       "check the permissions of ~/.gemini/antigravity-cli/statusline.sh and scripts/agy_statusline.sh")
+    if same:
+        return _result(name, OK, "~/.gemini/antigravity-cli/statusline.sh matches scripts/agy_statusline.sh")
+    return _result(name, WARN, "~/.gemini/antigravity-cli/statusline.sh differs from scripts/agy_statusline.sh",
+                   "copy the one you want over the other: cp scripts/agy_statusline.sh "
+                   "~/.gemini/antigravity-cli/statusline.sh (an edit made in the live copy goes the other way "
+                   "and is committed)")
+
+
+def check_agy_hooks(root: Path) -> dict:
+    """Antigravity CLI lifecycle hooks config .agents/hooks.json (SIMP-D2-276):
+    must parse cleanly and register all 5 lifecycle events via antigravity_hooks.py."""
+    name = "agy hooks"
+    adapter = root / "src" / "utils" / "agent_skills" / "antigravity_hooks.py"
+    hooks_file = root / ".agents" / "hooks.json"
+    if not adapter.exists() and not hooks_file.exists():
+        return _result(name, OK, "Antigravity hooks not on this branch")
+    if not hooks_file.exists():
+        return _result(name, WARN, ".agents/hooks.json missing",
+                       "restore or create .agents/hooks.json from git")
+    try:
+        data = json.loads(hooks_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("root must be a JSON object")
+    except (OSError, json.JSONDecodeError, ValueError) as e:
+        return _result(name, FAIL, f".agents/hooks.json unparseable ({e})",
+                       "restore .agents/hooks.json from git")
+    required_events = ("SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop")
+    present_events = set()
+    for val in data.values():
+        if isinstance(val, dict):
+            present_events.update(val.keys())
+    missing = [ev for ev in required_events if ev not in present_events]
+    if "antigravity_hooks.py" not in json.dumps(data):
+        missing.append("antigravity_hooks.py")
+    if missing:
+        return _result(name, FAIL, f"not registered in .agents/hooks.json: {', '.join(missing)}",
+                       "restore .agents/hooks.json from git")
+    return _result(name, OK, "SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop registered via antigravity_hooks.py")
+
+
+_AGY_RULE_MAX_BYTES = 24_000
+
+
+def check_agy_config(root: Path) -> dict:
+    """Antigravity CLI skills and rule overflow config (SIMP-D2-287):
+    verifies .agents/skills.json (.claude/skills) and .agents/rules/agents-overflow*.md."""
+    name = "agy config"
+    if not (root / ".agents").is_dir() and not (root / "src" / "utils" / "agent_skills" / "antigravity_agents.py").is_file():
+        return _result(name, OK, "Antigravity config not on this branch")
+
+    fails, warns, remedies = [], [], []
+    skills_file = root / ".agents" / "skills.json"
+    if not skills_file.is_file():
+        warns.append(".agents/skills.json missing")
+        remedies.append("restore .agents/skills.json from git")
+    else:
+        try:
+            data = json.loads(skills_file.read_text(encoding="utf-8"))
+            entries = data.get("entries") if isinstance(data, dict) else None
+            if not isinstance(entries, list):
+                fails.append(".agents/skills.json invalid structure (expected object with entries list)")
+                remedies.append("restore .agents/skills.json from git")
+            elif not any(isinstance(e, dict) and e.get("path") == ".claude/skills" for e in entries):
+                fails.append(".agents/skills.json missing .claude/skills entry")
+                remedies.append("restore .agents/skills.json from git")
+        except (OSError, json.JSONDecodeError, ValueError) as e:
+            fails.append(f".agents/skills.json unparseable ({e})")
+            remedies.append("restore .agents/skills.json from git")
+
+    agents_md = root / "AGENTS.md"
+    agents_bytes = agents_md.stat().st_size if agents_md.is_file() else 0
+    rules_dir = root / ".agents" / "rules"
+    overflow_files = sorted(rules_dir.glob("agents-overflow*.md")) if rules_dir.is_dir() else []
+    if agents_bytes > _AGY_RULE_MAX_BYTES and not overflow_files:
+        warns.append(f"AGENTS.md exceeds {_AGY_RULE_MAX_BYTES} bytes but .agents/rules/agents-overflow*.md is missing")
+        remedies.append("run: simplex agents sync")
+    for p in overflow_files:
+        size = p.stat().st_size
+        if size == 0 or size > _AGY_RULE_MAX_BYTES:
+            fails.append(f".agents/rules/{p.name} is {'empty' if size == 0 else f'{size} bytes (> {_AGY_RULE_MAX_BYTES})'}")
+            remedies.append("run: simplex agents sync")
+
+    if fails:
+        return _result(name, FAIL, "; ".join(fails + warns), "; ".join(dict.fromkeys(remedies)))
+    if warns:
+        return _result(name, WARN, "; ".join(warns), "; ".join(dict.fromkeys(remedies)))
+    overflow_desc = f"{len(overflow_files)} overflow rule chunk(s)" if overflow_files else "no overflow needed"
+    return _result(name, OK, f".agents/skills.json (.claude/skills); {overflow_desc}")
+
+
+def _tree_upkeep_state(root: Path) -> dict:
+    """The memory tree upkeep's own record (SIMP-D1-147), written by every
+    real memory_tree_backfill.maintain run: {"tree_maintain": {at, summary,
+    error}, "build": {draft, status, ...}}; {} when missing or unreadable."""
+    try:
+        state = json.loads((root / "database" / "memory" / "memory_tree_state.json").read_text(encoding="utf-8"))
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def check_memory_tree(root: Path) -> dict:
-    """The memory tree is built on this machine (SIMP-L3-044 item 3): WARN when
-    memory.db holds active memories and no node beyond the scope roots.
-    Read-only; a missing memory.db is check_memory_db's to report."""
+    """The memory tree on this machine (SIMP-L3-044 item 3, SIMP-D1-147): the
+    weekly memory sweep builds it once memory_tree.TREE_BUILD_READY, files
+    every new memory and reports what waits in unsorted. WARN when it should be built and is not,
+    when memories stay unplaced on a built tree (those of a scope projects.yaml
+    does not register are named, not warned about), or when the last upkeep
+    recorded an error. Read-only; a missing memory.db is check_memory_db's."""
     name = "memory tree"
     from memory import memory_tree
-    status = memory_tree.tree_status(root / "database" / "memory" / "memory.db")
+    # The combined file when there is one, and every store of the split layout (SIMP-D1-180).
+    old = root / "database" / "memory" / "memory.db"
+    status = memory_tree.tree_status(([old] if old.exists() else []) + [p for _, p in _split_stores(root)])
     if not status["success"]:
         return _result(name, WARN, f"unreadable ({status['error']})", "restore from simplex backup")
     if not status["exists"]:
         return _result(name, OK, "no memory.db yet")
     if not status["active"]:
-        return _result(name, OK, "no memories yet (the tree grows through memory_write --path)")
+        return _result(name, OK, "no memories yet (each new memory is filed when it is written)")
     if not status["built"]:
-        return _result(name, WARN, f"{status['active']} active memories have no place in the memory tree",
-                       "build it: simplex memory tree draft, review the draft file, then "
-                       "simplex memory tree apply <file> (CLAUDE.md, Memory tree)")
-    return _result(name, OK, f"{status['nodes']} node(s), {status['placed']} of {status['active']} "
-                             "active memories placed")
+        if not memory_tree.TREE_BUILD_READY:
+            return _result(name, OK, "not built yet: the first build is switched off (memory_tree."
+                                     "TREE_BUILD_READY); the weekly memory sweep builds it once it is on")
+        return _result(name, WARN, "not built yet",
+                       "the weekly memory sweep builds it; to build now: simplex memory tree maintain")
+    tree_state = _tree_upkeep_state(root)
+    build = tree_state.get("build") if isinstance(tree_state.get("build"), dict) else {}
+    upkeep = tree_state.get("tree_maintain") if isinstance(tree_state.get("tree_maintain"), dict) else {}
+    if build.get("status") == "in_progress":
+        return _result(name, WARN, f"first build incomplete ({status['nodes']} node(s) so far, draft "
+                                   f"{build.get('draft')})" + (f": {upkeep['error']}" if upkeep.get("error") else ""),
+                       "the weekly memory sweep finishes it from that draft; to finish now: "
+                       "simplex memory tree maintain")
+    last = str(upkeep.get("at") or "")[:10] or "never"
+    detail = (f"{status['nodes']} node(s), {status['placed']} of {status['active']} active memories placed, "
+              f"{status['unsorted']} in unsorted, last upkeep {last}")
+    # A memory of a scope projects.yaml no longer registers cannot be filed:
+    # reported, never warned about (SIMP-D1-147).
+    # 'you' and 'simplex_mind' since SIMP-D1-180; 'global' in a file no writer has opened since (pre-v8).
+    known = {"simplex_mind", "you", "global"} | {p["name"] for p in _root_projects(root)}
+    unregistered = {s: n for s, n in status["unplaced_scopes"].items() if s not in known}
+    if unregistered:
+        detail += (f"; {sum(unregistered.values())} in unregistered scope(s) {', '.join(sorted(unregistered))} "
+                   "(not in projects.yaml): not filed")
+    unplaced = status["active"] - status["placed"] - sum(unregistered.values())
+    error = upkeep.get("error")
+    if not unplaced and not error:
+        return _result(name, OK, detail)
+    remedy = []
+    if unplaced:
+        remedy.append(f"{unplaced} unplaced: the weekly memory sweep files them; to file now: "
+                      "simplex memory tree maintain")
+    if error:
+        remedy.append(f"the last upkeep failed ({error}): see logs/memory_sweep.log, then "
+                      "simplex memory tree maintain")
+    return _result(name, WARN, detail, "; ".join(remedy))
 
 
 def check_branch_mapping(root: Path) -> dict:
@@ -1004,9 +1678,11 @@ def check_branch_mapping(root: Path) -> dict:
 def check_closure_guard(root: Path) -> dict:
     """Closure guard health (SIMP-D2-063): guard constants importable and the
     ticket DBs carry the current schema — origin (v2), user_facing (v3),
-    merged_into (v4, SIMP-D2-155: findings, groups, merge) and the
+    merged_into (v4, SIMP-D2-155: findings, groups, merge), the
     'consideration' type in the tickets CHECK (v5, SIMP-D2-157 — no new
-    column, so it is read from the table's DDL). A DB on an older
+    column, so it is read from the table's DDL), size (v6, SIMP-D1-200:
+    the size track of delegated work) and fast_base (v7, SIMP-D1-208: the
+    commit a fast build is unchecked since). A DB on an older
     level is not a failure — it migrates on its next ticket_db connection —
     but it is worth seeing, since the guard can't protect rows it can't see."""
     try:
@@ -1032,13 +1708,13 @@ def check_closure_guard(root: Path) -> dict:
             cols = {r[1] for r in _count_ro_all(db, "PRAGMA table_info(tickets)")}
             ddl = _count_ro_all(db, "SELECT sql FROM sqlite_master "
                                     "WHERE type='table' AND name='tickets'")
-            current = ({"origin", "user_facing", "merged_into"} <= cols
+            current = ({"origin", "user_facing", "merged_into", "size", "fast_base"} <= cols
                        and "'consideration'" in ((ddl[0][0] if ddl else '') or ''))
             (v2 if current else v1).append(name)
         except sqlite3.Error:
             v1.append(f"{name} (unreadable)")
-    detail = (f"v5 schema (origin, user_facing/checklist, findings/groups/merged, "
-              f"consideration type): {', '.join(v2) or 'none'}")
+    detail = (f"v7 schema (origin, user_facing/checklist, findings/groups/merged, "
+              f"consideration type, size, fast_base): {', '.join(v2) or 'none'}")
     if v1:
         return _result("closure-guard", WARN,
                        f"{detail}; awaiting migration: {', '.join(v1)}",
@@ -1047,7 +1723,7 @@ def check_closure_guard(root: Path) -> dict:
 
 
 def _count_ro_all(db_path: Path, query: str):
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         return con.execute(query).fetchall()
     finally:
@@ -1126,41 +1802,6 @@ def _version_tuple(text: str):
     return tuple(int(part) for part in m.group(0).split(".")) if m else None
 
 
-def _installed_claude_version():
-    """What `claude --version` prints; None when the CLI is not on PATH, '' when
-    it is but did not answer in time. Never raises."""
-    exe = shutil.which("claude")
-    if not exe:
-        return None
-    try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
-        return (out.stdout or "").strip()
-    except Exception:
-        return ""
-
-
-def check_claude_code_version(root: Path) -> dict:
-    """Compatibility stamp (SIMP-D2-148): the hooks and the ingester lean on
-    Claude Code internals that were last audited at CLAUDE_CODE_VERIFIED_VERSION.
-    A newer CLI is a WARN — it may have moved them; an absent CLI is information."""
-    verified = CLAUDE_CODE_VERIFIED_VERSION
-    raw = _installed_claude_version()
-    if raw is None:
-        return _result("claude code", OK, f"verified against {verified}; installed: claude CLI not on PATH")
-    installed = _version_tuple(raw)
-    if installed is None:
-        return _result("claude code", OK,
-                       f"verified against {verified}; installed: unknown (claude --version gave no version)")
-    shown = ".".join(str(part) for part in installed)
-    if installed > _version_tuple(verified):
-        return _result("claude code", WARN,
-                       f"verified against {verified}, installed {shown} — newer than the last compatibility audit",
-                       "re-run the compatibility audit (ticket SIMP-D2-148: hook payloads, transcript record "
-                       "shapes, project-folder naming), then bump CLAUDE_CODE_VERIFIED_VERSION in "
-                       "src/utils/agent_skills/_common.py")
-    return _result("claude code", OK, f"verified against {verified}, installed {shown}")
-
-
 def check_local_ci(root: Path) -> dict:
     """simplex ci posts this machine's result as a GitHub commit status (SIMP-L3-059).
     Without a gh login it cannot: a WARN, never a failure — a CI runner has no login."""
@@ -1175,22 +1816,48 @@ def check_local_ci(root: Path) -> dict:
                    "gh not found / not logged in — simplex ci cannot report; run: gh auth login", problem)
 
 
+def check_pixelbrowse(root: Path) -> dict:
+    """The pixelbrowse skill's tools (SIMP-L3-083): pixelshot and a browser. Optional,
+    so a machine without them gets INFO, never a warning."""
+    try:
+        from . import pixelbrowse
+    except ImportError:
+        import pixelbrowse
+    ready, detail = pixelbrowse.status()
+    return _result("pixelbrowse", OK if ready else INFO, detail)
+
+
+def check_hermes(root: Path) -> list:
+    """Optional Hermes CLI runtime wiring (SIMP-D1-319): OK when not wired, else
+    hermes hooks, hermes relay, hermes settings, hermes plugin, hermes widget."""
+    try:
+        from .hermes_bridge import doctor_checks
+    except ImportError:
+        from hermes_bridge import doctor_checks
+    return doctor_checks.check_hermes(sys.modules[__name__], root)
+
+
 CHECKS = [
     check_onboarding,
     check_projects_yaml,
+    check_instruction_files,
     check_ticket_dbs,
     check_closure_guard,
     check_memory_db,
+    check_memory_split_leftovers,
+    check_memory_ids,
     check_conversation_db,
     check_ingest_discovery,
     check_ingest_freshness,
-    check_subconscious,
-    check_subconscious_audit,
     check_memory_sweep,
+    check_file_sweep,
+    check_repo_consistency,
+    check_file_index,
     check_venv,
     check_hooks,
+    check_rule_index,
     check_hook_events,
-    check_claude_code_version,
+    check_tab_project,
     check_local_ci,
     check_db_integrity,
     check_git_identity,
@@ -1207,22 +1874,33 @@ CHECKS = [
     check_statusline,
     check_memory_tree,
     check_project_repos,
+    check_project_db_git,
     check_master_develop_only,
+    check_pixelbrowse,
+    check_agy_statusline,
+    check_agy_hooks,
+    check_agy_config,
+    check_hermes,
 ]
 
 
-def run_checks(root: Path = REPO_ROOT) -> list:
+def run_checks(root: Path = REPO_ROOT, skip=()) -> list:
+    """Every check in CHECKS but those in `skip` (check functions): the Stop hook
+    doctor_stop.py leaves out check_local_ci, the one check that calls the network."""
     results = []
     for check in CHECKS:
+        if check in skip:
+            continue
         try:
-            results.append(check(root))
+            found = check(root)
+            results.extend(found if isinstance(found, list) else [found])   # a check may give one result per file
         except Exception as e:  # a crashing check is itself a finding, never a silent skip
             results.append(_result(check.__name__.replace("check_", ""), FAIL,
                                    f"check crashed ({type(e).__name__}: {e})", "report this as a doctor bug"))
     return results
 
 
-LABELS = {OK: "[ OK ]", WARN: "[WARN]", FAIL: "[FAIL]"}
+LABELS = {OK: "[ OK ]", WARN: "[WARN]", FAIL: "[FAIL]", INFO: "[INFO]"}
 
 
 def main() -> int:

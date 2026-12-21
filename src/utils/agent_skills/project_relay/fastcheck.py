@@ -2,14 +2,20 @@
 Tool: Fast hook checks (project layer spec 5.1, SIMP-D2-177, memory #575)
 Purpose: What the hooks registered on every tool call (the relay) or on every
          MCP call (the ticket gate, evidence capture) read before anything heavy
-         loads: this session's SessionStart stamp, straight from hooks.db, and
-         whether an MCP tool can be an edit.
+         loads: this session's SessionStart stamp, straight from hooks.db,
+         this Claude Code process's record (SIMP-D2-211), a Hermes session's
+         own project record (SIMP-D1-260), and whether an MCP tool can be an
+         edit.
 
 Only os at import time, so the relay's inert path stays a bare start-up:
-sqlite3, json (only when a stamp names a project) and generated.py (json,
-pathlib) load inside the calls that need them. The path, table and key are the ones
-memory/hook_state.py writes (DB_PATH, hook_session_state, SESSION_HOOK); the
-tests write the stamp through hook_state and read it back here.
+sqlite3, json (only when a stamp, a process record or a Hermes record must be
+parsed) and generated.py (json, pathlib) load inside the calls that need them.
+The path, tables and keys are the ones memory/hook_state.py writes (DB_PATH,
+hook_session_state, SESSION_HOOK, PROCESS_HOOK, HERMES_PROJECT_HOOK); the tests
+write through hook_state and read back here, and pin each mirror below
+(claude_pid, process_key, process_record_from_text, hermes_env_session,
+hermes_state_from_text, hermes_project, hermes_answer, stamp_project_from_text)
+to hook_state's answer.
 """
 
 import os
@@ -19,12 +25,224 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
 HOOKS_DB = os.path.join(_REPO_ROOT, "database", "hooks.db")      # hook_state.DB_PATH
 STAMP_HOOK = "session"                                           # hook_state.SESSION_HOOK
+PROCESS_HOOK = "process"                                         # hook_state.PROCESS_HOOK
+_PROCESS_KEYS = ("current", "pending")                           # hook_state._PROCESS_KEYS
+HERMES_PROJECT_HOOK = "hermes_project"                           # hook_state.HERMES_PROJECT_HOOK
+HERMES_FOLLOW_HOPS = 5                                           # hook_state.HERMES_FOLLOW_HOPS
 _SESSION_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+_DIGITS = frozenset("0123456789")
 
 
 def clean_session(value) -> str:
     """The hooks' session id spelling (re.sub(r"[^A-Za-z0-9_-]", "_", ...)[:64]), without re."""
     return "".join(c if c in _SESSION_CHARS else "_" for c in str(value))[:64]
+
+
+def claude_pid():
+    """hook_state.claude_pid without re: CLAUDE_PID stripped, 1 to 10 ASCII
+    digits and not all zeros, else None."""
+    value = os.environ.get("CLAUDE_PID", "").strip()
+    if 1 <= len(value) <= 10 and all(c in _DIGITS for c in value) and value.strip("0"):
+        return value
+    return None
+
+
+def process_key(session_id):
+    """hook_state.process_key without re: claude_pid(), except None when
+    CLAUDE_CODE_SESSION_ID is set and names another session than `session_id`."""
+    pid = claude_pid()
+    if pid is None:
+        return None
+    own = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if own and clean_session(own) != clean_session(session_id or ""):
+        return None
+    return pid
+
+
+def process_record_from_text(text):
+    """hook_state.process_record_from_text: ("unreadable", {}) for text that is
+    not a JSON object, else ("ok", the `current` and `pending` string values)."""
+    import json
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return "unreadable", {}
+    if not isinstance(data, dict):
+        return "unreadable", {}
+    return "ok", {k: data[k] for k in _PROCESS_KEYS if isinstance(data.get(k), str)}
+
+
+def _process_row(pid):
+    """The stored text of process `pid`'s record, or None (no pid, no hooks.db,
+    no row). Raises when hooks.db exists but cannot be read."""
+    if not pid or not os.path.isfile(HOOKS_DB):
+        return None
+    import sqlite3
+    conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
+    try:
+        row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                           ("pid-" + str(pid), PROCESS_HOOK)).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
+def process_record(pid):
+    """The record of Claude Code process `pid`, read-only, shaped as
+    hook_state.read_process_record shapes it: ("none", {}) with no row,
+    ("unreadable", {}) for a row that is not a JSON object, ("ok", record).
+    Raises when hooks.db exists but cannot be read (as the stamp read does);
+    each caller decides what that means."""
+    text = _process_row(pid)
+    if text is None:
+        return "none", {}
+    return process_record_from_text(text)
+
+
+def process_record_may_name(pid) -> bool:
+    """False only when process `pid` has no row, or one whose text plainly
+    names no project ({}, {"current": ""}, {"current": "", "pending": ""});
+    any other text counts as "could name one". Read without json. Raises when
+    hooks.db exists but cannot be read."""
+    text = _process_row(pid)
+    if text is None:
+        return False
+    compact = "".join(str(text).split())
+    for empty in ('"current":""', '"pending":""'):
+        compact = compact.replace(empty, "")
+    return not all(c in "{}," for c in compact)
+
+
+def hermes_env_session():
+    """hook_state.hermes_session_id without re: HERMES_SESSION_ID stripped and
+    spelt the hooks' way, None when it is unset or empty, and None whenever
+    CLAUDE_PID or CLAUDE_CODE_SESSION_ID is set (a Claude Code process)."""
+    if os.environ.get("CLAUDE_PID") or os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        return None
+    return clean_session((os.environ.get("HERMES_SESSION_ID") or "").strip()) or None
+
+
+def hermes_state_from_text(text):
+    """hook_state.hermes_state_from_text: ("project", name), ("follow", parent
+    id spelt the hooks' way), or None for a row of neither shape."""
+    import json
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or (("project" in data) == ("follow" in data)):
+        return None
+    if "project" in data:
+        return ("project", data["project"]) if isinstance(data["project"], str) else None
+    parent = data["follow"]
+    parent = clean_session(parent) if isinstance(parent, str) else ""
+    return ("follow", parent) if parent else None
+
+
+def _hermes_text(conn, sid):
+    row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                       (sid, HERMES_PROJECT_HOOK)).fetchone()
+    return row[0] if row else None
+
+
+def is_hermes_session(session_id) -> bool:
+    """The resolver's rule for a given session id (SIMP-D1-260): True when this
+    process is a Hermes one (hermes_env_session) or hooks.db holds a
+    hermes_project row for `session_id`, whatever its content. Read-only;
+    False with no hooks.db or on any error, so a broken hooks.db never makes a
+    Claude Code session a Hermes one. Never raises."""
+    try:
+        if hermes_env_session() is not None:
+            return True
+        sid = clean_session(session_id or "")
+        if not sid or not os.path.isfile(HOOKS_DB):
+            return False
+        import sqlite3
+        conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
+        try:
+            return _hermes_text(conn, sid) is not None
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def _hermes_chain(conn, sid):
+    """hook_state._hermes_chain: ("ok", name or ""), ("none", the session in
+    the chain with no row), or ("unreadable", "")."""
+    seen = set()
+    for _ in range(HERMES_FOLLOW_HOPS + 1):
+        if sid in seen:
+            return "unreadable", ""
+        seen.add(sid)
+        text = _hermes_text(conn, sid)
+        if text is None:
+            return "none", sid
+        parsed = hermes_state_from_text(text)
+        if parsed is None:
+            return "unreadable", ""
+        kind, value = parsed
+        if kind == "project":
+            return "ok", value
+        sid = value
+    return "unreadable", ""
+
+
+def stamp_project_from_text(text):
+    """hook_state.stamp_project_from_text: the name, "" for a stamp naming
+    none, None for text that is not a JSON object."""
+    import json
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    project = data.get("project")
+    return project if isinstance(project, str) and project else ""
+
+
+def _hermes_read(session_id, stamp_fallback: bool):
+    try:
+        sid = clean_session(session_id or "")
+        if not sid:
+            return "none", ""
+        if not os.path.isfile(HOOKS_DB):
+            return "unreadable", ""
+        import sqlite3
+        conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
+        try:
+            status, value = _hermes_chain(conn, sid)
+            if status != "none":
+                return status, value
+            if not stamp_fallback:
+                return "none", ""
+            row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                               (value, STAMP_HOOK)).fetchone()
+        finally:
+            conn.close()
+        stamped = stamp_project_from_text(row[0]) if row else None
+        return ("none", "") if stamped is None else ("stamp", stamped)
+    except Exception:
+        return "unreadable", ""
+
+
+def hermes_project(session_id):
+    """hook_state.read_hermes_project, read-only: ("ok", name or ""), a `follow`
+    row answered by its parent's record up to HERMES_FOLLOW_HOPS links;
+    ("none", "") when the session or a parent it follows has no row;
+    ("unreadable", "") with no hooks.db, a row of neither shape, a loop, a sixth
+    link or any error. Never raises."""
+    return _hermes_read(session_id, stamp_fallback=False)
+
+
+def hermes_answer(session_id):
+    """hook_state.read_hermes_answer, read-only: the record's ("ok", name or
+    ""); with no record, the SessionStart stamp of the session that lacks one
+    ("stamp", name or ""); no record and no stamp ("none", ""); ("unreadable",
+    "") as hermes_project. What the relay and the agent guard decide a Hermes
+    session's project from. Never raises."""
+    return _hermes_read(session_id, stamp_fallback=True)
 
 
 def sqlite_uri(path: str) -> str:
@@ -43,7 +261,7 @@ def stamp_state(session_id: str):
     if not os.path.isfile(HOOKS_DB):
         return None
     import sqlite3
-    conn = sqlite3.connect(sqlite_uri(HOOKS_DB), uri=True)
+    conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
     try:
         row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
                            (session_id, STAMP_HOOK)).fetchone()

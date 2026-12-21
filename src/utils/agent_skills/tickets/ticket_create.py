@@ -17,6 +17,8 @@ Usage:
         --split-from PROJ-L1-001 --title "..."    # an ENTIRELY NEW bug found while working 001
     python src/utils/agent_skills/tickets/ticket_create.py --type consideration \
         --subject placeholder-mobs --title "..."  # seen on placeholder content; not worked until it is replaced
+    python src/utils/agent_skills/tickets/ticket_create.py --type task --size M --title "..."
+    python src/utils/agent_skills/tickets/ticket_create.py --type feature --fast 3f9c2ab --title "..."
 
 Output:
     OK PROJ-001 created
@@ -27,7 +29,7 @@ import argparse
 import sys
 
 from ticket_db import (create_ticket, find_similar_tickets, consideration_subject_error,
-                       VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS)
+                       VALID_TYPES, VALID_PRIORITIES, VALID_ORIGINS, VALID_SIZES)
 try:
     from .._common import cli_finish
 except ImportError:
@@ -68,6 +70,13 @@ def main():
                              'placeholder content it depends on, e.g. placeholder-mobs.')
     parser.add_argument('--epic', default=None,
                         help='ID of the ticket in the same DB that acts as this one\'s epic.')
+    parser.add_argument('--size', default=None, type=str.upper, choices=VALID_SIZES,
+                        help='size track for delegated work (S small, M normal, L large); '
+                             'picks the agent variants (SIMP-D1-200)')
+    parser.add_argument('--fast', default=None, metavar='SHA',
+                        help='fast mark (SIMP-D1-208): the commit this fast build\'s unchecked '
+                             'code starts from (7 to 40 hex characters). While it is set, '
+                             'done is denied and size S is refused.')
     parser.add_argument('--target', default=None,
                         help='Target project (routes to that project\'s ticket DB). '
                              'Defaults to active project in projects.yaml.')
@@ -125,6 +134,8 @@ def main():
         user_facing=args.user_facing,
         subject=args.subject,
         epic=args.epic,
+        size=args.size,
+        fast=args.fast,
     )
     if result.get('inherited'):
         print(f"NOTE inherited from {parent}: "

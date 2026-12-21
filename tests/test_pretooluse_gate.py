@@ -535,3 +535,206 @@ def test_the_fast_check_finds_the_stamp_hook_state_writes(tmp_path, monkeypatch)
         return json.dumps({"session_id": "tie-1", "tool_name": tool, "tool_input": {}}).encode()
     assert pretooluse_gate.fast_not_an_edit(payload("mcp__Foo__write_thing")) is False
     assert pretooluse_gate.fast_not_an_edit(payload("mcp__Foo__read_thing")) is True
+
+
+# ── SIMP-D2-207: the talk and careful-list warnings, the brain-edit flag ───────
+
+HOOK_CMD = ('case "$(uname -s)" in MINGW*) "$P" "${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/%s" ;; '
+            '*) "$P" "${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/%s" ;; esac')
+
+
+def _brain(env, settings=True, db="sized-column"):
+    """The fenced brain root: a fixture settings.json registering two hook
+    scripts (when `settings`), and its own tickets.db (`db`: "sized-column",
+    "no-size-column" or None for none)."""
+    root = env.tmp / "brainroot"
+    if settings:
+        (root / ".claude").mkdir(parents=True, exist_ok=True)
+        hooks = {"hooks": {"Stop": [{"matcher": "", "hooks": [{"command": HOOK_CMD % (("doctor_stop.py",) * 2)}]}],
+                           "PreToolUse": [{"matcher": "Edit", "hooks": [
+                               {"command": HOOK_CMD % (("tickets/pretooluse_gate.py",) * 2)}]}]}}
+        (root / ".claude" / "settings.json").write_text(json.dumps(hooks), encoding="utf-8")
+    if db:
+        (root / "database").mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(root / "database" / "tickets.db")
+        size = ", size TEXT" if db == "sized-column" else ""
+        con.execute(f"CREATE TABLE tickets (id TEXT, status TEXT, created_at TEXT, updated_at TEXT{size})")
+        con.commit()
+        con.close()
+    return root
+
+
+def _brain_ticket(root, status="in_progress", size=None, updated_at=None):
+    con = sqlite3.connect(root / "database" / "tickets.db")
+    con.execute("INSERT INTO tickets (id, status, created_at, updated_at, size) VALUES (?, ?, ?, ?, ?)",
+                ("SIMP-T9-001", status, _ago(days=3), updated_at or _now(), size))
+    con.commit()
+    con.close()
+
+
+def _set_mode(session_id, mode, set_at="2026-11-16 10:00:00"):
+    hook_state.set_state(hook_state.MODE_HOOK, session_id, {"mode": mode, "set_at": set_at})
+
+
+def _mode_rows(tmp):
+    con = sqlite3.connect(tmp / "hooks.db")
+    rows = con.execute("SELECT outcome, reason FROM hook_events WHERE hook='ticket_gate' "
+                       "AND check_name='mode' ORDER BY id").fetchall()
+    con.close()
+    return rows
+
+
+CAREFUL = "[mode: {} is on the careful list - size the ticket, or the user types quick]"
+TALK = "[mode: talk - this edit is outside talk mode]"
+GATE_WARNING = "[ticket-gate: no ticket created or touched this session — demanded one before this edit]"
+
+
+def test_talk_warns_once_per_time_it_was_typed(ticket_gate_env):
+    _insert(ticket_gate_env.tickets_db, "open", _now())               # the ticket gate itself is quiet
+    _set_mode("tk1", "talk")
+    rc, out = ticket_gate_env.run("tk1")
+    assert rc == 0 and out["systemMessage"] == TALK
+    assert out["hookSpecificOutput"] == {"hookEventName": "PreToolUse",
+                                         "additionalContext": pretooluse_gate.TALK_CONTEXT}
+    assert ticket_gate_env.run("tk1") == (0, None)                    # once
+    _set_mode("tk1", "talk", set_at="2026-11-16 12:00:00")            # talk typed again
+    rc, out = ticket_gate_env.run("tk1")
+    assert out["systemMessage"] == TALK
+    assert _mode_rows(ticket_gate_env.tmp) == [("fired", "talk-edit")] * 2
+    assert ("skipped", "session-ticket-exists") in _events(ticket_gate_env.tmp)
+
+
+def test_talk_is_silent_outside_managed_paths(ticket_gate_env):
+    _set_mode("tk2", "talk")
+    rc, out = ticket_gate_env.run("tk2", file_path=ticket_gate_env.tmp / "scratch" / "plan.md")
+    assert rc == 0 and out is None
+    assert _events(ticket_gate_env.tmp) == [("skipped", "outside-managed-paths")]
+
+
+@pytest.mark.parametrize("mode", ["careful", "quick", "debug"])
+def test_no_talk_warning_in_another_mode(ticket_gate_env, mode):
+    _insert(ticket_gate_env.tickets_db, "open", _now())
+    _set_mode("tk3", mode)
+    assert ticket_gate_env.run("tk3") == (0, None)
+
+
+def test_talk_and_the_ticket_gate_warning_leave_as_one_object(ticket_gate_env):
+    _set_mode("tk4", "talk")
+    rc, out = ticket_gate_env.run("tk4")
+    assert out["systemMessage"] == TALK + " " + GATE_WARNING
+    assert out["hookSpecificOutput"]["additionalContext"] == (pretooluse_gate.TALK_CONTEXT + "\n"
+                                                              + pretooluse_gate.DEMAND)
+    assert "permissionDecision" not in json.dumps(out)
+    assert ("fired", "no-session-ticket") in _events(ticket_gate_env.tmp)
+
+
+@pytest.mark.parametrize("rel, name", [("src/utils/agent_skills/doctor_stop.py", "doctor_stop.py"),
+                                       ("src/utils/agent_skills/tickets/pretooluse_gate.py",
+                                        "tickets/pretooluse_gate.py"),
+                                       (".claude/settings.json", ".claude/settings.json"),
+                                       ("src/utils/agent_skills/tickets/ticket_db.py", "tickets/ticket_db.py")])
+def test_a_careful_list_file_with_no_sized_ticket_warns_once(ticket_gate_env, rel, name):
+    root = _brain(ticket_gate_env)
+    _insert(ticket_gate_env.tickets_db, "open", _now())
+    rc, out = ticket_gate_env.run("cl1", file_path=root / rel)
+    assert rc == 0 and out["systemMessage"] == CAREFUL.format(name)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ctx.startswith(f"<mode> {name} is a hook, a guard or the closure guard's file:")
+    assert ctx.endswith("This warning fires once per session. </mode>") and "\n" not in ctx
+    assert ticket_gate_env.run("cl1", file_path=root / rel) == (0, None)          # once per session
+    assert _mode_rows(ticket_gate_env.tmp) == [("fired", f"careful-list:{name}")]
+
+
+def test_a_script_settings_json_does_not_name_is_not_on_the_list(ticket_gate_env):
+    root = _brain(ticket_gate_env)
+    skills = root / "src" / "utils" / "agent_skills"
+    _insert(ticket_gate_env.tickets_db, "open", _now())
+    assert ticket_gate_env.run("cl2", file_path=skills / "push_guard.py") == (0, None)
+    assert (skills / "push_guard.py").resolve() not in pretooluse_gate.careful_list()
+    assert (skills / "doctor_stop.py").resolve() in pretooluse_gate.careful_list()     # positive control
+
+
+def test_without_settings_json_the_list_is_its_two_fixed_files(ticket_gate_env):
+    root = _brain(ticket_gate_env, settings=False)
+    assert pretooluse_gate.careful_list() == {(root / ".claude" / "settings.json").resolve(),
+                                              (root / "src/utils/agent_skills/tickets/ticket_db.py").resolve()}
+
+
+def test_the_real_settings_list_holds_every_registered_hook():
+    """Read from the committed settings.json: no hook name is hard-coded in the gate."""
+    import unittest.mock
+    with unittest.mock.patch.object(pretooluse_gate, "_REPO_ROOT", ROOT):
+        names = {p.name for p in pretooluse_gate.careful_list()}
+    assert {"protocol_gate.py", "pretooluse_gate.py", "doctor_stop.py", "rm_guard.py", "claude_code.py",
+            "settings.json", "ticket_db.py"} <= names
+    assert "python.exe" not in names
+
+
+def test_a_sized_brain_ticket_touched_this_session_silences_it(ticket_gate_env):
+    """The routed database is alpha's; the size is read from the brain's own."""
+    root = _brain(ticket_gate_env)
+    _insert(ticket_gate_env.tickets_db, "open", _now())
+    _brain_ticket(root, size="M")
+    assert ticket_gate_env.run("cl3", file_path=root / ".claude" / "settings.json") == (0, None)
+    assert _mode_rows(ticket_gate_env.tmp) == []
+
+
+@pytest.mark.parametrize("status, size, updated", [("in_progress", None, None), ("in_progress", "", None),
+                                                   ("done", "M", None),                      # closed
+                                                   ("open", "M", "2020-01-01 00:00:00")])   # untouched backlog
+def test_a_ticket_that_does_not_count_leaves_the_warning(ticket_gate_env, status, size, updated):
+    root = _brain(ticket_gate_env)
+    _insert(ticket_gate_env.tickets_db, "open", _now())
+    _brain_ticket(root, status=status, size=size, updated_at=updated)
+    rc, out = ticket_gate_env.run("cl4", file_path=root / ".claude" / "settings.json")
+    assert out["systemMessage"] == CAREFUL.format(".claude/settings.json")
+
+
+def test_a_typed_quick_silences_it(ticket_gate_env):
+    root = _brain(ticket_gate_env)
+    _insert(ticket_gate_env.tickets_db, "open", _now())
+    _set_mode("cl5", "quick")
+    assert ticket_gate_env.run("cl5", file_path=root / ".claude" / "settings.json") == (0, None)
+
+
+@pytest.mark.parametrize("db, row", [(None, ("degraded", "OperationalError")),
+                                     ("no-size-column", ("skipped", "no-size-column"))])   # an old database
+def test_an_unreadable_brain_database_gives_no_warning_and_leaves_the_ticket_gate(ticket_gate_env, db, row):
+    root = _brain(ticket_gate_env, db=db)
+    rc, out = ticket_gate_env.run("cl6", file_path=root / ".claude" / "settings.json")
+    assert rc == 0
+    assert out == {"systemMessage": GATE_WARNING,
+                   "hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                          "additionalContext": pretooluse_gate.DEMAND}}
+    ticket_gate_env.run("cl6", file_path=root / ".claude" / "settings.json")
+    assert _mode_rows(ticket_gate_env.tmp) == [row]                                # logged once
+    assert [e for e in _events(ticket_gate_env.tmp) if e != row] == [   # the invocation rows, as before
+        ("fired", "no-session-ticket"), ("skipped", "already-warned")]
+
+
+def test_careful_and_talk_and_the_ticket_gate_together(ticket_gate_env):
+    root = _brain(ticket_gate_env)
+    _set_mode("cl7", "talk")
+    rc, out = ticket_gate_env.run("cl7", file_path=root / ".claude" / "settings.json")
+    assert out["systemMessage"] == " ".join([TALK, CAREFUL.format(".claude/settings.json"), GATE_WARNING])
+    lines = out["hookSpecificOutput"]["additionalContext"].split("\n")
+    assert lines[0] == pretooluse_gate.TALK_CONTEXT and lines[1].startswith("<mode> .claude/settings.json")
+    assert "\n".join(lines[2:]) == pretooluse_gate.DEMAND
+    assert "permissionDecision" not in json.dumps(out)
+
+
+def test_the_brain_edit_flag_is_set_for_a_brain_file_only(ticket_gate_env):
+    root = _brain(ticket_gate_env)
+    _insert(ticket_gate_env.tickets_db, "open", _now())
+    ticket_gate_env.run("be1")                                                          # a project file
+    ticket_gate_env.run("be1", file_path=root / ".work" / "SIMP-T9-001" / "brief.md")   # brain scratch
+    assert hook_state.get_state(hook_state.BRAIN_EDIT_HOOK, "be1") is None
+    ticket_gate_env.run("be1", file_path=root / "src" / "utils" / "agent_skills" / "push_guard.py")
+    assert len(hook_state.get_state(hook_state.BRAIN_EDIT_HOOK, "be1")["edited_at"]) == 19
+    hook_state.set_state(hook_state.BRAIN_EDIT_HOOK, "be1", {"edited_at": "2026-11-16 09:00:00"})
+    ticket_gate_env.run("be1", file_path=root / "README.md")                            # already set: kept
+    assert hook_state.get_state(hook_state.BRAIN_EDIT_HOOK, "be1") == {"edited_at": "2026-11-16 09:00:00"}
+    hook_state.set_state(hook_state.BRAIN_EDIT_HOOK, "be1", {})                         # doctor ran
+    ticket_gate_env.run("be1", file_path=root / "README.md")
+    assert hook_state.get_state(hook_state.BRAIN_EDIT_HOOK, "be1")["edited_at"]
+    assert _mode_rows(ticket_gate_env.tmp) == []

@@ -281,7 +281,15 @@ def test_deny_output_and_log(env):
     for words in ("own venv", "uv run --no-project --with", "requirements.txt",
                   "simplex doctor", "by hand in a terminal"):
         assert words in hso["permissionDecisionReason"]
+    assert f"`{pip_guard.BRAIN_INSTALL}`" in hso["permissionDecisionReason"]
     assert _events() == [("fired", "brain-dir")]
+
+
+def test_the_deny_text_names_the_command_doctor_names_and_the_guard_lets_it_run(env):
+    """SIMP-L3-010: one install command for both requirement files, kept in step with the digest's."""
+    from memory import session_digest
+    assert pip_guard.BRAIN_INSTALL == session_digest.venv_install_command()
+    assert env.evaluate(pip_guard.BRAIN_INSTALL, "B")[:2] == ("skip", "brain-setup")
 
 
 def test_deny_cuts_the_segment_to_80_characters(env):
@@ -374,9 +382,9 @@ def test_doctor_requires_the_registration(tmp_path):
     import doctor
     root = tmp_path / "brainroot"
     (root / ".claude").mkdir(parents=True)
-    names = ("session_digest.py subconscious_recall.py protocol_gate.py conversation_ingest.py "
+    names = ("session_digest.py protocol_gate.py conversation_ingest.py "
              "pretooluse_gate.py push_guard.py memory_recall.py evidence_capture.py "
-             "verification_stop.py agent_guard.py")
+             "verification_stop.py agent_guard.py rm_guard.py doctor_stop.py private_data_guard.py rule_guard.py")
     settings = root / ".claude" / "settings.json"
     settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": names}]}]}}), encoding="utf-8")
     res = doctor.check_hooks(root)

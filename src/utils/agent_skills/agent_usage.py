@@ -36,6 +36,10 @@ try:
 except ImportError:
     from memory import hook_state
     from conversation import conversation_db
+try:
+    from ._common import connect_db
+except ImportError:
+    from _common import connect_db
 
 COST_DEFAULT_DAYS = 7
 
@@ -44,7 +48,7 @@ def _rows(db_path, sql: str, params=()) -> list:
     """Rows of a read-only query; an absent database or table is an empty result."""
     if not Path(db_path).exists():
         return []
-    con = sqlite3.connect(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{Path(db_path).as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         return [dict(r) for r in con.execute(sql, params)]
@@ -76,13 +80,13 @@ def format_launches(rows: list, days: int) -> str:
     if not rows:
         lines.append("(none recorded: the agent guard logs a launch when it sees one)")
         return "\n".join(lines)
-    lines.append(f"{'time (UTC)':<17} {'type':<22} {'ticket':<14} {'model/effort':<13} "
+    lines.append(f"{'time (UTC)':<17} {'type':<34} {'ticket':<14} {'model/effort':<13} "
                  f"{'outcome':<9} reason")
     for r in rows:
         setting = f"{r['model'] or '-'}/{r['effort'] or '-'}"
         named = (r["ticket"] or "-").split(",")
         ticket = named[0] + (f" +{len(named) - 1}" if len(named) > 1 else "")
-        lines.append(f"{(r['created_at'] or '')[:16]:<17} {r['agent_type'][:22]:<22} "
+        lines.append(f"{(r['created_at'] or '')[:16]:<17} {r['agent_type'][:34]:<34} "
                      f"{ticket:<14} {setting:<13} {r['outcome']:<9} {r['reason'] or ''}")
     counts = {}
     for r in rows:
@@ -119,7 +123,7 @@ def _usage(sql: str, params=()) -> list:
     path = Path(conversation_db.DB_PATH)
     if not path.exists():
         return []
-    con = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{path.as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         return [dict(r) for r in con.execute(sql, params)]
@@ -240,17 +244,18 @@ def format_session(report: dict) -> str:
     if not rows:
         lines.append("(no token usage recorded for it" + (" in that time)" if report["since"] else ")"))
         return "\n".join(lines)
-    head = (f"{'who':<32} {'ticket':<14} {'responses':>9} {'input':>11} {'cache write':>13} "
+    # who: the agent type (34, as simplex agents shows it) and the first 9 of its id (SIMP-D1-200)
+    head = (f"{'who':<44} {'ticket':<14} {'responses':>9} {'input':>11} {'cache write':>13} "
             f"{'cache read':>15} {'output':>11} {'total':>15}")
     lines.append(head)
 
     def line(who, ticket, r):
-        return (f"{who[:32]:<32} {ticket:<14} {r['responses']:>9,} {r['input_tokens']:>11,} "
+        return (f"{who[:44]:<44} {ticket:<14} {r['responses']:>9,} {r['input_tokens']:>11,} "
                 f"{r['cache_creation_tokens']:>13,} {r['cache_read_tokens']:>15,} "
                 f"{r['output_tokens']:>11,} {r['total_tokens']:>15,}")
     for r in rows:
         who = "main session" if not r["agent_id"] else \
-            f"{r['agent_type'] or '(type not recorded)'} {r['agent_id'][:9]}"
+            f"{(r['agent_type'] or '(type not recorded)')[:34]} {r['agent_id'][:9]}"
         lines.append(line(who, r["ticket"] or "-", r))
     keys = ("responses", "total_tokens") + conversation_db.USAGE_COLUMNS
     lines.append(line("Total", "", {k: sum(r[k] for r in rows) for k in keys}))
@@ -270,7 +275,7 @@ def format_ticket(report: dict) -> str:
              f"Subagents whose brief names it first (exact): {sum(r['agents'] for r in agents)} "
              f"agent(s), {report['subagent_tokens']:,} tokens"]
     for r in agents:
-        lines.append(f"  {r['agent_type'][:24]:<24} {r['agents']:>3} agent(s) {r['responses']:>7,} responses "
+        lines.append(f"  {r['agent_type'][:34]:<34} {r['agents']:>3} agent(s) {r['responses']:>7,} responses "
                      f"{r['total_tokens']:>15,}")
     lines.append(f"Main sessions that mention it (upper bound: each session's whole main cost, "
                  f"whatever else it worked on): {len(sessions)} session(s), "

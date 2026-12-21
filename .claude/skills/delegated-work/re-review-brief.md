@@ -1,11 +1,12 @@
 # Scoped re-review brief (template)
 
-For the re-review after a fix round. It is not a fresh review: the full review already
-happened. Fill the brackets and use it as the dispatch prompt of the `code-reviewer` agent.
+For the re-check after a fix round (at most 2 per review). It is not a fresh review: the full
+review already happened. Fill the brackets and use it as the dispatch prompt of the `rechecker`
+agent.
 Adapted from Superpowers 6.4.1 (MIT, Copyright (c) 2025 Jesse Vincent); see `SKILL.md`.
 
 ```
-Re-review of fix round [R] for piece [N] of [TICKET-ID].
+Re-check of fix round [R] of 2 for [the build | piece N] of [TICKET-ID].
 
 ## The piece
 Brief: [BRIEF_FILE]

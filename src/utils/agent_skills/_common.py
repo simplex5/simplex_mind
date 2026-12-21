@@ -63,12 +63,10 @@ def utc_now_iso_z() -> str:
 
 # ── Claude Code compatibility (SIMP-D2-148) ─────────────────────────────────
 # Facts read out of the Claude Code binary, not promised by its docs: the
-# harness-sent prompt wordings and the project-folder naming rule below, plus
-# the transcript record shapes the ingester parses. The version they were last
-# verified against lives here; `simplex doctor` warns when the installed CLI is
-# newer. Bump it ONLY after re-running the compatibility audit (SIMP-D2-148)
-# against the new version — never just to silence the warning.
-CLAUDE_CODE_VERIFIED_VERSION = "2.1.293"
+# harness-sent prompt wordings, compaction summary prefix, project-folder
+# naming cap, and hook output text limit below, plus the transcript record
+# shapes the ingester parses. (The CLAUDE_CODE_VERIFIED_VERSION stamp and
+# doctor's `claude code` version-drift warning were removed in SIMP-D1-320.)
 
 # Fixed texts the harness submits as a prompt on its own (SIMP-D2-133). The two
 # prefixes cover the three auto-continuation wordings (2.1.291, unchanged in 2.1.293): "Your claude.ai
@@ -81,6 +79,9 @@ HARNESS_PROMPT_PREFIXES = (
     "Your claude.ai usage ",
     "You can continue now.",
 )
+# The summary the harness writes as a user-role row after a compaction: not the
+# user's words (recall_eval.HARNESS_TEXT_PREFIXES).
+COMPACTION_SUMMARY_PREFIX = "This session is being continued"
 
 CLAUDE_FOLDER_MAX_CHARS = 200
 
@@ -157,3 +158,93 @@ def load_dotenv_if_available() -> None:
         load_dotenv(REPO_ROOT / ".env")
     except ImportError:
         pass
+
+
+# ── Databases opened by their real path (SIMP-D2-236) ───────────────────────
+# SQLite on Windows names a database's -wal and -shm from the path it is given
+# and does not follow a symlink: a write through a link (a worktree's database
+# links) keeps its own -wal beside the link, unseen by a process that opens the
+# real file, and two writers then corrupt one database. Every brain connect goes
+# through connect_db; a file that must not import this module resolves with
+# os.path.realpath on the line itself and ends it with `# db-real-path`
+# (tests/test_db_real_path.py holds both). os and sqlite3 load inside the calls,
+# so importing this module stays as cheap as before.
+_DB_URI_MEMORY = ("mode=memory", "vfs=memdb")
+
+
+def real_db_path(path):
+    """The real path of a database file (os.path.realpath: symlinks and
+    junctions followed), so SQLite puts its -wal and -shm beside the real
+    file. ":memory:", "", a "file:" URI and anything that is not a str or
+    os.PathLike pass through unchanged."""
+    import os
+    if not isinstance(path, (str, os.PathLike)):
+        return path
+    text = os.fspath(path)
+    if not isinstance(text, str) or text in ("", ":memory:") or text[:5].lower() == "file:":
+        return text
+    return os.path.realpath(text)
+
+
+def _uri_unquote(text: str):
+    """%HH decoded as SQLite decodes a URI path (UTF-8); None when it is not valid UTF-8."""
+    if "%" not in text:
+        return text
+    raw, out, i = text.encode("utf-8"), bytearray(), 0
+    while i < len(raw):
+        pair = raw[i + 1:i + 3]
+        if raw[i] == 0x25 and len(pair) == 2 and all(c in b"0123456789abcdefABCDEF" for c in pair):
+            out.append(int(pair, 16))
+            i += 3
+        else:
+            out.append(raw[i])
+            i += 1
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def real_db_uri(uri: str) -> str:
+    """A "file:" URI with its path part resolved by real_db_path; the query
+    ("?mode=ro", ...) and any "#" part kept exactly. Takes both shapes the
+    brain builds: Path.as_uri() ("file:///H:/a%20b") and "file:" + a raw
+    path ("file:H:/a b", "file:/home/a"). Rebuilt as "file:" + the real path
+    with forward slashes and %, ? and # escaped ("file:H:/a b?mode=ro";
+    "file:////server/share/x" for a UNC path). file::memory:, mode=memory,
+    an empty path and a host other than localhost pass through unchanged."""
+    import os
+    rest = uri[5:]
+    cut = min((i for i in (rest.find("?"), rest.find("#")) if i != -1), default=len(rest))
+    body, tail = rest[:cut], rest[cut:]
+    if any(flag in tail for flag in _DB_URI_MEMORY):
+        return uri
+    if body.startswith("//"):
+        end = body.find("/", 2)
+        if body[2:end if end != -1 else len(body)].lower() not in ("", "localhost"):
+            return uri
+        body = body[end:] if end != -1 else ""
+    path = _uri_unquote(body)
+    if not path or path == ":memory:" or "\x00" in path:
+        return uri
+    if os.name == "nt" and len(path) > 2 and path[0] == "/" and path[2] == ":" and path[1].isalpha():
+        path = path[1:]                     # /H:/x -> H:/x, as SQLite reads it on Windows
+    real = real_db_path(path)
+    if os.name == "nt":
+        real = real.replace("\\", "/")
+    for char, code in (("%", "%25"), ("?", "%3f"), ("#", "%23")):
+        real = real.replace(char, code)
+    return ("file://" if real.startswith("//") else "file:") + real + tail
+
+
+def connect_db(database, **kwargs):
+    """sqlite3.connect on the database's real path (real_db_path, or
+    real_db_uri for a "file:" URI with uri=True); every keyword passes through.
+    sqlite3.connect is looked up at each call, so a test that patches it on the
+    sqlite3 module still reaches every brain connection."""
+    import sqlite3
+    if kwargs.get("uri") and isinstance(database, str) and database[:5].lower() == "file:":
+        database = real_db_uri(database)
+    else:
+        database = real_db_path(database)
+    return sqlite3.connect(database, **kwargs)

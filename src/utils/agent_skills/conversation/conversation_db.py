@@ -30,11 +30,13 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 
 try:
-    from .._common import DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations, HARNESS_PROMPT_PREFIXES
+    from .._common import (DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations, HARNESS_PROMPT_PREFIXES,
+                           connect_db)
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations, HARNESS_PROMPT_PREFIXES
+    from _common import (DATABASE_DIR, row_to_dict, utc_now_iso_z, run_migrations, HARNESS_PROMPT_PREFIXES,
+                         connect_db)
 
 # Database path
 DB_PATH = DATABASE_DIR / "conversation_history.db"
@@ -43,7 +45,7 @@ DB_PATH = DATABASE_DIR / "conversation_history.db"
 def get_connection():
     """Get database connection, applying versioned migrations if needed."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = connect_db(str(DB_PATH))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA journal_mode=WAL")
@@ -307,7 +309,7 @@ KEYWORD_NOISE = frozenset((
     'command', 'commands', 'args', 'stdout', 'stderr', 'caveat', 'local',
     'message', 'messages', 'name', 'user', 'tool', 'output', 'input',
 ))
-EDIT_TOOL_RE = re.compile(r'^\[tool_use: (?:Edit|Write|MultiEdit|NotebookEdit)\] '
+EDIT_TOOL_RE = re.compile(r'^\[tool_use: (?:Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file)\] '
                           r'(?:file_path|notebook_path): (\S+)')
 HEADER_PROMPT_CHARS = 200
 HEADER_MAX_TICKETS = 12

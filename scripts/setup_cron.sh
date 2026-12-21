@@ -5,12 +5,10 @@
 # every line outside the block is preserved untouched):
 #   every 5 min   conversation_ingest.py --quiet --log   (transcript history safety net)
 #   Sun 04:30     memory_sweep.py                        (weekly retire proposal, local only)
-#   Sun 04:00     subconscious_audit.py                  (ONLY with --with-audit: runs headless
-#                                                          `claude -p`, max 5 calls/run — spends usage)
+# A re-run rewrites the whole block, so a line an older version wrote there disappears.
 #
 # Usage:
 #   scripts/setup_cron.sh                 # install/update ingest + sweep
-#   scripts/setup_cron.sh --with-audit    # also install the weekly subconscious audit
 #   scripts/setup_cron.sh --print         # show the block that would be installed, change nothing
 #   scripts/setup_cron.sh --remove        # remove the managed block
 #
@@ -28,13 +26,11 @@ BEGIN="# >>> simplex_mind $REPO (managed by scripts/setup_cron.sh — edit there
 END="# <<< simplex_mind $REPO <<<"
 
 mode=install
-with_audit=0
 for arg in "$@"; do
     case "$arg" in
-        --with-audit) with_audit=1 ;;
         --print) mode=print ;;
         --remove) mode=remove ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
         *) echo "setup_cron: unknown option '$arg' (try --help)" >&2; exit 2 ;;
     esac
 done
@@ -52,23 +48,10 @@ if [ "$mode" != remove ] && [ ! -x "$PY" ]; then
     exit 4
 fi
 
-claude_bin=""
-if [ "$with_audit" = 1 ] && [ "$mode" != remove ]; then
-    claude_bin="$(command -v claude || true)"
-    if [ -z "$claude_bin" ]; then
-        echo "setup_cron: --with-audit needs the 'claude' CLI on PATH" >&2
-        exit 5
-    fi
-fi
-
 block() {
     echo "$BEGIN"
     echo "*/5 * * * * \"$PY\" \"$SK/conversation/conversation_ingest.py\" --quiet --log >> \"$LOGS/conversation_ingest.log\" 2>&1"
     echo "30 4 * * 0 \"$PY\" \"$SK/memory/memory_sweep.py\" >> \"$LOGS/memory_sweep.cron.log\" 2>&1"
-    if [ -n "$claude_bin" ]; then
-        # env PATH scoped to this one entry: the audit shells out to `claude`.
-        echo "0 4 * * 0 env PATH=\"$(dirname "$claude_bin"):/usr/local/bin:/usr/bin:/bin\" \"$PY\" \"$SK/subconscious/subconscious_audit.py\" >> \"$LOGS/subconscious_audit.cron.log\" 2>&1"
-    fi
     echo "$END"
 }
 

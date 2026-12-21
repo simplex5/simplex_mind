@@ -1,0 +1,60 @@
+:root{
+/* C64 terminal palette */
+--void:#101114; /* page behind the bezel, sunken wells */
+--bezel:#2b2e34; /* app frame */
+--screen:#17191e; /* inner panel */
+--phosphor:#94E089; /* headlines, primary accent, chosen */
+--purple:#6C5EB5; /* outlines, rules, dashed lines */
+--lavender:#A9A3E3; /* glyph strokes, sub-labels, arrows */
+--blue:#7EB8E8; /* 2nd category only */
+--purple-1:#2a2444;--purple-2:#494073;--purple-3:#5a4f96;
+--on-purple-1:#d6d1ee;--on-purple-2:#e3dff5;
+--grey-bright:#edf0f2;--grey-body:#b8bfc7;--grey-muted:#9aa3ad;--grey-faint:#7d8590;
+/* Legacy role names used by components */
+--ink-1:var(--phosphor);
+--ink-2:var(--lavender);
+--ink-3:var(--grey-muted);
+--paper-0:#1d2026;
+--paper-1:var(--screen);
+--paper-2:#22252b;
+--line-strong:var(--purple);
+--line-soft:var(--purple-2);
+--line-hair:var(--purple-1);
+--accent:var(--phosphor);
+--accent-strong:#b5f0ac;
+--accent-soft:rgba(148,224,137,0.12);
+/* Semantic */
+--ok:var(--phosphor);
+--ok-soft:rgba(148,224,137,0.12);
+--warn:#E3D27F;
+--warn-soft:rgba(227,210,127,0.12);
+--danger:#E7837A;
+--danger-soft:rgba(231,131,122,0.12);
+--info:var(--blue);
+--info-soft:rgba(126,184,232,0.12);
+/* Inverse / sunken wells (terminal output, packets) */
+--inverse-surface:var(--void);
+--inverse-text:var(--grey-body);
+--inverse-muted:var(--grey-muted);
+/* Semantic aliases */
+--text-bright:var(--grey-bright);
+--text-body:var(--grey-body);
+--text-muted:var(--grey-muted);
+--text-faint:var(--grey-faint);
+--text-label:var(--lavender);
+--text-headline:var(--phosphor);
+--surface-void:var(--void);
+--surface-bezel:var(--bezel);
+--surface-page:var(--screen);
+--surface-card:var(--screen);
+--surface-sunken:var(--void);
+--surface-hover:rgba(108,94,181,0.14);
+--border-default:var(--purple);
+--border-soft:var(--purple-2);
+--border-hair:var(--purple-1);
+--border-group:var(--lavender);
+--border-chosen:var(--phosphor);
+--focus-ring:var(--phosphor);
+--link:var(--phosphor);
+--link-hover:var(--lavender);
+}

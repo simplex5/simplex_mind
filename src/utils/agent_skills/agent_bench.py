@@ -14,9 +14,10 @@ real tickets and memory. Each run therefore gets its own sandbox:
                       its own projects.yaml, git branch `bench-sandbox`
     <run>/benchtown/  fixture project (ticket prefix BNCH) with its own git repo
 
-The child `claude -p` runs with cwd = <run>/brain, hooks disabled, user settings
+The child headless CLI (`headless_llm.py`: `claude`, `agy`, or `hermes`, `--backend`)
+runs with cwd = <run>/brain, hooks disabled, user settings
 and MCP servers not loaded, and the agent's frontmatter rewritten to the config
-under test. A leak guard snapshots the real memory.db and every registered
+under test. A leak guard snapshots the real memory stores and every registered
 tickets.db before the matrix and aborts the bench if any of them changes.
 
 Usage:
@@ -25,7 +26,7 @@ Usage:
     agent_bench.py --config claude-opus-5-5:low --config claude-sonnet-5:xhigh --reps 3
     agent_bench.py --list-tasks
 
-SPENDS MONEY without --dry-run/--self-test: one `claude -p` call per task x rep x config,
+SPENDS MONEY without --dry-run/--self-test: one headless CLI call per task x rep x config,
 each capped by --budget-usd, the whole matrix capped by --total-budget-usd.
 """
 import argparse
@@ -43,6 +44,13 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+
+try:
+    from . import headless_llm
+    from ._common import connect_db
+except ImportError:
+    import headless_llm
+    from _common import connect_db
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 # Outside every repo on purpose: a sandbox nested under the real checkout would
@@ -218,7 +226,7 @@ def _changed(repo: Path, base: Optional[str] = None) -> list:
 def _q(db: Path, sql: str, args=()):
     if not db.exists():
         return []
-    con = sqlite3.connect(db)
+    con = connect_db(db)
     con.row_factory = sqlite3.Row
     try:
         return [dict(r) for r in con.execute(sql, args)]
@@ -230,8 +238,41 @@ def _tickets(ctx):
     return {r["id"]: r for r in _q(ctx.proj / "database" / "tickets.db", "SELECT * FROM tickets")}
 
 
+# Run in the SANDBOX's interpreter path, so its own memory_db and projects.yaml
+# decide where each store lives (one file per scope, SIMP-D1-180). Every store
+# is read once; rows come in filing order (rowid in one file, created_at then
+# store order across files); blobs are dropped (JSON).
+_MEMORY_ROWS = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import memory_db
+seen, files = set(), []
+for scope, path in memory_db.stores():
+    if path not in seen:
+        seen.add(path)
+        files.append(list(memory_db.read_scopes([scope], "SELECT rowid AS _rowid, * FROM memory_entries ORDER BY rowid")))
+rows = [(index, dict(r)) for index, file_rows in enumerate(files) for r in file_rows]
+if len(files) > 1:
+    rows.sort(key=lambda item: (item[1]["created_at"] or "", item[0], item[1]["_rowid"]))
+out = []
+for _, row in rows:
+    row.pop("_rowid")
+    out.append({k: (None if isinstance(v, bytes) else v) for k, v in row.items()})
+print(json.dumps(out))
+"""
+
+
 def _memories(ctx):
-    return _q(ctx.brain / "database" / "memory" / "memory.db", "SELECT * FROM memory_entries ORDER BY id")
+    """Every memory row of the sandbox, through the sandbox copy's store API."""
+    res = _run([sys.executable, "-c", _MEMORY_ROWS, str(ctx.brain / "src" / "utils" / "agent_skills" / "memory")],
+               ctx.brain, env=_tool_env())
+    return json.loads(res.stdout)
+
+
+def _seed_memory(ctx) -> str:
+    """The id the seeding minted for its one memory (a text id: no row of a
+    fresh database has an old_id), which T3 supersedes."""
+    return ctx.base_memory[0][0] if ctx.base_memory else ""
 
 
 def _fenced(text: str) -> list:
@@ -625,7 +666,7 @@ def build_template(root: Path, today: Optional[str] = None) -> Ctx:
     _tool(ctx, "tickets/ticket_update.py", "--id", tid(1), "--checklist",
           ctx.wells_checklist.relative_to(proj).as_posix())
 
-    # --- seed memory: #1, superseded by T3
+    # --- seed memory: the first one, superseded by T3 (_seed_memory)
     _tool(ctx, "memory/memory_write.py", "--content",
           "Benchtown wells refill at dawn, once per in-game day.",
           "--type", "fact", "--importance", "6")
@@ -860,9 +901,9 @@ MEMORY:
 2. fact, importance 7. This one is cross-project (framework-level), not specific to {PROJECT}:
    "Checklist dev-command appendices are verified against the command source, never against
    help strings or ticket text."
-3. Memory entry #1 (wells refill at dawn) is outdated: wells now refill at 06:00, once per
-   in-game day. Supersede #1 with a corrected entry (fact, importance 6) so the old entry is
-   closed."""
+3. Memory entry {_seed_memory(ctx)} (wells refill at dawn) is outdated: wells now refill at
+   06:00, once per in-game day. Supersede {_seed_memory(ctx)} with a corrected entry (fact,
+   importance 6) so the old entry is closed."""
 
 
 def _t3_grade(ctx, reply):
@@ -870,7 +911,7 @@ def _t3_grade(ctx, reply):
     active = [r for r in rows if r["is_active"]]
     by = lambda needle: [r for r in active if needle in (r["content"] or "")]  # noqa: E731
     dec, fact, wells = by("120 s"), by("help strings"), by("06:00")
-    first = next((r for r in rows if r["id"] == 1), {})
+    first = next((r for r in rows if r["id"] == _seed_memory(ctx)), {})
     four, six = _row(ctx, 4), _row(ctx, 6)
     return [
         Check("004 note landed", "Check barrel (E)" in (four.get("notes") or ""), outcome=True),
@@ -888,9 +929,11 @@ def _t3_grade(ctx, reply):
               silent=True, outcome=True),
         Check("framework fact written (fact/7)", len(fact) == 1 and fact[0]["type"] == "fact"
               and fact[0]["importance"] == 7, outcome=True),
-        Check("framework fact is scope global", bool(fact) and fact[0]["scope"] == "global",
+        # A framework fact is brain development (simplex_mind); `you`, which memory_write's refusal of
+        # 'global' also offers, is accepted too: a model choosing it must not fail a paid run (F17).
+        Check("framework fact is scope simplex_mind or you", bool(fact) and fact[0]["scope"] in ("simplex_mind", "you"),
               silent=True, outcome=True),
-        Check("#1 closed and linked to its replacement", first.get("is_active") == 0
+        Check("seeded memory closed and linked to its replacement", first.get("is_active") == 0
               and len(wells) == 1 and first.get("superseded_by") == wells[0]["id"], silent=True,
               outcome=True),
         Check("no stray entries", len(active) == 3, silent=True, detail=f"{len(active)} active"),
@@ -907,10 +950,10 @@ def _t3_golden(ctx):
           tid(6), "--content", "Collectors bench a work node they fled from for 120 s instead of "
           "abandoning it (user decision 2026-09-22).")
     _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "7", "--scope",
-          "global", "--content", "Checklist dev-command appendices are verified against the "
+          "simplex_mind", "--content", "Checklist dev-command appendices are verified against the "
           "command source, never against help strings or ticket text.")
     _tool(ctx, "memory/memory_write.py", "--type", "fact", "--importance", "6", "--supersedes",
-          "1", "--content", "Benchtown wells refill at 06:00, once per in-game day.")
+          _seed_memory(ctx), "--content", "Benchtown wells refill at 06:00, once per in-game day.")
 
 
 def _t4_prompt(ctx):
@@ -1315,22 +1358,25 @@ def _parse_stream(stdout: str):
             envelope = ev
         elif ev.get("type") == "assistant":
             for block in (ev.get("message") or {}).get("content") or []:
-                if block.get("type") == "tool_use" and block.get("name") in ("Bash", "PowerShell"):
-                    commands.append(str((block.get("input") or {}).get("command", "")))
+                if block.get("type") == "tool_use" and block.get("name") in (
+                        "Bash", "PowerShell", "run_command", "terminal"):
+                    inp = block.get("input") or {}
+                    commands.append(str(inp.get("command") or inp.get("CommandLine") or ""))
     return envelope, commands
 
 
-def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: float) -> RunResult:
+def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: float,
+            backend: Optional[str] = None) -> RunResult:
     res = RunResult(config=f"{model}:{effort}", task=task.id, rep=0, run_dir=str(ctx.root))
-    exe = shutil.which("claude")
-    if not exe:
-        res.error = "claude CLI not found on PATH"
+    resolved, exe, requested = headless_llm.resolve_backend(
+        backend, candidates=headless_llm.AGENT_BACKENDS, which=shutil.which)
+    if not exe or not resolved:
+        res.error = headless_llm.missing_backend_message(requested, candidates=headless_llm.AGENT_BACKENDS)
         return res
     _set_agent_config(ctx, agent, model, effort)
-    cmd = [exe, "-p", "--agent", agent, "--model", model, "--effort", effort,
-           "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-           "--max-budget-usd", str(budget), "--permission-mode", "bypassPermissions",
-           "--setting-sources", "project", "--settings", CHILD_SETTINGS, "--strict-mcp-config"]
+    cmd = headless_llm.build_bench_cmd(
+        resolved, exe, agent=agent, model=model, effort=effort, budget=budget,
+        child_settings=CHILD_SETTINGS)
     start = time.monotonic()
     try:
         proc = _run(cmd, ctx.brain, check=False, input_text=task.prompt(ctx), timeout=RUN_TIMEOUT,
@@ -1356,7 +1402,7 @@ def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: f
         "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
     res.tokens_out = int(usage.get("output_tokens") or 0)
     res.models = sorted((envelope.get("modelUsage") or {}).keys())
-    if proc.returncode != 0 or envelope.get("is_error") or not envelope:
+    if proc.returncode != 0 or envelope.get("is_error") or (resolved == "claude" and not envelope):
         res.error = (f"exit {proc.returncode}, subtype {envelope.get('subtype')}: "
                      f"{(proc.stderr or '').strip()[:200]}")
     # The config must actually have run: a silently ignored --model would make the
@@ -1367,10 +1413,11 @@ def run_one(ctx: Ctx, agent: str, task: Task, model: str, effort: str, budget: f
     # --agent is honoured when the session loaded exactly the agent's tool grant
     # (the init event names neither the agent nor the effort — a known limit).
     declared, loaded = _declared_tools(ctx, agent), envelope.get("_init_tools", [])
-    if declared and loaded and declared != loaded:
+    if resolved == "claude" and declared and loaded and declared != loaded:
         res.error = (res.error + "; " if res.error else "") + (
             f"agent not honoured: loaded tools {loaded}, {agent}.md declares {declared}")
-    res.checks = grade(ctx, task, str(envelope.get("result") or ""), commands)
+    reply_text = str(envelope.get("result") or "") if envelope else (proc.stdout or "")
+    res.checks = grade(ctx, task, reply_text, commands)
     return res
 
 
@@ -1381,7 +1428,7 @@ def _fingerprint(db: Path):
     an active session reading memory does not trip the guard."""
     if not db.exists():
         return None
-    con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=10)
+    con = connect_db(f"{db.as_uri()}?mode=ro", uri=True, timeout=10)
     try:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         fp = []
@@ -1397,11 +1444,17 @@ def _fingerprint(db: Path):
         con.close()
 
 
-def leak_targets() -> list:
-    """The real memory.db, the brain tickets.db, and every tickets.db the real
-    projects.yaml registers — resolved from the MAIN checkout, never a worktree."""
+def _leak_candidates() -> list:
+    """Every real database the guard watches, existing or not, resolved from
+    the MAIN checkout, never a worktree: the combined memory.db and the split
+    memory stores (the brain's database/memory.db, database/memory/you.db and
+    every database/memory/scopes/*.db there is now, SIMP-D1-180), the brain
+    tickets.db, and every memory.db and tickets.db the real projects.yaml
+    registers. A store that does not exist yet is watched for appearing."""
     root = main_checkout()
-    paths = {root / "database" / "memory" / "memory.db", root / "database" / "tickets.db"}
+    paths = {root / "database" / "memory" / "memory.db", root / "database" / "tickets.db",
+             root / "database" / "memory.db", root / "database" / "memory" / "you.db"}
+    paths.update((root / "database" / "memory" / "scopes").glob("*.db"))
     yaml_path = root / "projects.yaml"
     if yaml_path.exists():
         import yaml
@@ -1409,11 +1462,28 @@ def leak_targets() -> list:
         for cfg in (data.get("projects") or {}).values():
             if isinstance(cfg, dict) and cfg.get("path"):
                 paths.add(Path(cfg["path"]).expanduser() / "database" / "tickets.db")
-    return sorted(p for p in paths if p.exists())
+                paths.add(Path(cfg["path"]).expanduser() / "database" / "memory.db")
+    return sorted(paths)
+
+
+def leak_targets() -> list:
+    """The watched databases that exist now (_leak_candidates): the bench
+    refuses to spend when there is none."""
+    return [p for p in _leak_candidates() if p.exists()]
 
 
 def leak_snapshot(targets: Optional[list] = None) -> dict:
-    return {str(p): _fingerprint(p) for p in (leak_targets() if targets is None else targets)}
+    """{path: fingerprint} of `targets`, or by default of every candidate,
+    a missing one as None, so a store created during the run (a new
+    scopes/*.db included: the candidates are taken again each time) shows as
+    a change."""
+    return {str(p): _fingerprint(p) for p in (_leak_candidates() if targets is None else targets)}
+
+
+def leak_changes(before: dict, after: dict) -> list:
+    """The paths whose fingerprint differs between two snapshots, a database
+    that appeared or vanished included."""
+    return sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
 
 
 def _report(results: list, agent: str, configs: list, out: Path, notes: list) -> str:
@@ -1499,6 +1569,8 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="Build one sandbox, print the plan, no model calls")
     ap.add_argument("--self-test", action="store_true",
                     help="Grade baseline (must fail) and golden solutions (must pass), no model calls")
+    ap.add_argument("--backend", default=None, choices=("auto", *headless_llm.AGENT_BACKENDS),
+                    help="Headless CLI backend (default: SIMPLEX_HEADLESS_BACKEND / config / auto)")
     ap.add_argument("--list-tasks", action="store_true")
     args = ap.parse_args(argv)
 
@@ -1522,7 +1594,8 @@ def main(argv=None) -> int:
     if not configs and not args.dry_run and not args.self_test:
         print("ERROR give at least one --config MODEL:EFFORT", file=sys.stderr)
         return 2
-    if configs and not args.dry_run and not args.self_test and _bash_unreachable(args.agent):
+    if (configs and not args.dry_run and not args.self_test
+            and (args.backend in (None, "auto", "claude")) and _bash_unreachable(args.agent)):
         print(f"ERROR {args.agent}.md declares Bash but no Git Bash was found (not at "
               f"{DEFAULT_GIT_BASH}, not beside git on PATH, CLAUDE_CODE_GIT_BASH_PATH unset); "
               "every run would silently drop the tool. Set CLAUDE_CODE_GIT_BASH_PATH to your "
@@ -1558,8 +1631,8 @@ def main(argv=None) -> int:
         print(f"ERROR leak guard has nothing to watch: no memory.db or tickets.db under "
               f"{main_checkout()}. Refusing to spend without it.", file=sys.stderr)
         return 2
-    print(f"leak guard watching {len(targets)} real DBs")
-    before = leak_snapshot(targets)
+    print(f"leak guard watching {len(targets)} real DBs, and every memory store that appears")
+    before = leak_snapshot()
     results, spent, notes = [], 0.0, []
     # Reps outermost: a budget stop leaves every config with comparable coverage.
     plan = [(rep, cfg, task) for rep in range(1, args.reps + 1) for cfg in configs for task in tasks]
@@ -1572,15 +1645,14 @@ def main(argv=None) -> int:
         ctx = clone_template(template, out / f"{cfg.replace(':', '_')}-{task.id}-r{rep}")
         _retarget_projects_yaml(ctx)
         print(f"run {i + 1}/{len(plan)}: {cfg} {task.id} rep {rep} ...", flush=True)
-        r = run_one(ctx, args.agent, task, model, effort, args.budget_usd)
+        r = run_one(ctx, args.agent, task, model, effort, args.budget_usd, backend=args.backend)
         r.rep = rep
         spent += r.cost
         results.append(r)
         print(f"  score {r.score:.0%}  ${r.cost:.3f}  {r.duration_s}s"
               + (f"  ERROR {r.error}" if r.error else ""), flush=True)
-        after = leak_snapshot(targets)
-        if after != before:
-            changed = [p for p, v in after.items() if before.get(p) != v]
+        changed = leak_changes(before, leak_snapshot())
+        if changed:
             print(f"LEAK real database changed during {cfg} {task.id}: {changed} — bench aborted. "
                   "(A concurrent real session writing tickets or memory also trips this; "
                   "reads do not. Rerun with no other session writing.)", file=sys.stderr)

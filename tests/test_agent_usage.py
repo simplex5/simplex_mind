@@ -25,6 +25,18 @@ def test_table_lists_every_launch_and_counts_by_type(capsys):
     assert "By type: scribe 2 · Explore 1 · general-purpose 0 (+1 refused)" in out
 
 
+def test_long_agent_type_is_shown_whole_and_the_columns_stay_aligned(capsys):
+    """SIMP-D1-200: sized and generated agent types run past the old 22-character column."""
+    long_type = "acme--project-implementer-l"     # 27 characters
+    hook_state.log_launch("sess-ccc", long_type, "launched", "definition-file",
+                          ticket="ALPH-D1-003", model="opus", effort="high")
+    agent_usage.main(["launches"])
+    lines = capsys.readouterr().out.splitlines()
+    header = next(line for line in lines if line.startswith("time (UTC)"))
+    row = next(line for line in lines if long_type in line)
+    assert row.index("ALPH-D1-003") == header.index("ticket")
+
+
 def test_filters(capsys):
     _seed()
     agent_usage.main(["launches", "--ticket", "ALPH-D1-001", "--json"])
@@ -158,6 +170,30 @@ def test_cost_of_a_ticket_exact_agents_and_upper_bound_sessions(usage, capsys):
     agent_usage.main(["cost", "--ticket", "ALPH-D1-001", "--since", "2099-01-03", "--json"])
     report = json.loads(capsys.readouterr().out)
     assert (report["subagent_tokens"], report["main_tokens_upper_bound"]) == (0, 0)
+
+
+def test_cost_shows_a_generated_size_variant_name_whole_and_aligned(usage, capsys):
+    """SIMP-D1-200: a generated sized agent type (30 characters) ran past the old 24-character
+    ticket column and the 32-character session column."""
+    long_type = "demo_app--frontend-engineer-m"
+    conn = conversation_db.get_connection()
+    conversation_db.insert_usage(conn, uuid="f1", session_id=S_A, timestamp=NOW % 6, message_id="m8",
+                                 input_tokens=1, output_tokens=1, cache_creation_tokens=0,
+                                 cache_read_tokens=0, agent_id="agent0003xyz", agent_type=long_type,
+                                 ticket="ALPH-D1-001")
+    conn.commit()
+    conn.close()
+    agent_usage.main(["cost", "--ticket", "ALPH-D1-001"])
+    lines = capsys.readouterr().out.splitlines()
+    long_row = next(line for line in lines if long_type in line)
+    short_row = next(line for line in lines if line.startswith("  code-reviewer "))
+    assert long_row.index(" agent(s)") == short_row.index(" agent(s)")
+    agent_usage.main(["cost", "--session", "aaaa1"])
+    lines = capsys.readouterr().out.splitlines()
+    header = next(line for line in lines if line.startswith("who"))
+    long_row = next(line for line in lines if line.startswith(f"{long_type} agent0003"))
+    assert long_row.index("ALPH-D1-001") == header.index("ticket")
+    assert next(line for line in lines if line.startswith("main session")).index("-") == header.index("ticket")
 
 
 def test_cost_of_one_session_from_a_date(usage, capsys):

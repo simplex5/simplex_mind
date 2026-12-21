@@ -111,12 +111,76 @@ def test_use_session_sanitizes_like_the_hooks(projects):
     assert pr._session_id is None and _name() == "alpha"
 
 
-def test_stamp_without_project_falls_through(projects, monkeypatch):
+def test_stamp_without_project_skips_the_setting(projects, monkeypatch):
+    """SIMP-D2-211 (finding F1, the former SIMP-D2-178): a session whose stamp
+    names no project never reads the live setting; SIMPLEX_PROJECT still wins."""
     _stamp("s1")
+    pr.set_active_setting("beta")
     pr.use_session("s1")
     assert (_name(), pr.active_source()) == ("alpha", "branch")
     monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
     assert (_name(), pr.active_source()) == ("gamma", "env")
+
+
+def test_an_unpinned_shell_tool_reads_its_session_from_claude_code_session_id(projects, monkeypatch):
+    """A shell-run ticket or memory tool (no hook pinned it) in a no-project tab:
+    the session CLAUDE_CODE_SESSION_ID names, spelt the hooks' way, decides
+    the check; the variable never pins the process."""
+    _stamp("a_b", project=None)
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "a/b")
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    assert pr._session_id is None
+    assert _resolver_rows() == []
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "other")          # no stamp for that session
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    assert _resolver_rows() == []                                  # an unpinned run logs nothing
+
+
+def test_an_unpinned_session_whose_stamp_names_a_project_follows_todays_order(projects, monkeypatch):
+    """CLAUDE_CODE_SESSION_ID serves the no-project check only: it never makes
+    the stamp's project step 1 (SIMPLEX_PROJECT carries it to the shell)."""
+    _stamp("s1", project="gamma")
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+
+
+def test_no_stamp_and_no_hooks_db_leave_the_setting_and_create_nothing(projects, monkeypatch):
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert not hook_state.DB_PATH.exists()
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    assert not hook_state.DB_PATH.exists()                         # read-only: hooks.db never created
+    hook_state.set_state("other_hook", "s1", {})                   # hooks.db, but no stamp for s1
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_an_unreadable_hooks_db_leaves_the_setting(projects, monkeypatch, tmp_path, pinned):
+    """Fail-open: a ticket command still works when hooks.db is broken."""
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(hook_state, "DB_PATH", bad)
+    pr.set_active_setting("beta")
+    if pinned:
+        pr.use_session("s1")
+    else:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    assert bad.read_bytes() == b"this is not sqlite" * 100
+
+
+def test_a_stamp_row_that_is_not_json_counts_as_no_stamp(projects, monkeypatch):
+    pr.set_active_setting("beta")
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('s1', 'session', '{not')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
 
 
 @pytest.mark.parametrize("step", ["session", "env", "setting"])
@@ -172,11 +236,22 @@ def test_slug_names_registered_are_valid(projects):
 
 def test_no_stamp_event_logged_once_in_setting_mode(projects):
     pr.set_active_setting("beta")
-    _stamp("s1")                        # stamped before the setting existed
+    hook_state.set_state("other_hook", "s1", {})   # hooks.db exists; s1 has no SessionStart stamp
     pr.use_session("s1")
     assert _name() == "beta" and _name() == "beta"
     assert _resolver_rows() == [{"session_id": "s1", "check_name": "resolve", "outcome": "no-stamp",
                                  "reason": "no session stamp: using setting beta"}]
+
+
+def test_no_stamp_event_not_logged_for_a_stamp_without_a_project(projects):
+    """SIMP-D2-211: a session stamped with no project has a stamp; it skips the
+    setting and logs no `no-stamp` row (before this piece it took the setting
+    and logged one)."""
+    pr.set_active_setting("beta")
+    _stamp("s1")                        # stamped before the setting existed
+    pr.use_session("s1")
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
+    assert _resolver_rows() == []
 
 
 def test_no_stamp_event_not_logged_without_a_pin_or_in_branch_mode(projects):
@@ -194,6 +269,198 @@ def test_a_stamp_that_names_the_project_logs_nothing(projects):
     pr.use_session("s1")
     assert _name() == "beta"
     assert _resolver_rows() == []
+
+
+# ── a Hermes session's own record (SIMP-D1-260) ──────────────────────────────
+
+def _hermes_env(monkeypatch, sid="local-abc"):
+    monkeypatch.setenv("HERMES_SESSION_ID", sid)
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+
+def test_a_hermes_record_answers_alone(projects, monkeypatch):
+    """A shell tool in a Hermes session: the record wins over the setting,
+    SIMPLEX_PROJECT and the branch, and a switch written in the same process
+    is seen at once (nothing cached)."""
+    _hermes_env(monkeypatch)
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    hook_state.set_hermes_project("local-abc", "gamma", "use")
+    assert (_name(), pr.active_source()) == ("gamma", "session")
+    assert pr.get_active_project() == pr.load_projects()["gamma"]
+    hook_state.set_hermes_project("local-abc", "beta", "use")
+    assert (_name(), pr.active_source()) == ("beta", "session")
+    assert _resolver_rows() == []
+
+
+def test_an_empty_hermes_record_wins_over_the_stamp(projects, monkeypatch):
+    """A record naming no project is no project: the stamp, the setting,
+    SIMPLEX_PROJECT and the branch (alpha) are not consulted, and nothing is logged."""
+    _hermes_env(monkeypatch)
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
+    _stamp("local-abc", project="beta")
+    hook_state.set_hermes_project("local-abc", "", "clear")
+    assert (_name(), pr.active_source()) == (None, None)
+    hook_state.set_hermes_project("local-abc", "gamma", "use")    # a record naming a project wins too
+    assert (_name(), pr.active_source()) == ("gamma", "session")
+    assert _resolver_rows() == []
+
+
+@pytest.mark.parametrize("stamped", ["beta", None])
+def test_no_hermes_record_takes_the_stamp(projects, monkeypatch, stamped):
+    """Ruling 1 of memory SIMP-M-D1-298: a Hermes session with a stamp and no
+    record (open before records existed) keeps the stamp's project, a stamp
+    naming none is no project; SIMPLEX_PROJECT, the setting and the branch stay
+    unread. Logged once as no-hermes-record, saying the stamp answered."""
+    _hermes_env(monkeypatch)
+    pr.set_active_setting("gamma")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
+    _stamp("local-abc", project=stamped)
+    want = ("beta", "session") if stamped else (None, None)
+    assert (_name(), pr.active_source()) == want
+    assert _name() == want[0]
+    assert _resolver_rows() == [
+        {"session_id": "local-abc", "check_name": "resolve", "outcome": "no-hermes-record",
+         "reason": f"Hermes session local-abc: no project record: the SessionStart stamp answered: "
+                   f"{stamped or 'no project'}"}]
+
+
+def test_no_hermes_record_and_no_stamp_is_no_project(projects, monkeypatch):
+    _hermes_env(monkeypatch)
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "gamma")
+    hook_state.set_state("other", "x", {})                    # hooks.db exists, nothing for local-abc
+    assert (_name(), pr.active_source()) == (None, None)
+    assert _name() is None
+    assert _resolver_rows() == [
+        {"session_id": "local-abc", "check_name": "resolve", "outcome": "no-hermes-record",
+         "reason": "Hermes session local-abc: no project record and no stamp: no project"}]
+
+
+def test_an_unregistered_stamp_with_no_hermes_record_warns_once(projects, monkeypatch, capsys):
+    _hermes_env(monkeypatch)
+    pr.set_active_setting("beta")
+    _stamp("local-abc", project="nope")
+    assert (_name(), pr.active_source()) == (None, None)
+    assert _name() is None
+    assert capsys.readouterr().err == ("WARN this session's stamp names 'nope', "
+                                       "which is not a registered project; ignored\n")
+
+
+def test_a_hermes_child_whose_parent_has_no_record_takes_the_parents_stamp(projects, monkeypatch):
+    _hermes_env(monkeypatch, "local-child")
+    _stamp("local-parent", project="gamma")
+    _stamp("local-child", project="beta")                     # the child's own stamp is not the answer
+    hook_state.set_hermes_follow("local-child", "local-parent")
+    assert (_name(), pr.active_source()) == ("gamma", "session")
+
+
+def test_an_unreadable_hermes_record_is_no_project_and_logged_once(projects, monkeypatch):
+    _hermes_env(monkeypatch)
+    pr.set_active_setting("beta")
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) "
+                 "VALUES ('local-abc', 'hermes_project', '{not')")
+    conn.commit()
+    conn.close()
+    assert (_name(), pr.active_source()) == (None, None)
+    assert _name() is None
+    assert [r["outcome"] for r in _resolver_rows()] == ["hermes-record-unreadable"]
+
+
+def test_a_hermes_record_naming_an_unregistered_project_warns_once(projects, monkeypatch, capsys):
+    _hermes_env(monkeypatch)
+    pr.set_active_setting("beta")
+    hook_state.set_hermes_project("local-abc", "nope", "use")
+    assert (_name(), pr.active_source()) == (None, None)
+    assert _name() is None
+    assert capsys.readouterr().err == ("WARN this Hermes session's record names 'nope', "
+                                       "which is not a registered project; ignored\n")
+
+
+def test_a_hermes_child_follows_its_parent_live(projects, monkeypatch):
+    _hermes_env(monkeypatch, "local-child")
+    pr.set_active_setting("beta")
+    hook_state.set_hermes_project("local-parent", "gamma", "use")
+    hook_state.set_hermes_follow("local-child", "local-parent")
+    assert (_name(), pr.active_source()) == ("gamma", "session")
+    hook_state.set_hermes_project("local-parent", "alpha", "use")
+    assert (_name(), pr.active_source()) == ("alpha", "session")
+    hook_state.set_hermes_project("local-parent", "", "clear")
+    assert (_name(), pr.active_source()) == (None, None)
+
+
+def test_a_hook_pinned_to_a_hermes_session_answers_as_the_shell_does(projects, monkeypatch):
+    """With HERMES_SESSION_ID in the environment, and with none (the pinned id
+    has a hermes_project row): the same answers as the shell tool."""
+    pr.set_active_setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    hook_state.set_hermes_project("local-abc", "gamma", "use")
+    _hermes_env(monkeypatch)
+    shell = (_name(), pr.active_source())
+    pr.use_session("local-abc")
+    assert (_name(), pr.active_source()) == shell == ("gamma", "session")
+    monkeypatch.delenv("HERMES_SESSION_ID")
+    assert (_name(), pr.active_source()) == ("gamma", "session")      # the row marks it Hermes
+    hook_state.set_hermes_project("local-abc", "", "clear")
+    assert (_name(), pr.active_source()) == (None, None)
+
+
+def test_a_pinned_hook_in_a_hermes_process_takes_the_pinned_session(projects, monkeypatch):
+    """The pinned id wins over HERMES_SESSION_ID; with no record it has no project."""
+    _hermes_env(monkeypatch, "local-other")
+    hook_state.set_hermes_project("local-other", "gamma", "use")
+    pr.set_active_setting("beta")
+    pr.use_session("local-abc")
+    assert (_name(), pr.active_source()) == (None, None)
+
+
+@pytest.mark.parametrize("variable", ["CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"])
+def test_a_claude_code_process_is_never_a_hermes_session(projects, monkeypatch, variable):
+    """HERMES_SESSION_ID inherited from a Hermes terminal, a record for it, no
+    pin: today's order, and nothing read or logged for Hermes."""
+    monkeypatch.setenv("HERMES_SESSION_ID", "local-abc")
+    monkeypatch.setenv(variable, "4321")
+    hook_state.set_hermes_project("local-abc", "gamma", "use")
+    pr.set_active_setting("beta")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    assert (_name(), pr.active_source()) == ("alpha", "env")
+    _stamp("cc-1", project="beta")
+    pr.use_session("cc-1")                               # a Claude Code hook: its stamp, as today
+    assert (_name(), pr.active_source()) == ("beta", "session")
+    assert _resolver_rows() == []
+
+
+def test_a_pinned_session_with_a_hermes_row_is_hermes_even_with_claude_pid(projects, monkeypatch):
+    """A Hermes started from a Claude Code shell inherits CLAUDE_PID: its hooks,
+    pinned to a session that has a row, still answer from the record."""
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    pr.set_active_setting("beta")
+    hook_state.set_hermes_project("local-abc", "gamma", "use")
+    pr.use_session("local-abc")
+    assert (_name(), pr.active_source()) == ("gamma", "session")
+    hook_state.set_hermes_project("local-abc", "", "clear")
+    assert (_name(), pr.active_source()) == (None, None)
+
+
+def test_a_pinned_claude_code_session_with_a_broken_hooks_db_is_not_hermes(projects, monkeypatch, tmp_path):
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(hook_state, "DB_PATH", bad)
+    pr.set_active_setting("beta")
+    pr.use_session("s1")
+    assert (_name(), pr.active_source()) == ("beta", "setting")
+
+
+def test_no_hermes_session_loads_nothing_new(projects, monkeypatch):
+    """No pin and no HERMES_SESSION_ID: step 0 never reaches hook_state."""
+    monkeypatch.setattr(pr, "_hook_state", lambda: (_ for _ in ()).throw(AssertionError("loaded")))
+    assert (_name(), pr.active_source()) == ("alpha", "branch")
 
 
 # ── the setting file ──────────────────────────────────────────────────────────

@@ -87,17 +87,19 @@ def test_sync_writes_atomically(tmp_path, monkeypatch):
 @pytest.mark.parametrize("entry_type,importance", [
     ("decision", 7), ("fact", 8), ("insight", 7), ("event", 8),
 ])
-def test_block_carries_global_entries_only_while_a_project_is_active(
+def test_block_carries_brain_and_you_entries_only_while_a_project_is_active(
         mem_db, fake_projects, on_branch, entry_type, importance):
     """SIMP-D1-120: the tracked MEMORY.md never takes a project-scoped entry,
-    whichever project is active."""
+    whichever project is active; it is the brain's: simplex_mind plus you (SIMP-D1-180)."""
     on_branch("alpha-branch")
     mem_db.add_entry(f"alpha-only {entry_type} text", entry_type=entry_type,
                      importance=importance, scope="alpha")
     mem_db.add_entry(f"framework {entry_type} text", entry_type=entry_type,
-                     importance=importance, scope="global")
+                     importance=importance, scope="simplex_mind")
+    mem_db.add_entry(f"about the user {entry_type} text", entry_type=entry_type,
+                     importance=importance, scope="you")
     block = memory_sync.generate_auto_block()
-    assert f"framework {entry_type} text" in block
+    assert f"framework {entry_type} text" in block and f"about the user {entry_type} text" in block
     assert "alpha-only" not in block
 
 

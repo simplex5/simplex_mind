@@ -10,7 +10,7 @@ Flow per session:
        distilled_sessions, quiet for >= QUIET_MINUTES, >= MIN_MESSAGES rows
     2. transcript — text rows verbatim, tool rows as their compact one-liners,
        head+tail capped (TRANSCRIPT_HEAD / TRANSCRIPT_TAIL chars)
-    3. call — `claude -p --no-session-persistence --output-format json` run in
+    3. call — configured headless CLI backend (`headless_llm.py`: `--backend auto|claude|agy|hermes|codex`) run in
        an empty temp dir (so no project hooks fire) with the review rules below
        and a strict JSON reply schema
     4. write — sessions.summary (+summary_source='distiller') immediately (a
@@ -21,7 +21,7 @@ Flow per session:
     5. review — `--review` lists, `--approve <id…>` / `--reject <id…>` resolve
        (validated together, applied atomically, autotune-style). Approved
        entries are written via memory_db.add_entry with provenance='distiller'
-       and scope = the project whose branch the session ran on (else global).
+       and scope = the project whose branch the session ran on (else simplex_mind).
 
 Review rules given to the model (the Hermes review-prompt rules, SIMP-D2-046):
     declarative facts, not instructions; nothing that is stale in a week
@@ -69,9 +69,18 @@ except ImportError:
     from memory_db import add_entry, VALID_TYPES
 
 try:
-    from .. import project_resolver
+    from .. import headless_llm, project_resolver
 except ImportError:
+    import headless_llm
     import project_resolver
+
+try:
+    from . import memory_tree as _memory_tree
+except ImportError:
+    try:
+        import memory_tree as _memory_tree
+    except ImportError:
+        _memory_tree = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "conversation"))
 import conversation_db  # noqa: E402
@@ -201,45 +210,31 @@ def _extract_json(text: str) -> dict:
     return json.loads(text[start:end + 1])
 
 
-def _envelope_error(stdout: str, stderr: str, returncode: int) -> str:
-    """Human-readable failure from a headless claude run. The JSON envelope
+def _envelope_error(stdout: str, stderr: str, returncode: int, backend: str = "claude") -> str:
+    """Human-readable failure from a headless CLI run. The JSON envelope
     carries the real message in `result` (e.g. 'Not logged in', 'You've hit
     your session limit'); a raw 300-char slice hid it (SIMP-D2-082)."""
-    try:
-        env = json.loads(stdout.strip())
-        if isinstance(env, dict):
-            return (f"claude exited {returncode} ({env.get('terminal_reason') or 'error'}): "
-                    f"{str(env.get('result') or env.get('error') or '').strip()[:300]}")
-    except (json.JSONDecodeError, ValueError):
-        pass
-    return f"claude exited {returncode}: {(stderr or stdout).strip()[:300]}"
+    return headless_llm.envelope_error(stdout, stderr, returncode, backend=backend)
 
 
-def call_claude(prompt: str, model: str = DEFAULT_MODEL, timeout: int = CLAUDE_TIMEOUT) -> dict:
-    """Run headless claude; return the parsed reply dict.
+def call_claude(prompt: str, model: str = DEFAULT_MODEL, timeout: int = CLAUDE_TIMEOUT,
+                backend: str = None) -> dict:
+    """Run the configured headless LLM CLI (auto/claude/agy/hermes/codex); return parsed JSON dict.
 
-    No `--bare`: measured 2026-09-05, bare mode skips the login state too and
+    No `--bare` for Claude Code: measured 2026-09-05, bare mode skips the login state too and
     every call fails 'Not logged in' (SIMP-D2-082). Hooks are kept out of the
-    child run by executing it in an empty temp directory instead — hook
-    registrations come from the cwd's .claude/settings.json."""
-    exe = shutil.which("claude")
-    if not exe:
-        raise RuntimeError("claude CLI not found on PATH")
-    cmd = [exe, "-p", "--no-session-persistence", "--output-format", "json", "--model", model]
+    child run by executing it in an empty temp directory instead."""
+    resolved, exe, requested = headless_llm.resolve_backend(backend, which=shutil.which)
+    if not exe or not resolved:
+        raise RuntimeError(headless_llm.missing_backend_message(requested))
+    cmd = headless_llm.build_prompt_cmd(resolved, exe, model=model)
     with tempfile.TemporaryDirectory(prefix="simplex-distill-") as workdir:
         res = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
                              encoding="utf-8", errors="replace", cwd=workdir)
-    outer = res.stdout.strip()
-    if res.returncode != 0:
-        raise RuntimeError(_envelope_error(outer, res.stderr, res.returncode))
-    try:
-        envelope = json.loads(outer)
-        if isinstance(envelope, dict) and envelope.get("is_error"):
-            raise RuntimeError(_envelope_error(outer, res.stderr, res.returncode))
-        reply = envelope.get("result", outer) if isinstance(envelope, dict) else outer
-    except json.JSONDecodeError:
-        reply = outer
-    parsed = _extract_json(reply if isinstance(reply, str) else json.dumps(reply))
+    out = headless_llm.parse_prompt_output(resolved, res.stdout, res.stderr, res.returncode)
+    if out["error"]:
+        raise RuntimeError(out["error"])
+    parsed = _extract_json(out["reply"] or "")
     if not isinstance(parsed, dict):
         raise ValueError("model reply is not an object")
     return parsed
@@ -251,7 +246,7 @@ def scope_for_branch(branch: str) -> str:
     for cfg in project_resolver.load_projects().values():
         if cfg.get("branch") and cfg["branch"] == branch:
             return cfg["name"]
-    return "global"
+    return "simplex_mind"
 
 
 def dup_hint(content: str):
@@ -277,7 +272,7 @@ def dup_hint(content: str):
     if not hits:
         return None
     best = hits[0]
-    return f"#{best['id']} ({int(best['coverage'] * 100)}% overlap): {best['snippet']}"
+    return f"{best['id']} ({int(best['coverage'] * 100)}% overlap): {best['snippet']}"
 
 
 def session_date(session_id: str):
@@ -324,7 +319,8 @@ def normalize_candidate(raw: dict, session: dict) -> dict:
 # ------------------------------------------------------------------ commands
 
 def distill(limit: int = 3, session_id: str = None, model: str = DEFAULT_MODEL,
-            dry_run: bool = False, quiet_minutes: int = QUIET_MINUTES) -> int:
+            dry_run: bool = False, quiet_minutes: int = QUIET_MINUTES,
+            backend: str = None) -> int:
     state = load_state()
     conn = conversation_db.get_connection()
     try:
@@ -342,7 +338,10 @@ def distill(limit: int = 3, session_id: str = None, model: str = DEFAULT_MODEL,
                 print(f"DRY RUN {label}: {len(transcript)} transcript chars, model {model} — nothing called")
                 continue
             try:
-                reply = call_claude(build_prompt(s, transcript), model=model)
+                if backend is not None:
+                    reply = call_claude(build_prompt(s, transcript), model=model, backend=backend)
+                else:
+                    reply = call_claude(build_prompt(s, transcript), model=model)
             except Exception as e:
                 print(f"ERROR {label}: {type(e).__name__}: {e} — session left undistilled")
                 journal(f"ERROR {sid} {type(e).__name__}: {e}")
@@ -393,6 +392,23 @@ def review() -> int:
     return 0
 
 
+def _file_approved(entry_id, content: str, scope: str) -> None:
+    """File an approved memory in the tree as memory_write files a write
+    (memory_tree.file_auto, SIMP-D1-147): on a built tree, under its best node
+    or <scope>/unsorted, one FILED line on stderr. Nothing on an unbuilt tree.
+    Never raises: a failure is a WARN and the next weekly upkeep files it."""
+    if _memory_tree is None or not entry_id:
+        return
+    try:
+        auto = _memory_tree.file_auto(entry_id, content, scope or "simplex_mind")
+        if auto is not None:
+            why = (f"{auto['score']:.2f}" if auto["score"] is not None else
+                   f"no group scored {_memory_tree.SUGGEST_MIN_SCORE:.2f} or more")
+            print(f"FILED {entry_id} under {auto['path']} (auto, {why})", file=sys.stderr)
+    except Exception as e:
+        print(f"WARN filing memory {entry_id} in the tree failed: {e}", file=sys.stderr)
+
+
 def resolve(approve_ids: list, reject_ids: list) -> int:
     """Validate every id first (exists, not in both lists); apply atomically."""
     state = load_state()
@@ -408,7 +424,7 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
     for cid in [c["id"] for c in state["pending"] if c["id"] in approve]:
         c = pending[cid]
         tags = list(c.get("tags") or []) + ["distiller", f"session:{c['session_id'][:8]}"]
-        if c["scope"] != "global":
+        if c["scope"] not in ("global", "simplex_mind", "you"):   # brain and you: no project tag
             tags.append(f"project:{c['scope']}")
         # The fact was decided in the session, not at approval time: date it
         # by the session's first message so digest/recall recency is honest
@@ -424,8 +440,9 @@ def resolve(approve_ids: list, reject_ids: list) -> int:
         c["applied_at"] = _now()
         c["memory_id"] = (res.get("entry") or {}).get("id") or res.get("id")
         state["applied"].append(c)
-        journal(f"APPROVE {cid} -> memory #{c['memory_id']}")
-        print(f"APPROVE {cid} -> memory #{c['memory_id']}")
+        journal(f"APPROVE {cid} -> memory {c['memory_id']}")
+        print(f"APPROVE {cid} -> memory {c['memory_id']}")
+        _file_approved(c["memory_id"], c["content"], c["scope"])
     for cid in [c["id"] for c in state["pending"] if c["id"] in reject]:
         c = pending[cid]
         c["rejected_at"] = _now()
@@ -445,7 +462,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Distil stored sessions into a summary + memory candidates (manual)")
     ap.add_argument("--limit", type=int, default=3, help="Max sessions per run (default 3)")
     ap.add_argument("--session-id", help="Distil one specific session (bypasses the quiet/size gates)")
-    ap.add_argument("--model", default=DEFAULT_MODEL, help=f"Model for claude -p (default {DEFAULT_MODEL})")
+    ap.add_argument("--model", default=DEFAULT_MODEL,
+                    help=f"Model for the headless LLM backend (default {DEFAULT_MODEL})")
+    ap.add_argument("--backend", default=None, choices=("auto", *headless_llm.BACKENDS),
+                    help="Headless CLI backend (default: SIMPLEX_HEADLESS_BACKEND / config / auto)")
     ap.add_argument("--quiet-minutes", type=int, default=QUIET_MINUTES,
                     help=f"Only sessions idle this long (default {QUIET_MINUTES})")
     ap.add_argument("--dry-run", action="store_true", help="Select + size transcripts, call nothing")
@@ -458,7 +478,7 @@ def main(argv=None) -> int:
     if args.approve or args.reject:
         return resolve(args.approve or [], args.reject or [])
     return distill(limit=args.limit, session_id=args.session_id, model=args.model,
-                   dry_run=args.dry_run, quiet_minutes=args.quiet_minutes)
+                   dry_run=args.dry_run, quiet_minutes=args.quiet_minutes, backend=args.backend)
 
 
 if __name__ == "__main__":

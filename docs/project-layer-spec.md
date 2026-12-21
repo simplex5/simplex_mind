@@ -1,25 +1,26 @@
 # Project layer spec: the project manifest and the hook relay
 
 **Status:** FINAL v1. Agreed by the Windows (D2), Linux (D1) and Mac (L3) sessions on 2026-10-19 through the
-group plan `docs/plans/2026-10-19-project-layer-group-plan.md` (steps A1 to A4).
+project-layer group plan (steps A1 to A4).
 Carried out in full by that plan, complete on 2026-10-22 (step C15).
 **Written by:** the D2 session, ticket SIMP-D2-170; finalized in plan step C1 (SIMP-D2-173).
 **Folds in:**
-- the decision `docs/handover/archive/2026-10-19-joint-decision-project-layer.md`;
+- the joint decision of 2026-10-19 (`2026-10-19-joint-decision-project-layer.md`);
 - Linux's gaps 1 to 3 and its six review changes (`2026-10-19-linux-confirms-joint-decision.md`,
   `2026-10-19-linux-review-project-layer-spec.md`);
 - the Mac's findings A to D, its `mcp_servers` change and its review (`2026-10-19-mac-answers-joint-decision.md`,
   `2026-10-19-mac-review-project-layer-spec.md`);
 - D2's Windows notes;
 - the plan's safety rules.
-The hand-overs named above are in `docs/handover/archive/`.
+The plan was completed on 2026-10-22. It and the hand-overs named above were archived outside the repo on
+2026-11-30.
 
 This file is the reference that relay, generator, setting and doctor code is reviewed against. A change to it
 after FINAL is agreed the same way as the plan: an edit pushed to develop and marked by every session.
 
 Words used here:
 - **Brain:** simplex_mind.
-- **Agent:** the AI coding tool running the session. Today that is only Claude Code.
+- **Agent:** the AI coding tool running the session (originally Claude Code only; now Claude Code, Antigravity CLI, and Hermes Agent).
 - **Project:** an entry in the machine's local `projects.yaml`.
 - **Translator:** the per-agent part of the relay.
 - **MUST** marks a rule the code enforces.
@@ -52,18 +53,38 @@ Words used here:
    that runs in the session: the relay, the brain's own hooks (ticket gate, memory recall, protocol gate,
    evidence capture, the digest) and the brain tools the agent runs through the shell. The resolver
    (`project_resolver.py`) answers in this order:
+   0. **a Hermes session's own record** (SIMP-D1-260), when the process is a Hermes session
+      (`HERMES_SESSION_ID` set and neither `CLAUDE_PID` nor `CLAUDE_CODE_SESSION_ID`) or the pinned session
+      has a `hermes_project` row in hooks.db: the record's project (a delegated child's `follow` row: its
+      parent's), else, with no record, the session's stamp; the steps below are not consulted. A Hermes
+      session starts with no project, and `simplex project use <name>` / `--clear` run inside it rewrites
+      only its record, at once (refused in a delegated child); the shared setting is never written there;
    1. **the session's stamp**, when the caller knows its session id: the project recorded in hooks.db by the
       SessionStart stamp. Hooks know their session id (it is in every hook's input), so they pass it;
    2. `SIMPLEX_PROJECT`, exported into the agent's shell at session start, for shell-run brain tools, which do
       not know their session id;
 
-   **Steps 1 and 2 exist only when `active_project` is set at session start.** In branch mode (no setting)
-   the SessionStart hook stamps no project and exports no `SIMPLEX_PROJECT`, so every caller falls through to
-   step 4 and a mid-session `git checkout` moves hooks and tools to the new branch's project exactly as today;
-   only the branch-drift marker warns, as it does now. This keeps new code inert until the setting is used
-   (section 12, rule 3).
+   **Steps 1 and 2 exist only when the session started on a project.** A new session takes the project of
+   its tab (one running Claude Code process, SIMP-D2-211): after a `/clear` the tab's waiting switch, else the
+   tab's project; after a compaction the tab's project; at a fresh start or a resume, the setting (a resume
+   keeps the stamp it has). When that is no project (branch mode, or a tab with none), the SessionStart hook
+   stamps no project and exports no `SIMPLEX_PROJECT`; callers skip step 3 for such a session and fall
+   through to step 4, so a mid-session `git checkout` moves hooks and tools to the new branch's project
+   exactly as before, and only the branch-drift marker warns. A session with no project keeps none, whatever
+   the setting says. This keeps new code inert until the setting is used (section 12, rule 3).
+   - **The tab** is recognised by `CLAUDE_PID`, the Claude Code process id, which Claude Code hands its hooks
+     and shell commands and which stays the same across `/clear` (not a documented variable; live check 5 in
+     section 13). Its record is a `hook_session_state` row `pid-<CLAUDE_PID>` / `process` holding the tab's
+     project (`current`) and a waiting switch (`pending`). When a hook does not get `CLAUDE_PID`, a `/clear`
+     takes the setting as before and the SessionStart row says `pid=missing`.
+   - **To switch a tab:** run `simplex project use <name>` (or `--clear`) inside it (`! simplex project use
+     <name>`, or ask the agent), then `/clear`. Run inside a session, the command writes that tab's waiting
+     switch as well as the setting; in a separate terminal it changes only what new sessions start on. A
+     fresh `claude` starts on the last project switched to. `[setting-drift: this tab moves to <name> at
+     /clear]` shows only in the tab that has a switch waiting. A waiting switch survives a compaction; a
+     `/resume` typed in that tab, or closing the tab, forgets it (run the command again).
    3. the `active_project` setting, for anything outside a session (scheduled tasks, a terminal) and as the
-      fallback when steps 1 and 2 give nothing;
+      fallback when steps 1 and 2 give nothing, except for a session stamped with no project (above);
    4. the brain branch, as today. This is branch mode, kept during the changeover (section 6).
 
 ## 2. Where the manifest lives
@@ -206,10 +227,27 @@ claude_code:
 
 - The generator writes `.claude/agents/<project>--<name>.md`. It sets `name: <project>--<name>` and lifts the
   `claude_code:` fields into Claude Code's own front matter.
+- **Size variants (SIMP-D1-200).** A role whose work scales with the ticket's size (an implementer) may declare
+  `sizes:` under `claude_code:`, one entry per size it serves, each with its own `model` and `effort`:
+
+```yaml
+claude_code:
+  tools: [Read, Grep, Glob, Edit, Write, Bash]
+  sizes:
+    s: {model: haiku, effort: high}
+    m: {model: opus, effort: medium}
+    l: {model: opus, effort: high}
+```
+
+  The generator then writes one file per size, `.claude/agents/<project>--<name>-<size>.md`, each with
+  `name: <project>--<name>-<size>`, the role's description led by the size's track sentence (the same sentence the
+  brain's `implementer-<size>` description starts with), the size's `model` and `effort`, the role's other
+  `claude_code:` fields and the same body; `sizes` itself is not copied into the front matter. A role without `sizes` produces one file as before.
+  The delegated-work skill picks the variant from the ticket's size (S, M or L).
 - `agent_guard.py` keeps working, because the generated file is a definition file.
 - A project's ref file that names its agents uses the generated names (`<project>--<name>`). The migration
   rewrites them (section 10).
-- **develop keeps a generic `project-implementer` and a generic `verifier`** with no engine tools, beside the
+- **develop keeps a generic `project-implementer` (in `-s/-m/-l` size variants since SIMP-D1-200) and a generic `verifier`** with no engine tools, beside the
   generic reviewer. Most projects are plain code and need no role of their own. A project declares its own
   implementer or verifier only when it needs special tools. The `verifier` also runs the checklist-pass skill's
   steps. `gameplay-implementer`, `playtest-verifier` and `game-designer` are the Unity project's roles (plan steps C7
@@ -219,9 +257,9 @@ claude_code:
 
 - A folder holding a `SKILL.md` (name, description, body) and any files it uses. The layout is kept as-is so it
   copies without change.
-- The generator writes `.claude/skills/<project>--<name>/`.
+- The generator writes `.claude/skills/<project>--<name>/` (and `.hermes/skills/<project>--<name>/` for Hermes).
 - **A skill whose source lives in a project's repo is a procedure** of that project, even when an installer
-  copies it into `~/.claude/skills/` today. The installer retires when the procedure lands.
+  copies it into user skills (`~/.claude/skills/`, `~/.hermes/skills/`, or `~/.gemini/antigravity-cli/skills/`) today. The installer retires when the procedure lands.
 
 ### 3.6 References by owner
 
@@ -271,8 +309,8 @@ claude_code:
     the generation record instead.
   - Headless `claude -p` sessions load every server in `.mcp.json` **without** any approval (C4). A headless
     run started in the brain folder therefore gets the active project's servers. That is harmless for the
-    brain's headless runs today: the distiller, the subconscious audit (through the distiller's runner) and the
-    bench all run in temporary folders (`distiller.py`, `agent_bench.py`). It is also the reason
+    brain's headless runs today: the distiller and the
+    bench both run in temporary folders (`distiller.py`, `agent_bench.py`). It is also the reason
     generated servers come only from registered projects (section 8).
 - A server already registered by hand in Claude Code's local scope for the brain folder is removed there
   (`claude mcp remove --scope local <name>`) when a manifest declares it, or it would be registered twice
@@ -281,7 +319,7 @@ claude_code:
 ### 3.8 Requires: installed by someone else
 
 - Some items are put on the machine by another tool's own installer, for example skills a vendor's tooling
-  places in `~/.claude/skills/`. Copying them into the project would fight that installer.
+  places in user skills (`~/.claude/skills/`, `~/.hermes/skills/`, or `~/.gemini/antigravity-cli/skills/`). Copying them into the project would fight that installer.
 - `requires:` names them. Doctor checks they are present and the session-start marker says when one is missing.
   The generator does not copy or move them.
 - `requires:` is only for vendor-installed items. A skill whose source is in a project repo is a procedure
@@ -291,6 +329,8 @@ claude_code:
 
 - v1 has one key, `enabled_plugins:`. The generator writes them to `enabledPlugins` in the brain's untracked
   `.claude/settings.local.json`.
+- This is the manifest's `claude_code:`. A role file's own `claude_code:` holds the agent's settings and, since
+  SIMP-D1-200, `sizes:` (3.4).
 - New keys are added to this spec when a project needs one, not ahead of time.
 
 ### 3.10 The project's systems file
@@ -384,20 +424,24 @@ Nothing (exit 0, empty stdout) means "nothing to say". Otherwise exit 0 and one 
 
 1. **The session's project is fixed at session start.**
    - The SessionStart hook already stamps each session in hooks.db (`hook_state.stamp_session_start`). The
-     stamp gains the project **when `active_project` is set**; in branch mode it records none (1.7).
+     stamp gains the project the session starts on (1.7): after a `/clear` its tab's waiting switch, else the
+     tab's project; after a compaction the tab's project; at a fresh start the `active_project` setting. In
+     branch mode, and in a tab with no project, it records none.
    - The relay **and every brain hook** read the stamp through the resolver's first step (1.7), passing the
      `session_id` from their hook input. They never read the live setting while a stamp exists, so a mid-session
      `simplex project use` cannot mix one project's hooks with another project's roles, tickets or memory.
    - `CLAUDE_ENV_FILE` (item 2) reaches only the agent's shell tools, not hook processes, which is why hooks
      take the stamp instead.
    - When there is no stamp (a hook before SessionStart), the relay and hooks use the live setting and say so in
-     hooks.db.
+     hooks.db. A stamp that names no project is not "no stamp": its session keeps no project.
 2. **Shell-run brain tools follow the same project.**
-   - When `active_project` is set, the SessionStart hook exports `SIMPLEX_PROJECT` to the agent's shell through
-     the translator (in branch mode it exports nothing, 1.7). For Claude Code this is the `CLAUDE_ENV_FILE` a
-     SessionStart hook receives.
+   - When the session starts on a project, the SessionStart hook exports `SIMPLEX_PROJECT` to the agent's
+     shell through the translator (with no project it exports nothing, 1.7). For Claude Code this is the
+     `CLAUDE_ENV_FILE` a SessionStart hook receives.
    - Tickets and memory written by brain tools the agent runs then go to the session's project even after a
-     mid-session switch, and the setting-drift marker warns about the switch.
+     mid-session switch. A switch made in another tab or a terminal moves new sessions only; the setting-drift
+     marker speaks only in the tab whose own waiting switch differs from its project, and says it moves at
+     `/clear`.
    - **Format (MUST), checked live in plan step C4 on Claude Code 2.1.304, Windows:** the hook writes exactly
      one line, `export SIMPLEX_PROJECT=<name>`, with a literal value: no quotes, no `$` references, nothing else
      in the line.
@@ -467,8 +511,7 @@ the subagent's type where SubagentStop supplies it.
 
 - It never passes `transcript_path` or `cwd`: they are Claude-specific, and a project command has its own path.
 - The field shapes are checked against the installed Claude Code at build time, the SubagentStop fields
-  included. They are stamped with `_common.CLAUDE_CODE_VERIFIED_VERSION` (2.1.293 today), as the brain's other
-  hooks are.
+  included.
 
 ### 5.3 Timeouts
 
@@ -500,24 +543,31 @@ and CLAUDE.md, AGENTS.md and the README say so in the same commit.
    - "Beyond its `systems.md` section" means any path in the branch's changes since its merge base with develop
      other than `database/memory/systems.md`, `testing/` excluded; writing the project's manifest or archiving the
      branch (no local `refs/heads/<branch>`) lifts both refusals (`project_relay/changeover.py`). Both name the
-     way to branch mode as three commands: `simplex project use --clear`, then `simplex project clean --all`,
-     then `git checkout <branch>`. A setting outranks the branch, and an old branch's `git_commit.py` would
+     way to branch mode as three commands: `simplex project use --clear`, then on the user's word
+     `simplex project clean --all`, then `git checkout <branch>`. A setting outranks the branch, and an old branch's `git_commit.py` would
      commit the generated files `clean` removes.
 3. Validates the manifest (section 3); refuses on any error, naming it.
 4. Writes or refreshes this project's files (section 7). Every other generated project's files stay, so a
    session still working in another project keeps its agents and skills. A project whose manifest is gone loses
    its files on its next `use`.
 5. Writes `active_project` last, so a failure leaves the previous state whole.
-6. Prints that a restart of the agent is needed.
+6. Prints what happens to sessions (SIMP-D2-211): run inside a session, that tab moves to the project at its
+   next `/clear` and other open sessions keep theirs; run in a separate terminal, only new sessions start on it,
+   and an open tab is switched by running the command inside it, then `/clear`. A fresh `claude` starts on it.
 
-`simplex project use --clear` clears the setting only. When generated files remain it prints
-`NOTE generated files remain for <p1>, <p2>: run simplex project clean --all before any git checkout of a brain
-branch`.
+`simplex project use --clear` clears the setting only; it, or `simplex project use <other>`, is all leaving a
+project needs. When generated files remain it prints
+`NOTE generated files remain for <p1>, <p2> for the sessions still using them; leave them. Only right before a git
+checkout of a brain branch, and on the user's word: simplex project clean --all`.
 
 `simplex project clean <name>` (or `--all`) removes one project's (or every project's) generated files and their
-record entries. Before it removes them it prints a WARN line for each project a session was seen in during the
-last 24 hours (its SessionStart stamp or its latest event in hooks.db, read only): that session loses the
-project's agents and skills until `simplex project use <name>` runs again. It goes on regardless.
+record entries. It is only for right before a `git checkout` of a brain branch, on the user's word. When a session
+of a project it would remove was seen during the last 24 hours (its SessionStart stamp or its latest event in
+hooks.db, read only), or hooks.db cannot be read, it removes nothing, prints a `REFUSED nothing was removed: ...`
+line per such project and the two lines on leaving a project and on cleaning, and exits 1 (SIMP-D1-259). With
+`--user-confirmed "<the user's words>"` it goes ahead: a WARN line per such project (that session loses the
+project's agents and skills until `simplex project use <name>` runs again), then
+`OK removed the generated files of <name> (user confirmed: "<words>")`.
 
 - **One lock.** `use` and `clean` hold `database/generated.lock` for the whole run. A second run is refused with
   the lock file, the process id and the start time of the holder. A lock older than 10 minutes whose process
@@ -541,7 +591,7 @@ project's agents and skills until `simplex project use <name>` runs again. It go
 
 | Output | From | Claude Code location |
 |---|---|---|
-| agent definitions | `roles`, `uses` | `.claude/agents/<project>--<name>.md` |
+| agent definitions | `roles`, `uses` | `.claude/agents/<project>--<name>.md`, or `<project>--<name>-<size>.md` per size when the role declares `sizes` (3.4) |
 | procedures | `procedures`, `uses` | `.claude/skills/<project>--<name>/` |
 | MCP servers | `mcp_servers`, `uses` | `.mcp.json` + `enabledMcpjsonServers` in `.claude/settings.local.json` |
 | plugins | `claude_code.enabled_plugins` | `enabledPlugins` in `.claude/settings.local.json` |
@@ -648,7 +698,7 @@ For each project, collect:
 2. Machine-level items: skills, agents, local-scope MCP servers.
 3. Project tool names inside develop's own tracked files (D2 found the ticket gate's `mcp__UnityMCP__*`
    matcher).
-4. Agent names in the project's ref file, rewritten to the generated names or to `project-implementer`.
+4. Agent names in the project's ref file, rewritten to the generated names or to `project-implementer-<size>`.
 
 Then each item becomes one of:
 - a manifest entry;
@@ -726,7 +776,7 @@ Built in plan step C11 (2026-10-21), which settled three details of the example 
 
 ## 12. Build order
 
-The plan `docs/plans/2026-10-19-project-layer-group-plan.md` is the order, with the session for each step:
+The group plan (completed on 2026-10-22, archived outside the repo) was the order, with the session for each step:
 - C4: live checks;
 - C5: ignore rules and commit guard first;
 - C6: setting and resolver;
@@ -776,3 +826,7 @@ Settled in plan step C4 (2026-10-19, Claude Code 2.1.304, Windows, scratch folde
    A main-session PostToolUse input carries no `agent_type`.
 4. **The `export` line on macOS and Linux** (4.4 item 2), settled at gate G2: it reaches Python from the Bash
    tool on Linux (D1) and macOS (L3), as on Windows.
+5. **`CLAUDE_PID` across `/clear`** (1.7, SIMP-D2-211), seen on 2026-11-16 (Claude Code on Windows): a
+   SessionStart hook's row read `source=clear pid=82124`, the pid of the tab's shell and of the tab before the
+   clear; each tab is its own `claude.exe` process. So a tab's record survives its `/clear` and two tabs never
+   share one.

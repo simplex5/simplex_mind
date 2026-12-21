@@ -42,6 +42,24 @@ false-positive record is what justifies (or vetoes) a future deny mode.
 Bash-mutation detection is explicitly out of scope — classifying which Bash
 commands mutate files is a false-positive minefield.
 
+Modes (SIMP-D2-207): before the ticket check, on every gated call, three more
+parts run, each in its own try, warn-only like the rest:
+- Brain-edit flag: an edit inside the brain root (not under its .work/ scratch
+  folders) sets hooks.db BRAIN_EDIT_HOOK {"edited_at"} when unset; the Stop
+  hook doctor_stop.py reads it to run doctor after the reply, and clears it.
+- Talk warning: the mode the user typed (hooks.db MODE_HOOK, written by
+  protocol_gate) is talk and the target is managed -> `[mode: talk - this edit
+  is outside talk mode]`, once per time talk was typed (talk_warned_for).
+- Careful-list warning: the target is a script a hook command of the brain's
+  .claude/settings.json runs, settings.json itself or tickets/ticket_db.py,
+  the user did not type quick, and no ticket touched this session in the
+  BRAIN's tickets.db carries a size -> `[mode: <file> is on the careful list -
+  size the ticket, or the user types quick]`, once per session. A missing or
+  unreadable brain database gives no warning and one `degraded` mode row per
+  session; an old one without a size column gives no warning and one `skipped`
+  `no-size-column` row per session.
+Their markers and context lines lead the ticket gate's own, in one JSON object.
+
 Guarantees:
 - Always exits 0 (fail-open) — a broken gate must never block an edit.
 - Never emits a permissionDecision: the harness's normal permission flow is
@@ -56,7 +74,6 @@ Guarantees:
 
 import json
 import re
-import sqlite3
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -101,10 +118,10 @@ if __name__ == "__main__":
 try:
     from .. import project_resolver
     from ..memory import hook_state
-    from .._common import REPO_ROOT as _REPO_ROOT
+    from .._common import REPO_ROOT as _REPO_ROOT, connect_db
 except ImportError:
     import project_resolver
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, connect_db
     from memory import hook_state
 
 GATED_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
@@ -235,7 +252,7 @@ def _has_session_ticket(session_start: str) -> list:
     tickets — a gate that cannot trip enforces nothing. "Touched this session"
     is the smallest signal that work is actually happening under a ticket."""
     db_path = Path(project_resolver.get_ticket_db_path(None))
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         rows = con.execute(
             "SELECT id FROM tickets "
@@ -247,6 +264,172 @@ def _has_session_ticket(session_start: str) -> list:
         return [r[0] for r in rows]
     finally:
         con.close()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+TALK_CONTEXT = (
+    "<mode> This session's mode is talk (the user typed it): answer only, no edit, no ticket, no "
+    "commit. This edit is outside talk mode. If the user's latest message asks for a change, tell them "
+    "to start a message with the mode word they want (quick, careful or debug) and do not edit until "
+    "they do. This warning fires once. </mode>"
+)
+# A hook script in a settings.json command: ${CLAUDE_PROJECT_DIR}/<path>.py
+_HOOK_SCRIPT_RE = re.compile(r"\$\{CLAUDE_PROJECT_DIR\}/([^\"'\s;]+?\.py)(?=[\"'\s;]|$)")
+
+
+def _brain_root() -> Path:
+    return Path(_REPO_ROOT).resolve()
+
+
+def careful_list() -> set:
+    """The brain files whose change is Careful work (CLAUDE.md, Modes; SIMP-D2-207),
+    as resolved paths: every script a hook command of the brain's
+    .claude/settings.json runs, settings.json itself and tickets/ticket_db.py
+    (the closure guard). Read from settings.json at run time; a missing or
+    unreadable file leaves the last two."""
+    root = _brain_root()
+    settings = root / ".claude" / "settings.json"
+    paths = {settings.resolve(), (root / "src" / "utils" / "agent_skills" / "tickets" / "ticket_db.py").resolve()}
+    try:
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        for groups in (data.get("hooks") or {}).values():
+            for group in groups or []:
+                for hook in (group or {}).get("hooks") or []:
+                    for rel in _HOOK_SCRIPT_RE.findall(str((hook or {}).get("command") or "")):
+                        paths.add((root / rel).resolve())
+    except Exception:
+        pass  # no settings.json, or not readable: the two fixed paths stay
+    return paths
+
+
+def _careful_name(target: Path) -> str:
+    """The file as the warning names it: relative to src/utils/agent_skills/
+    when under it, else relative to the brain root, forward slashes."""
+    root = _brain_root()
+    skills = root / "src" / "utils" / "agent_skills"
+    base = skills if target.is_relative_to(skills) else root
+    return target.relative_to(base).as_posix()
+
+
+def _sized_brain_ticket(session_start: str):
+    """True when a ticket in the BRAIN's own tickets.db (never the routed one:
+    these are brain files, their ticket is a SIMP ticket) that is open,
+    in_progress or pending_user_verification and was created or touched since
+    the session started carries a size; None for an old database with no size
+    column. Raises when the database is missing or cannot be read."""
+    db_path = _brain_root() / "database" / "tickets.db"
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        if "size" not in {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}:
+            return None
+        row = con.execute(
+            "SELECT 1 FROM tickets "
+            "WHERE status IN ('open', 'in_progress', 'pending_user_verification') "
+            "AND (created_at >= ? OR updated_at >= ?) "
+            "AND size IS NOT NULL AND size != '' LIMIT 1",
+            (session_start, session_start),
+        ).fetchone()
+        return row is not None
+    finally:
+        con.close()
+
+
+def _mode_checks(session_id: str, target, managed: bool, state: dict) -> tuple:
+    """The brain-edit flag and the two mode warnings (SIMP-D2-207), each in its
+    own try: (markers, context lines). Never blocks; state changes are saved
+    here, in the ticket gate's own state blob (talk_warned_for, careful_warned,
+    careful_degraded, careful_no_size, session_start)."""
+    markers, lines = [], []
+    in_brain = False
+    if target is not None:
+        try:
+            root = _brain_root()
+            in_brain = target.is_relative_to(root) and target.relative_to(root).parts[:1] != (".work",)
+        except Exception:
+            in_brain = False
+
+    # C1: a brain file edited since doctor last ran (read by doctor_stop.py).
+    if in_brain:
+        try:
+            flag = hook_state.get_state(hook_state.BRAIN_EDIT_HOOK, session_id)
+            if not (isinstance(flag, dict) and flag.get("edited_at")):
+                hook_state.set_state(hook_state.BRAIN_EDIT_HOOK, session_id, {"edited_at": _now()})
+        except Exception:
+            pass
+
+    mode = None
+    try:
+        row = hook_state.get_state(hook_state.MODE_HOOK, session_id)
+        mode = row if isinstance(row, dict) else None
+    except Exception:
+        mode = None
+
+    # C2: an edit while the user's typed mode is talk, once per time it was set.
+    try:
+        if managed and mode and mode.get("mode") == "talk":
+            set_at = mode.get("set_at") or "?"
+            if state.get("talk_warned_for") != set_at:
+                state["talk_warned_for"] = set_at
+                hook_state.set_state("ticket_gate", session_id, state)
+                markers.append("[mode: talk - this edit is outside talk mode]")
+                lines.append(TALK_CONTEXT)
+                hook_state.log_event("ticket_gate", session_id, "mode", "fired", reason="talk-edit")
+    except Exception:
+        pass
+
+    # C3: a hook, a guard or the closure guard's file edited with no sized ticket.
+    try:
+        if (in_brain and not state.get("careful_warned")
+                and not (mode and mode.get("mode") == "quick")
+                and target in careful_list()):
+            if not state.get("session_start"):
+                _session_start(session_id, state)
+                hook_state.set_state("ticket_gate", session_id, state)  # stamp once, keep stable
+            try:
+                sized = _sized_brain_ticket(state["session_start"])
+            except Exception as e:
+                if not state.get("careful_degraded"):
+                    state["careful_degraded"] = True
+                    hook_state.set_state("ticket_gate", session_id, state)
+                    hook_state.log_event("ticket_gate", session_id, "mode", "degraded", reason=type(e).__name__)
+                sized = True   # unreadable: no warning
+            if sized is None:   # an old database with no size column: not a broken hook
+                if not state.get("careful_no_size"):
+                    state["careful_no_size"] = True
+                    hook_state.set_state("ticket_gate", session_id, state)
+                    hook_state.log_event("ticket_gate", session_id, "mode", "skipped", reason="no-size-column")
+                sized = True
+            if not sized:
+                name = _careful_name(target)
+                state["careful_warned"] = True
+                hook_state.set_state("ticket_gate", session_id, state)
+                markers.append(f"[mode: {name} is on the careful list - size the ticket, or the user types quick]")
+                lines.append(
+                    f"<mode> {name} is a hook, a guard or the closure guard's file: changing it is one of the "
+                    f"four kinds of work that are Careful (CLAUDE.md, Modes), and no ticket touched this session "
+                    f"carries a size. Size the ticket (ticket_update.py --id <ID> --size S|M|L --note "
+                    f"\"<reason>\") and follow Delegated Work, unless the user types quick. A delegated subagent "
+                    f"does not size a ticket: it reports this instead. This warning fires once per session. </mode>")
+                hook_state.log_event("ticket_gate", session_id, "mode", "fired", reason=f"careful-list:{name}")
+    except Exception:
+        pass
+    return markers, lines
+
+
+def _emit(markers: list, lines: list, marker: str = None, context: str = None) -> None:
+    """Print the mode warnings and the ticket gate's own output as ONE JSON
+    object (or nothing): markers joined by a space, context lines by a newline."""
+    markers = markers + ([marker] if marker else [])
+    lines = lines + ([context] if context else [])
+    if not markers and not lines:
+        return
+    out = {"systemMessage": " ".join(markers)}
+    if lines:
+        out["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "additionalContext": "\n".join(lines)}
+    print(json.dumps(out))
 
 
 def main() -> int:
@@ -273,41 +456,50 @@ def main() -> int:
     state = hook_state.get_state("ticket_gate", session_id) or {}
 
     target = _target_path(data)
+    outside = False
     if target is not None:
         try:
-            if not any(target.is_relative_to(root) for root in _managed_roots()):
-                return _done("skipped", "outside-managed-paths")
+            outside = not any(target.is_relative_to(root) for root in _managed_roots())
         except Exception:
             pass  # containment check trouble → treat as managed, keep checking
+
+    # The mode warnings and the brain-edit flag (SIMP-D2-207) run before the
+    # common returns; they leave with the ticket gate's own output, one object.
+    markers, lines = [], []
+    try:
+        markers, lines = _mode_checks(session_id, target, not outside, state)
+    except Exception:
+        markers, lines = [], []
+
+    if outside:
+        _emit(markers, lines)
+        return _done("skipped", "outside-managed-paths")
 
     try:
         if not state.get("session_start"):
             _session_start(session_id, state)
             hook_state.set_state("ticket_gate", session_id, state)  # stamp once, keep stable
         if _has_session_ticket(state["session_start"]):
+            _emit(markers, lines)
             return _done("skipped", "session-ticket-exists")
     except Exception as e:
         if not state.get("degraded_reported"):
             state["degraded_reported"] = True
             hook_state.set_state("ticket_gate", session_id, state)
-            print(json.dumps({"systemMessage":
-                              f"[ticket-gate degraded: ticket DB unreadable ({type(e).__name__}) "
-                              f"— run doctor.py]"}))
+            _emit(markers, lines, f"[ticket-gate degraded: ticket DB unreadable ({type(e).__name__}) "
+                                  f"— run doctor.py]")
+        else:
+            _emit(markers, lines)
         return _done("degraded", type(e).__name__)
 
     if state.get("warned"):
+        _emit(markers, lines)
         return _done("skipped", "already-warned")
     state["warned"] = True
     hook_state.set_state("ticket_gate", session_id, state)
 
-    print(json.dumps({
-        "systemMessage": "[ticket-gate: no ticket created or touched this session — "
-                         "demanded one before this edit]",
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "additionalContext": DEMAND,
-        },
-    }))
+    _emit(markers, lines, "[ticket-gate: no ticket created or touched this session — "
+                          "demanded one before this edit]", DEMAND)
     return _done("fired", "no-session-ticket")
 
 

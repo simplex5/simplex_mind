@@ -44,10 +44,36 @@ load_dotenv_if_available()
 # Import from sibling modules
 try:
     from .embed_memory import generate_embedding, bytes_to_embedding
-    from .memory_db import get_connection, scope_predicate
+    from .memory_db import (layout, read_scopes, resolve_id, scope_predicate, scope_weight, state_fields,
+                          visible_scopes, SPLIT)
 except ImportError:
     from embed_memory import generate_embedding, bytes_to_embedding
-    from memory_db import get_connection, scope_predicate
+    from memory_db import (layout, read_scopes, resolve_id, scope_predicate, scope_weight, state_fields,
+                        visible_scopes, SPLIT)
+
+
+def scope_weigher(project_scope: str = 'auto', query: str = ""):
+    """(the predicate scope to read, {scope: factor} function) of a search
+    (SIMP-D1-180): every scope is read; 'auto' or a scope name weighs each
+    memory by memory_db.scope_weight against that scope (the session's for
+    'auto'), a scope the query names (memory_tree.named_scopes) at 1.0;
+    '*' (--all-projects) weighs every memory 1.0."""
+    cache: Dict[Any, float] = {}
+    named = _named_scopes(query) if project_scope != '*' else ()
+
+    def weigh(scope) -> float:
+        if scope not in cache:
+            cache[scope] = scope_weight(scope, project_scope, named=named)
+        return cache[scope]
+    return '*', weigh
+
+
+def _named_scopes(query: str) -> tuple:
+    try:
+        from . import memory_tree
+    except ImportError:
+        import memory_tree
+    return memory_tree.named_scopes([query])
 
 
 def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
@@ -77,7 +103,8 @@ def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
 def get_all_embeddings(
     entry_type: Optional[str] = None,
     active_only: bool = True,
-    project_scope: str = 'auto'
+    project_scope: str = 'auto',
+    include_retired: bool = False
 ) -> List[Dict[str, Any]]:
     """
     Get all memory entries with embeddings.
@@ -87,18 +114,17 @@ def get_all_embeddings(
         active_only: Only get active entries (applies the shared scope +
                      expiry predicate — SIMP-D2-037)
         project_scope: see memory_db.scope_predicate()
+        include_retired: also replaced, retired and expired entries
+                     (scope_predicate's include_inactive, SIMP-D1-183)
 
     Returns:
         List of entries with their embeddings
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
     conditions = ['embedding IS NOT NULL']
     params = []
 
     if active_only:
-        pred_sql, pred_params = scope_predicate(project_scope)
+        pred_sql, pred_params = scope_predicate(project_scope, include_inactive=include_retired)
         conditions.append(pred_sql)
         params.extend(pred_params)
 
@@ -108,23 +134,33 @@ def get_all_embeddings(
 
     where_clause = ' AND '.join(conditions)
 
-    cursor.execute(f'''
-        SELECT id, type, content, source, importance, embedding, created_at, tags
+    # The stores of the scopes the predicate sees, each once (SIMP-D1-180);
+    # active_only=False reads every store, as it reads every row.
+    rows = list(read_scopes(_scopes_read(project_scope) if active_only else None, f'''
+        SELECT id, type, content, source, importance, embedding, created_at, tags, scope,
+               is_active, expires_at, superseded_by, context
         FROM memory_entries
         WHERE {where_clause}
         ORDER BY importance DESC
-    ''', params)
+    ''', params))
+    if layout() == SPLIT:
+        rows.sort(key=lambda r: -(r['importance'] or 0))   # across stores; stable within one
 
     entries = []
-    for row in cursor.fetchall():
+    for row in rows:
         entry = dict(row)
         # Convert embedding bytes to list
         if entry['embedding']:
             entry['embedding'] = bytes_to_embedding(entry['embedding'])
         entries.append(entry)
-
-    conn.close()
     return entries
+
+
+def _scopes_read(project_scope: str):
+    """The scope names whose stores a read under scope_predicate(project_scope)
+    opens: visible_scopes ('*': every store, None)."""
+    scopes = visible_scopes(project_scope)
+    return None if scopes is None else list(scopes)
 
 
 def semantic_search(
@@ -133,7 +169,8 @@ def semantic_search(
     limit: int = 10,
     threshold: float = 0.5,
     client=None,
-    project_scope: str = 'auto'
+    project_scope: str = 'auto',
+    include_retired: bool = False
 ) -> Dict[str, Any]:
     """
     Search memories by semantic similarity.
@@ -144,10 +181,16 @@ def semantic_search(
         limit: Maximum results to return
         threshold: Minimum similarity threshold (0-1)
         client: Optional OpenAI client
-        project_scope: see memory_db.scope_predicate() (SIMP-D2-037)
+        project_scope: every scope is searched (SIMP-D1-180); 'auto' (the
+               session's scope) or a scope name ranks by similarity x
+               memory_db.scope_weight against it (a scope the query names
+               at 1.0), '*' (--all-projects) by similarity alone. threshold reads the unweighted similarity.
+        include_retired: also search replaced, retired and expired entries,
+               ranked like any other; each result then carries
+               memory_db.state_fields (SIMP-D1-183)
 
     Returns:
-        dict with ranked results
+        dict with ranked results, each with its scope and its ranking score
     """
     # Generate query embedding
     embed_result = generate_embedding(query, client)
@@ -157,7 +200,9 @@ def semantic_search(
     query_embedding = embed_result['embedding']
 
     # Get all entries with embeddings
-    entries = get_all_embeddings(entry_type=entry_type, project_scope=project_scope)
+    read_scope, weigh = scope_weigher(project_scope, query)
+    entries = get_all_embeddings(entry_type=entry_type, project_scope=read_scope,
+                                 include_retired=include_retired)
 
     if not entries:
         return {
@@ -184,12 +229,15 @@ def semantic_search(
                     "source": entry['source'],
                     "importance": entry['importance'],
                     "similarity": round(similarity, 4),
+                    "score": round(similarity * weigh(entry['scope']), 4),
+                    "scope": entry['scope'],
                     "created_at": entry['created_at'],
-                    "tags": json.loads(entry['tags']) if entry['tags'] else None
+                    "tags": json.loads(entry['tags']) if entry['tags'] else None,
+                    **(state_fields(entry) if include_retired else {})
                 })
 
-    # Sort by similarity (descending)
-    scored_entries.sort(key=lambda x: x['similarity'], reverse=True)
+    # Sort by the scope-weighted similarity (descending)
+    scored_entries.sort(key=lambda x: x['score'], reverse=True)
 
     # Limit results
     results = scored_entries[:limit]
@@ -207,7 +255,7 @@ def semantic_search(
 
 
 def find_similar(
-    entry_id: int,
+    entry_id,
     limit: int = 5,
     threshold: float = 0.6
 ) -> Dict[str, Any]:
@@ -215,31 +263,29 @@ def find_similar(
     Find entries similar to a specific entry.
 
     Args:
-        entry_id: Source entry ID
+        entry_id: Source entry ID: a text id, or an id from before v7
+            (memory_db.resolve_id); source_id in the result is the stored id
         limit: Maximum results
         threshold: Minimum similarity
 
     Returns:
         dict with similar entries
     """
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    # Get source entry embedding
-    cursor.execute('SELECT content, embedding FROM memory_entries WHERE id = ?', (entry_id,))
-    row = cursor.fetchone()
+    # Get source entry embedding, from the store that holds it
+    given, entry_id = entry_id, resolve_id(entry_id)
+    found = [] if entry_id is None else list(read_scopes(
+        None, 'SELECT content, embedding FROM memory_entries WHERE id = ?', (entry_id,)))
+    row = found[0] if found else None
 
     if not row:
-        conn.close()
+        entry_id = given
         return {"success": False, "error": f"Entry {entry_id} not found"}
 
     if not row['embedding']:
-        conn.close()
         return {"success": False, "error": f"Entry {entry_id} has no embedding"}
 
     source_embedding = bytes_to_embedding(row['embedding'])
     source_content = row['content']
-    conn.close()
 
     # Get all other entries
     entries = get_all_embeddings()
@@ -277,9 +323,10 @@ def main():
     parser.add_argument('--limit', type=int, default=10, help='Maximum results')
     parser.add_argument('--threshold', type=float, default=0.5,
                        help='Minimum similarity threshold (0-1)')
-    parser.add_argument('--similar-to', type=int, help='Find entries similar to this ID')
+    parser.add_argument('--similar-to', help='Find entries similar to this ID (SIMP-M-D1-012, or an id from before v7)')
     parser.add_argument('--all-projects', action='store_true',
-                       help='Search across every project scope (default: active project + global)')
+                       help='Rank every scope by similarity alone (default: every scope, the active '
+                            "project's first, then 'you', then the others)")
 
     args = parser.parse_args()
 

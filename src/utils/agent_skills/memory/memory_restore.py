@@ -29,7 +29,7 @@ except ImportError:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Restore a retired memory.db entry (reverse simplex memory retire)")
-    ap.add_argument("id", type=int, help="memory entry id")
+    ap.add_argument("id", help="memory entry id: a text id (SIMP-M-D1-012) or an id from before v7 (471, #471)")
     ap.add_argument("--reason", required=True,
                     help="why it holds again — stored on the row as 'restored <date>: <reason>'")
     ap.add_argument("--json", action="store_true", help="print the result as JSON (last line)")
@@ -37,7 +37,7 @@ def main(argv=None) -> int:
 
     result = restore_entry(args.id, args.reason)
     if result.get("success"):
-        print(f"OK restored #{args.id}: {args.reason.strip()}")
+        print(f"OK restored {result['entry']['id']}: {args.reason.strip()}")
     else:
         print(f"ERROR {result.get('error')}")
     if args.json:

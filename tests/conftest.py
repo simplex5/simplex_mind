@@ -27,16 +27,36 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     # keys on it, so a run inside a session must not differ from CI (SIMP-L3-030).
     # Tests that need it set it themselves.
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    # Claude Code also sets CLAUDE_PID (its own process id) for shell commands and hooks;
+    # the SessionStart trace reads it (SIMP-D2-211). Tests that need it set it themselves.
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    # A Hermes terminal sets HERMES_SESSION_ID; the resolver then answers from that
+    # session's record alone (SIMP-D1-260). Tests that need it set it themselves.
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    # Antigravity CLI sets ANTIGRAVITY_CONVERSATION_ID; hook_state.current_session_id
+    # reads it, so tests must never inherit the host conversation id (SIMP-D2-285).
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    # Isolate HERMES_HOME so no test ever reads ~/.hermes (SIMP-D1-319).
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated-hermes"))
     # The active-project setting, its shell export and the session pin (SIMP-D1-121):
     # a machine with active_project set in its live database/config.json, or a shell
-    # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does.
-    monkeypatch.delenv("SIMPLEX_PROJECT", raising=False)
+    # that exports SIMPLEX_PROJECT, must run the suite exactly as CI does. Every other
+    # inherited SIMPLEX_* variable goes too: the project relay hands hooks its whole
+    # environment, and a SIMPLEX_MIND_ROOT exported for simplex_dashboard failed
+    # test_input_and_environment's exact env check (SIMP-D2-204).
+    for name in [n for n in os.environ if n.startswith("SIMPLEX_")]:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
     monkeypatch.setattr(project_resolver, "_CONFIG_JSON", tmp_path / "isolated-config" / "config.json")
     monkeypatch.setattr(project_resolver, "_session_id", None)
     monkeypatch.setattr(project_resolver, "_stamp_cache", ...)
     monkeypatch.setattr(project_resolver, "_warned", set())
     monkeypatch.setattr(project_resolver, "_no_stamp_logged", False)
+    monkeypatch.setattr(project_resolver, "_no_hermes_logged", False)
+    # Memory ids embed the machine id (SIMP-D1-180): every test mints under T9,
+    # whatever this machine's projects.yaml says or whether it has one (CI has
+    # none). fake_projects resets the cache and reads T9 from its own yaml.
+    monkeypatch.setattr(project_resolver, "_machine_cache", "T9")
     # conversation_history.db too (SIMP-D1-079): conversation_ingest and conversation_read
     # import the bare `conversation_db`, a second module object with its own DB_PATH, and a
     # test that redirects only one of the two writes to the live database.
@@ -44,6 +64,14 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     for mod in (conversation_db, sys.modules.get("conversation_db")):
         if mod is not None:
             monkeypatch.setattr(mod, "DB_PATH", tmp_path / "isolated-conversation_history.db")
+    import file_index
+    for mod in (
+        file_index,
+        sys.modules.get("utils.agent_skills.file_index"),
+        sys.modules.get("src.utils.agent_skills.file_index"),
+    ):
+        if mod is not None:
+            monkeypatch.setattr(mod, "DB_PATH", tmp_path / "isolated-file_index.db")
     monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "isolated-memory.db")
     monkeypatch.setattr(memory_db, "_schema_ready", False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "isolated-hooks.db")
@@ -67,6 +95,39 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
             monkeypatch.setattr(mod, "DB_PATH", tmp_path / f"isolated-{name}.db", raising=False)
             if hasattr(mod, "_schema_ready"):
                 monkeypatch.setattr(mod, "_schema_ready", False)
+    if os.environ.get(SCOPED_SWITCH) == "1":
+        _require_scoped_connections(monkeypatch)
+
+
+# SIMP-D1-180 piece 3b: with TEST_MEMORY_NEEDS_SCOPE=1 the whole suite runs
+# under the split layout's rule for every caller outside memory_db (and outside
+# the tests' own fixtures): memory_db.get_connection() with no scope raises
+# RuntimeError, as it does in the split layout, in either layout. A module
+# that still opens memory without naming a store fails its tests.
+SCOPED_SWITCH = "TEST_MEMORY_NEEDS_SCOPE"
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _require_scoped_connections(monkeypatch):
+    memory_dbs = [m for name, m in list(sys.modules.items())
+                  if m is not None and (name == "memory_db" or name.endswith(".memory_db"))
+                  and hasattr(m, "get_connection") and hasattr(m, "read_scopes")]
+    own = {Path(m.__file__).resolve() for m in memory_dbs}
+    originals = {id(m.get_connection): m.get_connection for m in memory_dbs}
+
+    def strict_for(real):
+        def get_connection(scope=None, create=False):
+            if scope is None:
+                caller = Path(sys._getframe(1).f_code.co_filename).resolve()
+                if caller not in own and _TESTS_DIR not in caller.parents:
+                    raise RuntimeError(f"{SCOPED_SWITCH}: memory_db.get_connection() without a scope from {caller}")
+            return real(scope, create)
+        return get_connection
+
+    for name, mod in list(sys.modules.items()):
+        real = getattr(mod, "get_connection", None) if mod is not None else None
+        if real is not None and id(real) in originals:
+            monkeypatch.setattr(mod, "get_connection", strict_for(originals[id(real)]))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -81,6 +142,22 @@ def _no_fsmonitor_daemons():
     mp.setenv(f"GIT_CONFIG_KEY_{n}", "core.fsmonitor")
     mp.setenv(f"GIT_CONFIG_VALUE_{n}", "false")
     mp.setenv("GIT_CONFIG_COUNT", str(n + 1))
+    yield
+    mp.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_session_env(tmp_path_factory):
+    """Module/session-scoped fixtures (e.g. test_agent_bench.template) run before
+    function-scoped _isolate_live_dbs, so strip live session/project env vars and
+    isolate HERMES_HOME for the whole pytest session too (SIMP-D1-319)."""
+    mp = pytest.MonkeyPatch()
+    for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "HERMES_SESSION_ID",
+                "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_ENV_FILE"):
+        mp.delenv(key, raising=False)
+    for name in [n for n in os.environ if n.startswith("SIMPLEX_")]:
+        mp.delenv(name, raising=False)
+    mp.setenv("HERMES_HOME", str(tmp_path_factory.mktemp("isolated-hermes-session")))
     yield
     mp.undo()
 

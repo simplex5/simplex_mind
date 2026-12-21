@@ -42,9 +42,20 @@ jobs:
         shell: bash
         run: |
           set +e
-          # First run the SessionStart hook as Claude Code would: it creates empty
-          # DBs, which must NOT flip the verdict to "lost config" (SIMP-L3-002).
+          # First run the SessionStart hook as Claude Code would, then the real
+          # .agents/hooks.json SessionStart command as Antigravity CLI runs on a bare clone:
+          # empty DBs must NOT flip the verdict to "lost config" (SIMP-L3-002).
           echo '{"session_id":"ci","source":"startup"}' | python src/utils/agent_skills/memory/session_digest.py --hook > /dev/null
+          python -c '
+          import json, pathlib, subprocess, sys
+          cmd = json.loads(pathlib.Path(".agents/hooks.json").read_text("utf-8"))["simplex-mind"]["SessionStart"][0]["command"]
+          argv = ["cmd", "/c", cmd] if sys.platform == "win32" else ["sh", "-c", cmd]
+          p = subprocess.run(argv, cwd=".agents", input=json.dumps({"conversationId": "ci"}), capture_output=True, text=True, encoding="utf-8", errors="replace")
+          assert p.returncode == 0, (p.returncode, p.stdout, p.stderr)
+          data = json.loads(p.stdout.strip())
+          assert isinstance(data, dict), data
+          assert "ONBOARDING INCOMPLETE" in p.stdout, p.stdout
+          ' || exit 1
           out=$(simplex doctor)
           rc=$?
           echo "$out"
@@ -96,6 +107,35 @@ jobs:
           esac
           echo "$out"
           [ "$out" = "$PWD/venv" ] || { echo "ERROR: hook interpreter is not the venv"; exit 1; }
+      - name: agy hooks and agents sync
+        run: |
+          case "$(uname -s)" in
+            MINGW*|MSYS*|CYGWIN*) PY="venv/Scripts/python.exe" ;;
+            *) PY="venv/bin/python" ;;
+          esac
+          "$PY" -c '
+          import json, os, pathlib, subprocess, sys
+          windows = sys.platform == "win32"
+          venv_rel = r"..\venv\Scripts\python.exe" if windows else "../venv/bin/python"
+          cmd = json.loads(pathlib.Path(".agents/hooks.json").read_text("utf-8"))["simplex-mind"]["SessionStart"][0]["command"]
+          arms = [a.split(None, 1)[0].strip("\"\x27") for a in cmd.split("||") if a.strip()]
+          assert venv_rel in arms, arms
+          fallbacks = [i for i, a in enumerate(arms) if a in ("py", "python3", "python")]
+          assert not fallbacks or arms.index(venv_rel) < min(fallbacks), arms
+          probe = ["cmd", "/c", venv_rel, "-c", "import sys, yaml, fastembed; print(sys.prefix)"] if windows else [venv_rel, "-c", "import sys, yaml, fastembed; print(sys.prefix)"]
+          p1 = subprocess.run(probe, cwd=".agents", capture_output=True, text=True, encoding="utf-8", errors="replace")
+          assert p1.returncode == 0, (p1.returncode, p1.stdout, p1.stderr)
+          prefix = p1.stdout.strip().splitlines()[-1].strip()
+          assert os.path.normcase(os.path.realpath(prefix)) == os.path.normcase(os.path.realpath("venv")), prefix
+          argv = ["cmd", "/c", cmd] if windows else ["sh", "-c", cmd]
+          p2 = subprocess.run(argv, cwd=".agents", input=json.dumps({"conversationId": "ci-bootstrap"}), capture_output=True, text=True, encoding="utf-8", errors="replace")
+          assert p2.returncode == 0, (p2.returncode, p2.stdout, p2.stderr)
+          data = json.loads(p2.stdout.strip())
+          assert isinstance(data, dict), data
+          assert "Session Digest" in p2.stdout, p2.stdout
+          assert "ONBOARDING INCOMPLETE" not in p2.stdout, p2.stdout
+          '
+          "$PY" -m simplex_cli agents sync --check
       - if: runner.os != 'Windows'
         run: scripts/setup_cron.sh --print
       - name: readiness (a fixture project switched on and off)

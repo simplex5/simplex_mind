@@ -74,7 +74,7 @@ def main():
               f"{result['restored_status']}")
         for m in result['returned_findings']:
             print(f"  finding {holder} F{m['from']} -> {child} F{m['to']}")
-        for line in result['kept']:
+        for line in result['kept'] + result.get('cleared', []):
             print(f"  NOTE {line}")
         if args.dry_run:
             print("Nothing was changed.")

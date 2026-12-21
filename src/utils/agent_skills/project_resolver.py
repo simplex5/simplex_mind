@@ -10,6 +10,9 @@ Functions:
                                     the current simplex_mind git branch, or None
     get_project(name)            -> config for a specific project
     get_ticket_db_path(target)   -> Path to <project_path>/database/tickets.db
+    get_memory_db_path(scope)    -> Path to the scope's memory store (SIMP-D1-180)
+    get_memory_scopes_dir()      -> folder of the stores of unregistered scopes
+    commits_db(name)             -> True when the project's entry says `commit_db: true`
     get_all_projects()           -> list of all project configs
     get_machine_id()             -> this machine's ticket-ID segment (e.g. "L1")
                                     from the top-level `machine:` key
@@ -19,18 +22,38 @@ Functions:
     is_valid_project_name(name)  -> a slug registered in projects.yaml
     use_session(session_id)      -> pin this process to a session (hooks only)
     active_source()              -> which step below gave the active project
+    choose_session_project(...)  -> the project a new session takes at SessionStart
+                                    (pure; the digest and the relay share it)
 
 The active project is answered in this order (project layer spec 1.7, SIMP-D1-121):
+    0. A Hermes session's own record (SIMP-D1-260), when there is a Hermes
+       session: the pinned session when this process is a Hermes one
+       (hook_state.hermes_session_id) or hooks.db holds a hermes_project row
+       for it, else the session HERMES_SESSION_ID names (never in a Claude Code
+       process: CLAUDE_PID or CLAUDE_CODE_SESSION_ID set). The record answers,
+       and with no record the session's SessionStart stamp (a session open
+       before records existed; memory SIMP-M-D1-298): a registered name, else
+       no project (an empty record, a stamp naming none, no record and no
+       stamp, an unreadable record, an unregistered name). SIMPLEX_PROJECT,
+       the setting and the branch are not consulted.
+       Read read-only on every resolve, never cached, so a switch written in
+       the same process is seen at once.
     1. The pinned session's stamp: the `project` the SessionStart hook recorded
        in hooks.db. Only hooks pin a session (use_session), from their input.
     2. The SIMPLEX_PROJECT environment variable, which the SessionStart hook
        exports to the agent's shell for shell-run brain tools.
-    3. The `active_project` setting in database/config.json.
+    3. The `active_project` setting in database/config.json, skipped for a
+       session whose SessionStart stamp exists and names no project (SIMP-D2-211):
+       that session stays without a project whatever the setting says now. The
+       session is the pinned one, else, for a shell-run tool no hook pinned, the
+       one CLAUDE_CODE_SESSION_ID names (used for this check only, never for
+       step 1). The stamp is read read-only and only when this step would
+       answer; no stamp, no hooks.db or an unreadable one leaves the step as it was.
     4. The current simplex_mind git branch, matched against each project's
        `branch:` field in projects.yaml (branch mode). On master, none.
-A name at steps 1-3 that is not a registered project is ignored with one
-WARN line on stderr. Steps 1 and 2 exist only when the setting was set at
-session start, so with no setting every answer is the branch, as before.
+A name at steps 0-3 that is not a registered project is ignored with one
+WARN line on stderr. Steps 1 and 2 exist only when the session started with a
+project, so with no setting every answer is the branch, as before.
 
 Resolution order for ticket DB:
     1. Explicit target (project name)
@@ -52,6 +75,11 @@ try:
 except ImportError:
     yaml = None
 
+try:
+    from ._common import connect_db
+except ImportError:
+    from _common import connect_db
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _PROJECTS_YAML = _REPO_ROOT / "projects.yaml"
 # Local, untracked settings; its `active_project` key is the active-project setting.
@@ -61,9 +89,12 @@ _CONFIG_JSON = _REPO_ROOT / "database" / "config.json"
 # optional layout hints for checklist_audit.py (SIMP-D2-032) — defaults live
 # there, never here.
 # manifest: the project's manifest file (project layer, SIMP-D1-121); the digest
-# reads the systems file beside it.
+# reads the systems file beside it. commit_db: the project commits its
+# databases to its own repo (SIMP-D1-180; simplex project db setup).
+# private_paths: folders (a list or a comma-separated string, relative to path)
+# no agent tool call may name (SIMP-D2-220; private_data_guard.py).
 _PROJECT_KEYS = ("path", "ref_file", "ticket_prefix", "branch", "testing_dir", "completed_subdir", "checklists",
-                 "manifest")
+                 "manifest", "commit_db", "private_paths")
 
 # simplex_mind is always implicitly a project (brain tickets)
 _SIMPLEX_MIND_ENTRY = {
@@ -84,16 +115,30 @@ def _parse_yaml(text: str) -> dict:
     projects = {}
     top_level = {}
     current_project = None
+    list_key = None  # a project key with an empty value: deeper `- item` lines are its list
     for line in text.split("\n"):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        if list_key and line.startswith("     ") and (stripped == "-" or stripped.startswith("- ")):
+            item = stripped[1:].strip().strip("'\"")
+            entry = projects[current_project]
+            if not isinstance(entry.get(list_key), list):
+                entry[list_key] = []
+            if item:
+                entry[list_key].append(item)
+            continue
+        list_key = None
         if line.startswith("    ") and ":" in stripped:
             key, _, value = stripped.partition(":")
             key = key.strip()
             value = value.strip().strip("'\"")
+            if value.startswith("[") and value.endswith("]"):  # an inline list (`private_paths: [a, b]`)
+                value = [v.strip().strip("'\"") for v in value[1:-1].split(",") if v.strip()]
             if current_project and key in _PROJECT_KEYS:
                 projects[current_project][key] = value
+                if value == "":
+                    list_key = key
         elif line.startswith("  ") and not line.startswith("    ") and stripped.endswith(":"):
             current_project = stripped[:-1].strip()
             projects[current_project] = {}
@@ -137,6 +182,8 @@ def load_projects(refresh: bool = False) -> Dict[str, Dict[str, Any]]:
             "completed_subdir": cfg.get("completed_subdir"),
             "checklists": cfg.get("checklists", True),
             "manifest": cfg.get("manifest"),
+            "commit_db": cfg.get("commit_db", False),
+            "private_paths": cfg.get("private_paths"),
         }
     _projects_cache = result
     return result
@@ -251,6 +298,7 @@ _session_id: Optional[str] = None
 _stamp_cache: Any = ...      # Ellipsis = "not yet read" (None = no project stamped)
 _warned: set = set()         # (source, name) pairs already warned about
 _no_stamp_logged = False
+_no_hermes_logged = False    # a Hermes session with no record or an unreadable one
 
 
 def use_session(session_id) -> None:
@@ -299,6 +347,78 @@ def _stamped_project() -> Optional[str]:
     return project
 
 
+def _rule_stamp() -> Optional[str]:
+    """The stamp of the session step 3 is about (SIMP-D2-211), read read-only:
+    None when there is none (no session, no hooks.db, no row, or anything that
+    cannot be read: fail-open), "" for a stamp that names no project, else the
+    name it holds. The session is the pinned one, else the one
+    CLAUDE_CODE_SESSION_ID names, spelt as use_session spells it. hooks.db is
+    opened read-only, never created or migrated, so a shell-run ticket command
+    keeps working when it is missing or broken."""
+    sid = _session_id
+    if not sid:
+        sid = re.sub(r"[^A-Za-z0-9_-]", "_", os.environ.get("CLAUDE_CODE_SESSION_ID") or "")[:64]
+    if not sid:
+        return None
+    try:
+        path = Path(_hook_state().DB_PATH)
+        if not path.is_file():
+            return None
+        conn = connect_db(path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                               (sid, "session")).fetchone()      # hook_state.SESSION_HOOK
+        finally:
+            conn.close()
+        if not row:
+            return None
+        state = json.loads(row[0])
+        if not isinstance(state, dict):
+            return None
+        project = state.get("project")
+        return project if isinstance(project, str) and project else ""
+    except Exception:
+        return None
+
+
+# SessionStart sources after which a new session inherits its tab's project
+# (SIMP-D2-211): a /clear, and a compaction that brings a new session id.
+_INHERITING_SOURCES = ("clear", "compact")
+
+
+def choose_session_project(source: str, has_process_key: bool, read=None):
+    """The project a new session takes at SessionStart (SIMP-D2-211), from the
+    payload's `source`, whether this hook run has a process key
+    (hook_state.process_key) and the process record read
+    (hook_state.read_process_record: (status, record)). Pure: no I/O, no
+    environment. Returns (choice, why): choice is a project name, "" (no
+    project) or None ("take the setting"); why is the trace row's word.
+      clear/compact, no process key            -> None, no-process-key
+      clear/compact, record unreadable         -> None, record-unreadable
+      clear/compact, no record                 -> None, no-record
+      clear, the record has a `pending` key    -> pending ("" = no project), pending
+      clear (no pending) or compact, `current` -> current, inherited
+      clear/compact, neither key               -> None, no-record
+      any other source                         -> None, setting
+    A compaction never takes the waiting switch: it is the same conversation.
+    The caller then turns a name that is not a registered project into the
+    setting (why `unregistered`) and "take the setting" into today's rule."""
+    if source not in _INHERITING_SOURCES:
+        return None, "setting"
+    if not has_process_key:
+        return None, "no-process-key"
+    status, record = read if isinstance(read, tuple) and len(read) == 2 else ("none", {})
+    if status == "unreadable":
+        return None, "record-unreadable"
+    if status != "ok" or not isinstance(record, dict):
+        return None, "no-record"
+    if source == "clear" and isinstance(record.get("pending"), str):
+        return record["pending"], "pending"
+    if isinstance(record.get("current"), str):
+        return record["current"], "inherited"
+    return None, "no-record"
+
+
 def _checked(source: str, name) -> Optional[Dict[str, Any]]:
     """The config of `name` when it is a registered project; else None, with
     one WARN line per process for this (source, name)."""
@@ -312,10 +432,64 @@ def _checked(source: str, name) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _hermes_session() -> Optional[str]:
+    """The Hermes session step 0 answers for, or None (step 0 is skipped): the
+    pinned session when hook_state.hermes_session_id() says this process is a
+    Hermes one or the pinned id has a hermes_project row, else
+    hermes_session_id(). With no pin and no HERMES_SESSION_ID nothing is
+    loaded or read. Never raises: a failure counts as no Hermes session."""
+    if not _session_id and not os.environ.get("HERMES_SESSION_ID"):
+        return None
+    try:
+        hook_state = _hook_state()
+        env = hook_state.hermes_session_id()
+        if _session_id and (env is not None or hook_state.hermes_row_exists(_session_id)):
+            return _session_id
+        return env
+    except Exception:
+        return None
+
+
+def _resolve_hermes(sid: str):
+    """Step 0 for Hermes session `sid` (hook_state.read_hermes_answer): (config,
+    'session') for a record, or with no record the SessionStart stamp (ruling
+    1 of memory SIMP-M-D1-298), naming a registered project; else (None,
+    None). No record and an unreadable one are logged to hooks.db once per
+    process."""
+    global _no_hermes_logged
+    try:
+        hook_state = _hook_state()
+        status, name = hook_state.read_hermes_answer(sid)
+    except Exception:
+        hook_state, status, name = None, "unreadable", ""
+    if status != "ok" and not _no_hermes_logged:
+        _no_hermes_logged = True
+        if status == "unreadable":
+            outcome, what = "hermes-record-unreadable", "unreadable project record: no project"
+        elif status == "stamp":
+            outcome, what = "no-hermes-record", (f"no project record: the SessionStart stamp answered: "
+                                                 f"{name or 'no project'}")
+        else:
+            outcome, what = "no-hermes-record", "no project record and no stamp: no project"
+        try:
+            (hook_state or _hook_state()).log_event("project_resolver", sid, "resolve", outcome,
+                                                    reason=f"Hermes session {sid}: {what}")
+        except Exception:
+            pass
+    if status in ("ok", "stamp") and name:
+        cfg = _checked("this Hermes session's record" if status == "ok" else "this session's stamp", name)
+        if cfg:
+            return cfg, "session"
+    return None, None
+
+
 def _resolve():
     """(project config or None, source) by the order in the module docstring;
     source is 'session', 'env', 'setting', 'branch' or None."""
     global _no_stamp_logged
+    hermes = _hermes_session()
+    if hermes:
+        return _resolve_hermes(hermes)
     stamped = _stamped_project()
     if stamped:
         cfg = _checked("this session's stamp", stamped)
@@ -330,17 +504,19 @@ def _resolve():
     if setting:
         cfg = _checked("database/config.json active_project", setting)
         if cfg:
-            if _session_id and not stamped and not _no_stamp_logged:
-                # A hook with no project in its session's stamp (it ran before
-                # SessionStart, or the session predates the setting): spec 4.4.1
-                # says the live setting is used and hooks.db says so.
-                _no_stamp_logged = True
-                try:
-                    _hook_state().log_event("project_resolver", _session_id, "resolve", "no-stamp",
-                                            reason=f"no session stamp: using setting {setting}")
-                except Exception:
-                    pass
-            return cfg, "setting"
+            stamp = _rule_stamp()
+            if stamp != "":         # a stamp naming no project skips this step (SIMP-D2-211)
+                if _session_id and stamp is None and not _no_stamp_logged:
+                    # A hook whose session has no stamp at all (it ran before
+                    # SessionStart): spec 4.4.1 says the live setting is used
+                    # and hooks.db says so.
+                    _no_stamp_logged = True
+                    try:
+                        _hook_state().log_event("project_resolver", _session_id, "resolve", "no-stamp",
+                                                reason=f"no session stamp: using setting {setting}")
+                    except Exception:
+                        pass
+                return cfg, "setting"
     current = _get_current_branch()
     if current:
         for cfg in load_projects().values():
@@ -351,8 +527,9 @@ def _resolve():
 
 def get_active_project() -> Optional[Dict[str, Any]]:
     """Return the active project's config, or None (module docstring has the
-    order). With no setting and no session stamp this is the project whose
-    branch matches the current simplex_mind git branch; on master, None.
+    order). In a Hermes session, its own record, else its stamp (step 0). Otherwise, with
+    no setting and no session stamp this is the project whose branch matches
+    the current simplex_mind git branch; on master, None.
     The new steps never raise (an unreadable stamp or setting counts as none);
     the branch step reads projects.yaml exactly as before."""
     return _resolve()[0]
@@ -407,6 +584,45 @@ def get_ticket_db_path(target: Optional[str] = None) -> Path:
     return _REPO_ROOT / "database" / "tickets.db"
 
 
+def get_memory_scopes_dir() -> Path:
+    """The folder holding the memory store of every scope that is no project
+    registered on this machine: <brain>/database/memory/scopes/ (SIMP-D1-180).
+    Creates nothing."""
+    return _REPO_ROOT / "database" / "memory" / "scopes"
+
+
+def get_memory_db_path(scope: str) -> Path:
+    """
+    The memory store file of one scope (SIMP-D1-180), beside the project's
+    tickets.db. Returns a path and creates nothing.
+
+        'you'                          -> <brain>/database/memory/you.db
+        'simplex_mind'                 -> <brain>/database/memory.db (its path
+                                          from projects.yaml when registered there)
+        a project in projects.yaml     -> <project path>/database/memory.db
+        any other scope                -> <brain>/database/memory/scopes/<scope>.db
+
+    Raises ValueError for an empty scope, and for an unregistered one that
+    cannot name a file (the project-name pattern: letters, digits, '_', '.',
+    '-', starting with a letter or digit).
+    """
+    if not isinstance(scope, str) or not scope.strip():
+        raise ValueError(f"no memory store for scope {scope!r}: a scope name is required")
+    scope = scope.strip()
+    if scope == "you":
+        return _REPO_ROOT / "database" / "memory" / "you.db"
+    projects = load_projects()
+    if scope in projects:
+        return Path(projects[scope]["path"]) / "database" / "memory.db"
+    if scope == "simplex_mind":
+        # _REPO_ROOT read now, not _SIMPLEX_MIND_ENTRY's copy of it from import time.
+        return _REPO_ROOT / "database" / "memory.db"
+    if not _PROJECT_NAME_RE.fullmatch(scope):
+        raise ValueError(f"scope {scope!r} cannot name a memory store file: letters, digits, '_', '.' "
+                         f"and '-', starting with a letter or digit")
+    return get_memory_scopes_dir() / f"{scope}.db"
+
+
 def get_ticket_prefix(target: Optional[str] = None) -> str:
     """
     Resolve the ticket prefix for a project.
@@ -452,6 +668,33 @@ def checklists_enabled(project: Optional[str]) -> bool:
     return str(value).split("#", 1)[0].strip().strip("'\"").lower() not in ("false", "no", "off", "0")
 
 
+def flag_on(value) -> bool:
+    """A projects.yaml yes/no value that defaults to off: True only for true
+    (or the text true, yes, on, 1, any letter case, a trailing comment
+    aside)."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).split("#", 1)[0].strip().strip("'\"").lower() in ("true", "yes", "on", "1")
+
+
+def commits_db(name: Optional[str]) -> bool:
+    """True when the project's projects.yaml entry says `commit_db: true`
+    (SIMP-D1-180): its database/tickets.db and database/memory.db are
+    committed to its own git repo and both computers' records are combined on
+    pull (simplex project db setup). Off by default, off for the brain
+    (simplex_mind's databases are never committed), for an unknown project and
+    for anything unreadable."""
+    if not name or name == "simplex_mind":
+        return False
+    try:
+        proj = load_projects().get(name)
+    except Exception:
+        return False
+    return bool(proj) and flag_on(proj.get("commit_db"))
+
+
 def checklists_enabled_for_ticket(ticket_id: str) -> bool:
     """checklists_enabled() for the project a ticket ID's prefix belongs to."""
     return checklists_enabled(infer_project_from_prefix(ticket_id or ""))
@@ -459,7 +702,7 @@ def checklists_enabled_for_ticket(ticket_id: str) -> bool:
 
 def infer_project_from_prefix(ticket_id: str) -> Optional[str]:
     """
-    Given a ticket ID like 'SHOP-122', extract the prefix and find the
+    Given a ticket ID like 'PROJ-122', extract the prefix and find the
     matching project in projects.yaml.
 
     Returns:

@@ -25,11 +25,17 @@ Unlike memory_read.py which dumps everything, this produces focused output:
    active through the setting and the generation record (database/
    generated.json) differs from its manifest or the generated files
    (SIMP-D2-179). Branch mode: no line.
+9. Latest tickets — under the header lines, before Tickets: the 5 most
+   recently updated open, in-progress, blocked and parked tickets (no
+   considerations), each with a one-line brief from its newest note or its
+   description, and how many wait on the user (SIMP-D1-217). In hook mode the
+   same lines, with the RESUME line, are the visible systemMessage greeting,
+   the ref-file marker always its last line.
 
 Usage:
     python src/utils/agent_skills/memory/session_digest.py          # plain text (simplex digest)
     python src/utils/agent_skills/memory/session_digest.py --hook   # SessionStart hook: JSON envelope
-                                                                    # with a visible [ref-file: …] marker
+                                                                    # with a visible greeting + [ref-file: …] marker
 
 Dependencies:
     - sqlite3 (stdlib)
@@ -69,17 +75,15 @@ SWEEP_STATE = MEMORY_DIR / "memory_sweep_state.json"
 
 # Import memory_db
 try:
-    from .memory_db import list_entries, get_recent, get_connection
+    from .memory_db import list_entries, get_recent
 except ImportError:
     try:
-        from memory_db import list_entries, get_recent, get_connection
+        from memory_db import list_entries, get_recent
     except ImportError:
         def list_entries(**kwargs):
             return {"success": False, "entries": []}
         def get_recent(**kwargs):
             return {"success": False, "entries": []}
-        def get_connection():
-            return None
 
 # Import ticket_db and project_resolver
 _ticket_list = None
@@ -98,6 +102,17 @@ except ImportError:
         import project_resolver as _resolver
     except ImportError:
         pass
+
+# Notes a tool wrote by itself, skipped by the Latest tickets brief (SIMP-D1-217).
+# Fail-open: when the import fails nothing is skipped.
+try:
+    from ..tickets.ticket_db import AUTO_NOTE_PREFIXES
+except ImportError:
+    try:
+        sys.path.insert(0, str(Path(__file__).parent.parent / "tickets"))
+        from ticket_db import AUTO_NOTE_PREFIXES
+    except ImportError:
+        AUTO_NOTE_PREFIXES = ()
 
 
 RESUME_MAX_AGE_DAYS = 7    # an older hand-over is history, not where the work stands
@@ -200,6 +215,7 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {
             "bug_subjects": bug_subjects,
             "considerations": considerations,
+            "fast": _get_fast_ids(active_target),
             "findings": result.get('findings_summary') or {},
             # 'total' is the uncapped COUNT(*); the row list is capped at the
             # default limit (SIMP-D2-058 — the digest once printed 50 for 193).
@@ -216,9 +232,152 @@ def _get_open_tickets() -> Dict[str, Any]:
         return {**empty, "error": f"{type(e).__name__}: {e}"}
 
 
+def _get_fast_ids(target) -> List[str]:
+    """Ids of the tickets still carrying work whose code was built fast and
+    never checked (fast_base set, SIMP-D1-208), in listing order. Its own
+    failure only drops the FAST line, never the ticket section."""
+    try:
+        result = _ticket_list(show_all=True, fast=True, limit=0, target=target)
+        if not result.get('success'):
+            return []
+        return [t.get('id') for t in result.get('tickets', [])
+                if t.get('fast_base') and t.get('status') in FAST_STATUSES]
+    except Exception as e:
+        log.warning("digest: fast line unavailable (%s)", e)
+        return []
+
+
 CONSIDERATION = 'consideration'   # ticket type (SIMP-D2-157): waits on placeholder content
+
+
+LATEST_TICKETS = 5         # rows in the Latest tickets section / greeting (SIMP-D1-217)
+LATEST_BRIEF_CHARS = 110   # a row's brief is cut here, the … included
+LATEST_TITLE_CHARS = 70    # a row's title is cut here, the … included
+GREETING_RESUME_CHARS = 200    # the RESUME line in the greeting is cut here
+GREETING_MAX_CHARS = 2000      # the whole visible systemMessage, the marker included
+LATEST_STATUS_WORDS = {"open": "open", "in_progress": "in progress", "blocked": "blocked",
+                       "pending_user_verification": "waiting on you"}
+_NOTE_RE = re.compile(rf"^\[({_STAMP})\] (.*?)(?=\n\n\[{_STAMP}\] |\Z)", re.M | re.S)
+WAITING_COMMAND = "simplex ticket list --status pending_user_verification"
+
+
+def _cut(text: str, limit: int) -> str:
+    """Whitespace collapsed, at most `limit` characters with a closing …."""
+    text = " ".join(str(text or "").split())
+    if len(text) > limit:
+        text = text[:limit - 1].rstrip() + "…"
+    return text
+
+
+def _ticket_brief(ticket: Dict[str, Any]) -> str:
+    """The newest note a person wrote (a HAND-OVER: prefix kept; notes a tool
+    wrote by itself, AUTO_NOTE_PREFIXES, are skipped), else the first line of
+    the description, cut to LATEST_BRIEF_CHARS; '' when there is neither."""
+    newest = None   # (stamp, text): the later of two notes with one stamp wins
+    for stamp, text in _NOTE_RE.findall(ticket.get("notes") or ""):
+        if AUTO_NOTE_PREFIXES and text.lstrip().startswith(AUTO_NOTE_PREFIXES):
+            continue
+        if newest is None or stamp >= newest[0]:
+            newest = (stamp, text)
+    if newest and newest[1].strip():
+        return _cut(newest[1], LATEST_BRIEF_CHARS)
+    for line in str(ticket.get("description") or "").splitlines():
+        if line.strip():
+            return _cut(line, LATEST_BRIEF_CHARS)
+    return ""
+
+
+def _latest_label() -> str:
+    """The active project's name, else simplex_mind (the brain's own tickets)."""
+    try:
+        active = _get_active() if _get_active else None
+        if active and active.get("name"):
+            return str(active["name"])
+    except Exception as e:
+        log.warning("digest: active project unavailable for the latest tickets (%s)", e)
+    return "simplex_mind"
+
+
+def _get_latest_tickets(limit: int = LATEST_TICKETS) -> Dict[str, Any]:
+    """The `limit` most recently updated open, in-progress, blocked and parked
+    tickets of the routed DB (considerations left out), each with a one-line
+    brief, and how many are parked for the user (SIMP-D1-217). Fail-open: a
+    failure sets 'error' and returns no rows."""
+    if not _ticket_list:
+        return {"tickets": [], "waiting": 0, "error": "ticket tooling unavailable (import failed)"}
+    try:
+        active = _get_active() if _get_active else None
+        target = active["name"] if active else None
+        rows: List[Dict[str, Any]] = []
+        waiting = 0
+        for status in LATEST_STATUS_WORDS:
+            result = _ticket_list(status=status, limit=0, target=target)
+            if not result.get("success"):
+                return {"tickets": [], "waiting": 0,
+                        "error": result.get("error", "ticket query failed")}
+            for t in result.get("tickets", []):
+                if t.get("ticket_type") == CONSIDERATION:
+                    continue
+                if status == "pending_user_verification":
+                    waiting += 1
+                rows.append({"id": t.get("id"), "status": status, "title": t.get("title") or "",
+                             "brief": _ticket_brief(t), "updated_at": t.get("updated_at") or ""})
+        rows.sort(key=lambda r: (str(r["updated_at"]), str(r["id"])), reverse=True)
+        return {"tickets": rows[:limit], "waiting": waiting, "error": None}
+    except Exception as e:
+        log.warning("digest: latest tickets unavailable (%s)", e)
+        return {"tickets": [], "waiting": 0, "error": f"{type(e).__name__}: {e}"}
+
+
+def _latest_lines(latest: Dict[str, Any], project_label: str, resume: str = "",
+                  rows=None) -> List[str]:
+    """The greeting (SIMP-D1-217): `Latest tickets (<label>):`, a numbered row
+    with a brief line under it per ticket, the Waiting on you line when tickets
+    are parked for the user, then the RESUME line when there is one. `rows`
+    keeps only that many tickets (None: all of them)."""
+    head = f"Latest tickets ({project_label})"
+    if latest.get("error"):
+        return [f"{head}: unavailable — {latest['error']} (run simplex doctor)"]
+    tickets = latest.get("tickets") or []
+    if not tickets:
+        return [f"{head}: none open."]
+    lines = [f"{head}:"]
+    for n, t in enumerate(tickets[:rows], 1):
+        status = LATEST_STATUS_WORDS.get(t.get("status"), str(t.get("status")))
+        lines.append(f"  {n}. {t.get('id')} · {status} · {_cut(t.get('title'), LATEST_TITLE_CHARS)}")
+        if t.get("brief"):
+            lines.append(f"     {t['brief']}")
+    if latest.get("waiting", 0) > 0:
+        lines.append(f"Waiting on you: {latest['waiting']} to confirm — {WAITING_COMMAND}")
+    if resume:
+        lines.append(_cut(resume, GREETING_RESUME_CHARS))
+    return lines
+
+
+def _greeting(data: Dict[str, Any], marker: str) -> str:
+    """The hook's visible systemMessage: the greeting, then the ref-file marker
+    as the last line, within GREETING_MAX_CHARS. Ticket rows give way from the
+    end, then the RESUME line; the marker always stays."""
+    latest, label = data["latest"], data["latest_label"]
+    count = len(latest.get("tickets") or [])
+    resume = data.get("resume") or ""
+    # The chosen reading of "drop rows from the end, then cut the resume line":
+    # with the RESUME line kept, rows go from the end down to none; only when
+    # even no rows fit is the RESUME line dropped whole, and then as many rows
+    # as fit are shown again. Reachable only with a marker of ~1,300+ characters.
+    for shown_resume in ((resume, "") if resume else ("",)):
+        for rows in range(count, -1, -1):
+            lines = _latest_lines(latest, label, shown_resume, rows)
+            if count and rows == 0:     # no bare header over no rows
+                lines[0] = f"Latest tickets ({label}): see the digest."
+            text = "\n".join(lines + [marker])
+            if hook_text_len(text) <= GREETING_MAX_CHARS:
+                return text
+    return marker
 BUG_SUBJECT_GROUPS = 5   # subject groups named on the digest line; the rest are summed
 FINDING_TICKETS = 5      # tickets named on the open-findings line
+FAST_TICKETS = 5         # tickets named on the FAST line
+FAST_STATUSES = ('open', 'in_progress', 'blocked', 'pending_user_verification')  # still carry work
 
 
 def _bug_subject_line(bug_subjects: Dict[str, int]) -> str:
@@ -246,6 +405,16 @@ def _considerations_line(considerations: Dict[str, int]) -> str:
     groups = sorted(((n, s or 'ungrouped') for s, n in considerations.items()),
                     key=lambda g: (-g[0], g[1]))
     return f"Considerations: {total} (" + " · ".join(f"{s} {n}" for n, s in groups) + ")"
+
+
+def _fast_line(ids: List[str]) -> str:
+    """`FAST (unchecked): 2 — X-4, X-9` — open, in-progress, blocked and parked
+    tickets whose fast build was never checked (SIMP-D1-208); '' when none."""
+    if not ids:
+        return ""
+    more = len(ids) - FAST_TICKETS
+    return (f"FAST (unchecked): {len(ids)} — " + ", ".join(ids[:FAST_TICKETS])
+            + (f", +{more} more" if more > 0 else ""))
 
 
 def _findings_lines(findings: Dict[str, Any]) -> List[str]:
@@ -322,7 +491,12 @@ def _get_recent_decisions(days: int = 14):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d %H:%M:%S')
         recent = [e for e in result.get('entries', []) if _decided_at(e) >= cutoff]
         recent.sort(key=_decided_at, reverse=True)
-        return recent[:DIGEST_DECISIONS], None
+        # A memory store get_recent could not read (split layout, SIMP-D1-180) is
+        # left out; the others' decisions are still shown, the gap named.
+        skipped = result.get('skipped') or []
+        error = ("memory store(s) unreadable: " + "; ".join(f"{s['store']} ({s['error']})" for s in skipped)
+                 if skipped else None)
+        return recent[:DIGEST_DECISIONS], error
     except Exception as e:
         log.warning("digest: recent-decisions section unavailable (%s)", e)
         return [], f"{type(e).__name__}: {e}"
@@ -534,37 +708,6 @@ def _get_current_branch() -> str:
     return "unknown"
 
 
-def _get_subconscious_status() -> List[str]:
-    """Weekly miss-audit summary (SIMP-D2-130) + index staleness. Empty list =
-    section omitted. The staleness check runs even when no audit state exists."""
-    lines = []
-    state_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_audit_state.json'
-    try:
-        if state_path.exists():
-            state = json.loads(state_path.read_text(encoding='utf-8'))
-            err = state.get('last_run_error')
-            if err:
-                lines.append(f"SUBCONSCIOUS AUDIT FAILED [{str(err.get('at', ''))[:10]}]: "
-                             f"{err.get('error', 'unknown')} — check logs/subconscious_audit.log")
-            if state.get('last_run'):
-                lines.append(f"Subconscious audit last run: {state['last_run'][:10]} — "
-                             f"{state.get('last_run_summary', '')}")
-            pending = state.get('pending', [])
-            if pending:
-                lines.append(f"PENDING SUBCONSCIOUS CANDIDATES: {len(pending)} — render the proposal "
-                             f"table for the user (simplex subconscious audit --review --json, then "
-                             f"--approve/--reject <id|all>)")
-            due = state.get('review_due')
-            if due and due <= datetime.now().date().isoformat():
-                lines.append(f"SUBCONSCIOUS REVIEW DUE (since {due}): keep or retire the subconscious — "
-                             f"show the user 'simplex subconscious audit --report', record the decision, "
-                             f"then --review-done")
-    except Exception as e:
-        log.warning("digest: subconscious audit state unreadable (%s)", e)
-    lines.extend(_check_subconscious_index_staleness())
-    return lines
-
-
 def _get_distiller_status() -> List[str]:
     """Pending distiller candidates (SIMP-D2-046) — only when there is
     something to review; a missing state file means the distiller never ran."""
@@ -582,9 +725,15 @@ def _get_distiller_status() -> List[str]:
 
 
 def _get_sweep_status() -> List[str]:
+    """The weekly sweeps' lines: the memory sweep's, then the file sweep's
+    (SIMP-D2-233). Neither hides the other."""
+    return _memory_sweep_lines() + _file_sweep_lines()
+
+
+def _memory_sweep_lines() -> List[str]:
     """Weekly retire sweep (SIMP-D2-102): last-run line, a failed-cron line,
     and the PENDING RETIRE CANDIDATES line when the queue is non-empty.
-    A missing state file means the sweep never ran — section omitted."""
+    A missing state file means the sweep never ran — no line."""
     try:
         if not SWEEP_STATE.exists():
             return []
@@ -608,32 +757,30 @@ def _get_sweep_status() -> List[str]:
     return lines
 
 
-def _check_subconscious_index_staleness() -> List[str]:
-    """Warn when pieces/keyword-overlay were edited after the index was built —
-    the recall hook would silently serve stale text (SIMP-L1-028)."""
-    index_path = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_index.json'
-    pieces_dir = PROJECT_ROOT / 'subconscious'
-    overlay = PROJECT_ROOT / 'database' / 'memory' / 'subconscious_keywords.json'
+def _file_sweep_lines() -> List[str]:
+    """Weekly file sweep (SIMP-D2-233, rule 640), chained to the memory sweep:
+    a failed-run line and the PENDING FILE CANDIDATES line; nothing when it
+    never ran, ran clean or has an empty queue. The state file is read from
+    PROJECT_ROOT at call time (file_sweep.STATE_REL)."""
+    path = PROJECT_ROOT / "database" / "file_sweep_state.json"
     try:
-        if not index_path.exists():
-            if pieces_dir.exists() and any(pieces_dir.glob('*.md')):
-                return ["SUBCONSCIOUS INDEX MISSING — run subconscious_index.py to build it"]
+        if not path.exists():
             return []
-        built_at = json.loads(index_path.read_text(encoding='utf-8')).get('built_at', '')
-        built = datetime.fromisoformat(built_at).timestamp()
-        # README.md is the library's docs, not a piece — the indexer skips it,
-        # so editing it must not flag the index stale (SIMP-D2-130).
-        sources = ([p for p in pieces_dir.glob('*.md') if p.name != 'README.md']
-                   if pieces_dir.exists() else [])
-        if overlay.exists():
-            sources.append(overlay)
-        newest = max((f.stat().st_mtime for f in sources), default=0)
-        if newest > built:
-            return ["SUBCONSCIOUS INDEX STALE — pieces/keywords edited after last build; "
-                    "run subconscious_index.py to refresh"]
+        state = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(state, dict):
+            raise ValueError(f"not a JSON object: {type(state).__name__}")
     except Exception as e:
-        log.warning("digest: subconscious staleness check failed (%s)", e)
-    return []
+        log.warning("digest: file sweep state unreadable (%s)", e)
+        return [f"PENDING FILE CANDIDATES: UNAVAILABLE — {type(e).__name__}: {e} (file_sweep_state.json)"]
+    lines = []
+    err = state.get('last_run_error')
+    if err:
+        error = err.get('error', 'unknown') if isinstance(err, dict) else err
+        lines.append(f"FILE SWEEP FAILED: {error} — simplex doctor")
+    pending = state.get('pending') or []
+    if pending:
+        lines.append(f"PENDING FILE CANDIDATES: {len(pending)} — render the MANDATORY file proposal table (rule 640)")
+    return lines
 
 
 def _check_onboarding_state() -> List[str]:
@@ -656,6 +803,23 @@ def _check_onboarding_state() -> List[str]:
                     "Git Bash on Windows). Do not create tickets or memory before it finishes."]
     except Exception as e:
         log.warning("digest: onboarding check failed (%s)", e)
+    return []
+
+
+def _check_memory_layout() -> List[str]:
+    """One line when the combined memory file holds memories again after the
+    split (doctor.stray_combined, review minor 6 of SIMP-D1-180); [] otherwise
+    and on any error."""
+    try:
+        try:
+            from .. import doctor
+        except ImportError:
+            import doctor
+        stray = doctor.stray_combined(PROJECT_ROOT)
+        if stray:
+            return [f"MEMORY LAYOUT: {stray}. Tell the user; the fix: {doctor.STRAY_COMBINED_FIX}."]
+    except Exception as e:
+        log.warning("digest: memory layout check failed (%s)", e)
     return []
 
 
@@ -691,14 +855,28 @@ def _get_ingest_status() -> List[str]:
     return lines
 
 
+REQUIREMENT_FILES = ('requirements.txt', 'requirements-dev.txt')   # runtime, then the dev tools ci needs
+_REQ_NAME_END = re.compile(r'[=<>~!\[;@ ]')   # a requirement's name ends at its first operator or extras
+
+
+def venv_install_command() -> str:
+    """The one command that installs both requirement files into the repo venv (SIMP-L3-010).
+    Forward slashes on Windows too: Git Bash drops unquoted backslashes, PowerShell takes both."""
+    python = 'venv/Scripts/python.exe' if os.name == 'nt' else 'venv/bin/python'
+    return f"{python} -m pip install -r {' -r '.join(REQUIREMENT_FILES)} -e ."
+
+
 def _check_venv_drift() -> List[str]:
-    """Compare requirements.txt pins against packages actually installed in the
-    repo venv. SIMP-L1-006's root cause: fastembed was added to requirements
-    but never installed, and nothing noticed for 10 days (SIMP-L1-007)."""
+    """Compare requirements.txt and requirements-dev.txt against packages actually
+    installed in the repo venv. SIMP-L1-006's root cause: fastembed was added to
+    requirements but never installed, and nothing noticed for 10 days (SIMP-L1-007).
+    `==` pins are compared; any other specifier is checked for presence only. The dev
+    file counts too: a venv without ruff passed this check and `simplex ci` went red
+    at its first step (SIMP-L3-010)."""
     issues = []
     try:
-        req = PROJECT_ROOT / 'requirements.txt'
-        if not req.exists():
+        reqs = [PROJECT_ROOT / name for name in REQUIREMENT_FILES if (PROJECT_ROOT / name).exists()]
+        if not reqs:
             return []
         venv_lib = PROJECT_ROOT / 'venv' / 'lib'
         site = next(venv_lib.glob('python*/site-packages'), None) if venv_lib.exists() else None
@@ -707,27 +885,28 @@ def _check_venv_drift() -> List[str]:
             site = win_site if win_site.is_dir() else None
         if site is None:
             return []
-        pip_hint = 'venv\\Scripts\\pip' if os.name == 'nt' else 'venv/bin/pip'
+        fix = venv_install_command()
         import importlib.metadata as md
         installed = {}
         for dist in md.distributions(path=[str(site)]):
             name = (dist.metadata.get('Name') or '').lower().replace('_', '-')
             if name:
                 installed[name] = dist.version
-        for line in req.read_text().splitlines():
-            line = line.split('#')[0].strip()
-            if not line:
-                continue
-            if '==' in line:
-                raw_name, want = (s.strip() for s in line.split('==', 1))
-            else:
-                raw_name, want = line, None
-            key = raw_name.lower().replace('_', '-')
-            have = installed.get(key)
-            if have is None:
-                issues.append(f"DEP MISSING in venv: {raw_name}; run {pip_hint} install -r requirements.txt")
-            elif want and have != want:
-                issues.append(f"DEP DRIFT: {key} installed {have}, requirements.txt pins {want}")
+        for req in reqs:
+            for line in req.read_text(encoding='utf-8').splitlines():
+                line = line.split('#')[0].split(';')[0].strip()   # comment, then environment marker
+                if not line:
+                    continue
+                raw_name = _REQ_NAME_END.split(line, 1)[0].strip()
+                if not raw_name:
+                    continue
+                want = line.split('==', 1)[1].strip() if '==' in line else None
+                key = raw_name.lower().replace('_', '-')
+                have = installed.get(key)
+                if have is None:
+                    issues.append(f"DEP MISSING in venv: {raw_name} ({req.name}); run {fix}")
+                elif want and have != want:
+                    issues.append(f"DEP DRIFT: {key} installed {have}, {req.name} pins {want}")
     except Exception as e:
         log.warning("digest: venv drift check failed (%s)", e)
     return issues
@@ -797,6 +976,8 @@ def _collect() -> Dict[str, Any]:
     data["setting_project"] = _setting_project()
     data["generated"] = _generated_line(data["setting_project"])
     data["resume"] = _get_resume_line()
+    data["latest"] = _get_latest_tickets()
+    data["latest_label"] = _latest_label()
     data["tickets"] = _get_open_tickets()
     data["checklist"] = _get_checklist_line()
     data["decisions"], data["decisions_error"] = _get_recent_decisions()
@@ -804,10 +985,9 @@ def _collect() -> Dict[str, Any]:
     data["project_systems"] = (_project_systems_block(data["setting_project"])
                                if data["setting_project"] else [])
     data["commits"], data["git_error"] = _get_recent_git()
-    data["subconscious"] = _get_subconscious_status()
     data["distiller"] = _get_distiller_status()
     data["sweep"] = _get_sweep_status()
-    data["env"] = _check_onboarding_state() + _check_venv_drift() + _get_ingest_status()
+    data["env"] = _check_onboarding_state() + _check_memory_layout() + _check_venv_drift() + _get_ingest_status()
     return data
 
 
@@ -821,14 +1001,24 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
     parts.append(f"Branch: `{data['branch']}`")
     setting_project = data["setting_project"]
     if setting_project:
-        parts.append(f"Project: `{setting_project.get('name')}` (active_project setting; "
-                     f"this session's tickets and memory go to it)")
+        parts.append(f"Project: `{setting_project.get('name')}` (this session's project; "
+                     f"its tickets and memory go to it)")
         if data.get("generated"):
             parts.append(data["generated"])
     if data["resume"]:
         parts.append(data["resume"])
     if directive:
         parts.append(directive)
+    parts.append("")
+
+    # 0. Latest tickets (SIMP-D1-217): the greeting's lines; the RESUME line is in the header
+    latest_lines = _latest_lines(data["latest"], data["latest_label"])
+    head = f"Latest tickets ({data['latest_label']})"
+    parts.append(f"## {head}")
+    if len(latest_lines) == 1 and latest_lines[0].startswith(head + ": "):
+        parts.append(latest_lines[0][len(head) + 2:])     # none open. / unavailable — …
+    else:
+        parts.extend(latest_lines[1:])
     parts.append("")
 
     # 1. Open tickets
@@ -850,6 +1040,9 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
     considerations_line = _considerations_line(tickets.get('considerations') or {})
     if considerations_line:
         parts.append(considerations_line)
+    fast_line = _fast_line(tickets.get('fast') or [])
+    if fast_line:
+        parts.append(fast_line)
     parts.extend(_findings_lines(tickets.get('findings') or {}))
     if tickets['in_progress']:
         parts.append("In progress:")
@@ -875,18 +1068,16 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
 
     # 2. Recent decisions (newest first: a cut drops the oldest)
     decision_rows = data["decisions"][:decisions]
-    if data["decisions_error"]:
+    if decision_rows or data["decisions_error"]:
         parts.append("## Recent Decisions (14d)")
-        parts.append(f"UNAVAILABLE — {data['decisions_error']} (run doctor.py)")
-        parts.append("")
-    elif decision_rows:
-        parts.append("## Recent Decisions (14d)")
-        for d in decision_rows:
+        for d in decision_rows:       # rows from the stores that could be read, with an error below
             created = _decided_at(d)[:10]
             content = d.get('content', '')
             if len(content) > DECISION_CHARS:
                 content = content[:DECISION_CHARS - 3] + '...'
             parts.append(f"- [{created}] {content}")
+        if data["decisions_error"]:
+            parts.append(f"UNAVAILABLE — {data['decisions_error']} (run doctor.py)")
         parts.append("")
 
     # 3. Active systems summary
@@ -915,20 +1106,15 @@ def _compose(data: Dict[str, Any], directive: str = "", awaiting=None, decisions
             parts.append(f"- {c}")
         parts.append("")
 
-    # 5. Subconscious miss audit — only when there is something to act on
-    if data["subconscious"]:
-        parts.append("## Subconscious")
-        for line in data["subconscious"]:
-            parts.append(line)
-        parts.append("")
-
-    # 6. Distiller queue — only when candidates await review
+    # 5. Distiller queue — only when candidates await review
     if data["distiller"]:
         parts.append("## Memory Candidates")
         parts.extend(data["distiller"])
         parts.append("")
 
-    # 7. Retire sweep — only once the weekly job has run (SIMP-D2-102)
+    # 6. The weekly sweeps — the memory sweep's lines once it has run (SIMP-D2-102),
+    # the file sweep's when it failed or has pending candidates (SIMP-D2-233). The
+    # header stays `## Memory Sweep`: tests and database/ARCHITECTURE.md name it.
     if data["sweep"]:
         parts.append("## Memory Sweep")
         parts.extend(data["sweep"])
@@ -971,7 +1157,7 @@ def render(include_ref: bool = True):
 # Claude Code's 10,000-character cap on a hook string (SIMP-D2-176): the
 # limit, the budget and the length rule live in _common, shared with the
 # project hook relay.
-SHORTENED_LINE = ("(digest shortened to fit Claude Code's 10,000-character hook limit — "
+SHORTENED_LINE = ("(digest shortened to fit the 10,000-character hook limit — "
                   "run `simplex digest` to see all of it)")
 # What gives way, in order, when the hook text is over budget: a _compose
 # keyword and the _collect list it cuts.
@@ -984,11 +1170,14 @@ SHRINK_ORDER = (("awaiting", lambda d: d["tickets"].get("pending_user") or []),
 
 def ref_read_directive(path: Path, lines: int) -> str:
     """The line that replaces an oversized ref file near the digest's top."""
-    return (f"[ref-file: {path.as_posix()} — {lines} lines, not injected: too large for Claude "
-            f"Code's 10,000-character hook limit] Read the whole file now with the Read tool, "
+    return (f"[ref-file: {path.as_posix()} — {lines} lines, not injected: too large for the "
+            f"10,000-character hook limit] Read the whole file now with the Read tool, "
             f"before anything else, and follow it for the rest of the session; these are the "
             f"active project's standing instructions. The protocol gate repeats this demand on "
             f"every prompt until the read is recorded.")
+
+
+_hook_data = None   # the last render_hook()'s _collect() data, for the greeting
 
 
 def render_hook():
@@ -1000,7 +1189,9 @@ def render_hook():
     the Branch lines (read mode), and if the text is still over budget the
     awaiting rows, decisions, systems and commits give way in that order,
     then whole lines from the end; a shortened digest ends with SHORTENED_LINE."""
+    global _hook_data
     data = _collect()
+    _hook_data = data     # main's greeting reads it: the ticket DB is queried once per run
     info = _get_ref_file()
     section, marker = _ref_section_for(info)
     text = _cap_lines(_compose(data)).rstrip('\n') + '\n\n' + section
@@ -1050,6 +1241,87 @@ def _hook_state():
     return hook_state
 
 
+_session_source = "unknown"   # this SessionStart payload's source, sanitised (SIMP-D2-211)
+# Why the stamp holds what it holds: "kept" when the session had one, else the
+# chooser's word (project_resolver.choose_session_project: setting,
+# no-process-key, record-unreadable, no-record, pending, inherited) or
+# "unregistered" when the record named a project that is not registered; for a
+# Hermes session (SIMP-D1-260) hermes-record, hermes-start, hermes-inherit (a
+# kept stamp whose project the new record inherited), hermes-record-unreadable
+# or hermes-record-write-failed (_hermes_choice).
+_stamp_why = None
+
+
+def _choose_project(hook_state, sid: str):
+    """(project or None, why) for a session with no stamp yet (SIMP-D2-211):
+    the chooser's answer from the payload's source and this process's record
+    (read only after a /clear or a compaction, and only with a process key),
+    a name that is not a registered project replaced by the setting
+    (`unregistered`), and "take the setting" = the active_project setting
+    when it names a registered project, else no project."""
+    if not _resolver:
+        return None, "setting"
+    choice, why = None, "setting"
+    try:
+        key = hook_state.process_key(sid)
+        read = (hook_state.read_process_record(key)
+                if key and _session_source in ("clear", "compact") else None)
+        choice, why = _resolver.choose_session_project(_session_source, bool(key), read)
+        if choice and not _resolver.is_valid_project_name(choice):
+            choice, why = None, "unregistered"
+    except Exception:
+        if choice:
+            why = "unregistered"     # the pick could not be confirmed as registered
+        choice = None
+    if choice is None:
+        try:
+            setting = _resolver.get_active_setting()
+            choice = setting if _resolver.is_valid_project_name(setting) else None
+        except Exception:
+            choice = None
+    return choice or None, why
+
+
+def _is_hermes_session(hook_state, sid: str, data) -> bool:
+    """True when this SessionStart is a Hermes session's (SIMP-D1-260): the
+    process is a Hermes one (hook_state.hermes_session_id), hooks.db holds a
+    hermes_project row for `sid`, or the payload has the Hermes shell-hook
+    shape (a dict `extra` and a `profile` key at the top level)."""
+    if hook_state.hermes_session_id() is not None or hook_state.hermes_row_exists(sid):
+        return True
+    return isinstance(data, dict) and isinstance(data.get("extra"), dict) and "profile" in data
+
+
+def _hermes_choice(hook_state, sid: str, before):
+    """(project or None, why) for a Hermes session's stamp (SIMP-D1-260), from
+    its own record and never the setting. Decided on the session's own row:
+    none with a stamp already there (`before`: a session open before records
+    existed, resumed) -> a record inheriting the stamp's project ("" when it
+    names none) is written (by inherit), and the caller keeps the stamp
+    (`hermes-inherit`); none with no stamp -> the record {"project": ""} is
+    written (by start) and no project (`hermes-start`); a row that cannot be
+    read is left as it is, no project (`hermes-record-unreadable`); else the
+    record's project followed through any `follow` link, when it is a
+    registered project (`hermes-record`; a parent with no record answers with
+    its stamp, hook_state.read_hermes_answer). A child whose parent has no
+    record keeps its `follow` row (ruling: memory SIMP-M-D1-298). A record
+    write that fails is traced `hermes-record-write-failed`."""
+    status, _ = hook_state.read_hermes_record(sid)
+    if status == "none":
+        if isinstance(before, dict) and before.get("session_start"):
+            stamped = before.get("project")
+            written = hook_state.set_hermes_project(sid, stamped if isinstance(stamped, str) else "", "inherit")
+            return None, "hermes-inherit" if written else "hermes-record-write-failed"
+        written = hook_state.set_hermes_project(sid, "", "start")
+        return None, "hermes-start" if written else "hermes-record-write-failed"
+    if status != "ok":
+        return None, "hermes-record-unreadable"
+    status, name = hook_state.read_hermes_answer(sid)
+    if status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
+        return name, "hermes-record"
+    return None, "hermes-record"
+
+
 def _stamp_session_start_from_stdin() -> str:
     """SIMP-D2-108: the SessionStart hook is the only event guaranteed to run
     before any work, so it writes the session's authoritative session_start
@@ -1061,10 +1333,22 @@ def _stamp_session_start_from_stdin() -> str:
     (round 16, 2026-09-07). Reads the harness payload from stdin; a tty,
     empty, or malformed stdin stamps nothing and never blocks. Output is
     untouched (the digest stays byte-stable, SIMP-D2-036).
-    SIMP-D1-121: the stamp also records the active_project setting when it is
-    set and names a registered project, and this process is pinned to the
-    session, so the digest resolves through the stamp just written. Returns
-    the session id ('' when there is none)."""
+    SIMP-D1-121: the stamp also records the session's project when it names a
+    registered one, and this process is pinned to the session, so the digest
+    resolves through the stamp just written. SIMP-D2-211: a new session's
+    project is chosen by _choose_project: after a /clear or a compaction the
+    project of this Claude Code process's record (the tab keeps its project,
+    or takes the switch that waits for its /clear), else the active_project
+    setting. Returns the session id ('' when there is none).
+    The payload's `source` (startup, resume, clear, compact), sanitised, is
+    kept in _session_source for the rest of the run, and _stamp_why says why
+    the stamp holds its project (`kept` when the session already had one);
+    _trace_session_start records both.
+    SIMP-D1-260: a Hermes session (_is_hermes_session) takes its stamp's
+    project from its own record (_hermes_choice), which is written when there
+    is none: inheriting the kept stamp's project, else with no project; the
+    setting is never read for it."""
+    global _session_source, _stamp_why
     try:
         hook_state = _hook_state()
         stdin = sys.stdin
@@ -1072,18 +1356,24 @@ def _stamp_session_start_from_stdin() -> str:
             return ""
         raw = stdin.buffer.read().decode("utf-8-sig")
         data = json.loads(raw) if raw.strip() else {}
+        source = str(data.get("source") or "")
+        _session_source = source if re.fullmatch(r"[a-z_-]{1,20}", source) else "unknown"
         sid = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id") or ""))[:64]
         if not sid:
             return ""
-        setting = None
-        if _resolver:
-            try:
-                setting = _resolver.get_active_setting()
-                if not _resolver.is_valid_project_name(setting):
-                    setting = None
-            except Exception:
-                setting = None
-        hook_state.stamp_session_start(sid, project=setting)
+        before = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        project = None
+        hermes = _is_hermes_session(hook_state, sid, data)
+        if hermes:
+            hermes_project, hermes_why = _hermes_choice(hook_state, sid, before)
+        if isinstance(before, dict) and before.get("session_start"):
+            _stamp_why = (hermes_why if hermes and hermes_why in ("hermes-inherit", "hermes-record-write-failed")
+                          else "kept")
+        elif hermes:
+            project, _stamp_why = hermes_project, hermes_why
+        else:
+            project, _stamp_why = _choose_project(hook_state, sid)
+        hook_state.stamp_session_start(sid, project=project)
         if _resolver:
             _resolver.use_session(sid)
         return sid
@@ -1128,6 +1418,84 @@ def _export_session_project(sid: str) -> None:
                              reason=f"{type(e).__name__}: {e}")
 
 
+def _trace_session_start(sid: str) -> None:
+    """One hooks.db row per SessionStart (SIMP-D2-211): hook session_digest,
+    check session_start, outcome `recorded`, reason
+    `source=<s> pid=<CLAUDE_PID or missing> project=<stamped or none> why=<w>`.
+    Written after the stamp, so it names the project actually stamped. The
+    outcome is never `degraded` (doctor warns on those). Prints nothing, and a
+    failure is swallowed: the trace never costs the digest."""
+    if not sid:
+        return
+    try:
+        hook_state = _hook_state()
+        state = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        project = state.get("project") if isinstance(state, dict) else None
+        pid = hook_state.claude_pid() or "missing"
+        hook_state.log_event("session_digest", sid, "session_start", "recorded",
+                             reason=f"source={_session_source} pid={pid} "
+                                    f"project={project or 'none'} why={_stamp_why or 'unknown'}")
+    except Exception:
+        pass
+
+
+def _record_process(sid: str) -> None:
+    """Bring this Claude Code process's record up to date after the stamp
+    (SIMP-D2-211), when this hook run has a process key: `current` = the
+    project of the session's stamp read back from hooks.db ("" when it names
+    none), never the chooser's pick, so a resumed session records the project
+    it keeps. The waiting switch is kept only by a compaction; every other
+    source drops it (a new process on a recycled pid that starts with resume
+    must not take a dead process's switch). No stamp to read back (its write
+    failed): nothing is written. Prints nothing; a failed write logs one
+    degraded row (check process_record) and never reaches the digest."""
+    if not sid:
+        return
+    try:
+        hook_state = _hook_state()
+        key = hook_state.process_key(sid)
+        if not key:
+            return
+        state = hook_state.get_state(hook_state.SESSION_HOOK, sid)
+        if not isinstance(state, dict) or not state.get("session_start"):
+            return
+        project = state.get("project")
+        current = project if isinstance(project, str) else ""
+        if not hook_state.set_process_current(key, current, keep_pending=_session_source == "compact"):
+            hook_state.log_event("session_digest", sid, "process_record", "degraded",
+                                 reason="hooks.db write failed")
+    except Exception as e:
+        try:
+            _hook_state().log_event("session_digest", sid, "process_record", "degraded",
+                                    reason=f"{type(e).__name__}: {e}")
+        except Exception:
+            pass
+
+
+def _refresh_file_index(sid: str) -> None:
+    """Incrementally refresh `database/file_index.db` on SessionStart (SIMP-D1-326).
+    Fails open: logs a warning and a hooks.db degraded row on error, never prints
+    to stdout and never raises."""
+    if not (PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return
+    try:
+        try:
+            from .. import file_index
+        except ImportError:
+            import file_index
+        file_index.sync_index(PROJECT_ROOT)
+    except Exception as e:
+        log.warning("digest: file_index refresh unavailable (%s)", e)
+        if sid:
+            try:
+                _hook_state().log_event(
+                    "session_digest", sid, "file_index", "degraded",
+                    reason=f"{type(e).__name__}: {e}",
+                )
+            except Exception:
+                pass
+
+
 def _record_ref_state(sid: str, ref_state) -> None:
     """Write this SessionStart's ref-file mode to hooks.db for the protocol
     gate and evidence capture (SIMP-D2-176). Every SessionStart rewrites it,
@@ -1148,19 +1516,31 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Session-start digest")
     ap.add_argument('--hook', action='store_true',
                     help='SessionStart hook mode: JSON envelope with additionalContext + a '
-                         'visible systemMessage marker, within Claude Code\'s hook-text limit '
-                         '(plain text otherwise)')
+                         'visible systemMessage (the Latest tickets greeting, the ref-file '
+                         'marker last), within the hook-text limit (plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
+        global _hook_data, _session_source, _stamp_why
+        _hook_data = None
+        _session_source, _stamp_why = "unknown", None
         sid = _stamp_session_start_from_stdin()
         _export_session_project(sid)
+        _trace_session_start(sid)
+        _record_process(sid)
+        _refresh_file_index(sid)
         text, marker, ref_state = render_hook()
         _record_ref_state(sid, ref_state)
+        visible = marker
+        try:
+            if _hook_data is not None:
+                visible = _greeting(_hook_data, marker)
+        except Exception as e:      # the greeting never costs the marker
+            log.warning("digest: greeting unavailable (%s)", e)
     else:
         text, marker = render()
     if args.hook:
         print(json.dumps({
-            "systemMessage": marker,
+            "systemMessage": visible,
             "hookSpecificOutput": {"hookEventName": "SessionStart",
                                    "additionalContext": text},
         }))

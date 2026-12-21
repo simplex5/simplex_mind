@@ -182,7 +182,8 @@ def test_main_hook_mode_emits_envelope_plain_mode_does_not(monkeypatch, fake_pro
     (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
     session_digest.main(["--hook"])
     out = json.loads(capsys.readouterr().out)
-    assert out["systemMessage"].startswith("[ref-file: ") and "injected — 1 lines]" in out["systemMessage"]
+    last = out["systemMessage"].splitlines()[-1]     # the greeting above it (SIMP-D1-217)
+    assert last.startswith("[ref-file: ") and last.endswith("injected — 1 lines]")
     assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     assert "<project-ref-file" in out["hookSpecificOutput"]["additionalContext"]
     session_digest.main([])
@@ -286,6 +287,30 @@ def test_recent_low_importance_decision_survives_a_deep_pool(monkeypatch, mem_db
 
 # ── SIMP-D2-102 weekly retire sweep ──────────────────────────────────────────
 
+def test_the_file_sweep_lines_join_the_sweep_section(isolated_digest):
+    """SIMP-D2-233: a failed run and a pending queue each get a line, with or
+    without a memory sweep state; a clean run, an empty queue or no state, none."""
+    import json
+    out = session_digest.generate_digest()
+    assert "FILE SWEEP" not in out and "PENDING FILE" not in out and "Memory Sweep" not in out   # never ran
+    state = isolated_digest / "database" / "file_sweep_state.json"
+    state.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00", "last_run_error": None,
+                                 "last_run_summary": "scanned: 0 candidate(s)", "pending": []}), encoding="utf-8")
+    out = session_digest.generate_digest()
+    assert "FILE SWEEP" not in out and "PENDING FILE" not in out and "Memory Sweep" not in out   # clean run
+    state.write_text(json.dumps({"last_run": "2026-11-29T04:30:00+00:00", "pending": [{"id": "F1"}, {"id": "F2"}],
+                                 "last_run_error": {"at": "2026-11-30", "error": "OSError: disk gone"}}),
+                     encoding="utf-8")
+    lines = session_digest.generate_digest().splitlines()
+    i = lines.index("## Memory Sweep")
+    assert lines[i + 1:i + 3] == ["FILE SWEEP FAILED: OSError: disk gone — simplex doctor",
+                                  "PENDING FILE CANDIDATES: 2 — render the MANDATORY file proposal table (rule 640)"]
+    state.write_text("{nope", encoding="utf-8")
+    assert "PENDING FILE CANDIDATES: UNAVAILABLE — JSONDecodeError" in session_digest.generate_digest()
+    state.write_text("[]", encoding="utf-8")
+    assert "PENDING FILE CANDIDATES: UNAVAILABLE — ValueError: not a JSON object" in session_digest.generate_digest()
+
+
 def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
     import json
     state = tmp_path / "memory_sweep_state.json"
@@ -303,52 +328,6 @@ def test_sweep_section_only_once_the_job_ran(monkeypatch, tmp_path):
     assert "simplex memory sweep --review --json" in out and "proposal table" in out and "by rule" not in out
     state.write_text("{not json", encoding="utf-8")
     assert "PENDING RETIRE CANDIDATES: UNAVAILABLE" in session_digest.generate_digest()
-
-
-# ── subconscious section (SIMP-D2-130) ──────────────────────────────────────
-
-def _subconscious_root(root, audit_state=None):
-    import json
-    import os
-    lib = root / "subconscious"
-    lib.mkdir(exist_ok=True)
-    piece = lib / "03-risk-triage.md"
-    piece.write_text("---\nname: risk-triage\n---\nbody\n", encoding="utf-8")
-    mem = root / "database" / "memory"
-    mem.mkdir(parents=True, exist_ok=True)
-    (mem / "subconscious_index.json").write_text(
-        json.dumps({"built_at": "2026-09-27T12:00:00+00:00", "pieces": []}), encoding="utf-8")
-    old = 1722211200  # 2024-07-29 — the piece predates the index build above
-    os.utime(piece, (old, old))
-    if audit_state is not None:
-        (mem / "subconscious_audit_state.json").write_text(json.dumps(audit_state), encoding="utf-8")
-    return lib
-
-
-def test_readme_edit_does_not_flag_index_stale(isolated_digest):
-    lib = _subconscious_root(isolated_digest)
-    (lib / "README.md").write_text("docs edited just now\n", encoding="utf-8")
-    assert session_digest._check_subconscious_index_staleness() == []
-    (lib / "03-risk-triage.md").write_text("---\nname: risk-triage\n---\nedited\n", encoding="utf-8")
-    assert session_digest._check_subconscious_index_staleness()[0].startswith("SUBCONSCIOUS INDEX STALE")
-
-
-def test_audit_section_shows_pending_failure_and_review_due(isolated_digest):
-    _subconscious_root(isolated_digest, audit_state={
-        "last_run": "2026-09-27T23:00:00+00:00", "last_run_summary": "labelled 1 new prompt(s)",
-        "last_run_error": {"at": "2026-09-28T04:00:00+00:00", "error": "claude exited 1: Not logged in"},
-        "pending": [{"id": 2}], "review_due": "2026-01-01"})
-    lines = session_digest._get_subconscious_status()
-    text = "\n".join(lines)
-    assert "SUBCONSCIOUS AUDIT FAILED [2026-09-28]: claude exited 1: Not logged in" in text
-    assert "Subconscious audit last run: 2026-09-27" in text
-    assert "PENDING SUBCONSCIOUS CANDIDATES: 1" in text
-    assert "SUBCONSCIOUS REVIEW DUE (since 2026-01-01)" in text
-
-
-def test_review_due_in_future_stays_quiet(isolated_digest):
-    _subconscious_root(isolated_digest, audit_state={"pending": [], "review_due": "2999-01-01"})
-    assert not any("REVIEW DUE" in line for line in session_digest._get_subconscious_status())
 
 
 # ── SIMP-D2-147: ingest staleness line ───────────────────────────────────────
@@ -685,7 +664,7 @@ import json as _json  # noqa: E402
 import sys as _sys  # noqa: E402
 from types import SimpleNamespace as _NS  # noqa: E402
 
-PROJECT_LINE = "Project: `{}` (active_project setting; this session's tickets and memory go to it)"
+PROJECT_LINE = "Project: `{}` (this session's project; its tickets and memory go to it)"
 
 
 @pytest.fixture
@@ -745,7 +724,7 @@ def test_hook_in_setting_mode_stamps_exports_and_names_the_project(setting_env):
     assert setting_env.env_file.read_bytes() == b"export SIMPLEX_PROJECT=beta\n"
     ctx = out["hookSpecificOutput"]["additionalContext"]
     assert "Branch: `alpha-branch`\n" + PROJECT_LINE.format("beta") + "\n" in ctx
-    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() in out["systemMessage"]   # the stamped project's ref
+    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() in out["systemMessage"].splitlines()[-1]   # the stamped project's ref
     assert ("## Active Systems\n- **Brain Tool**: Does brain things.\n\n### beta (simplex-systems.md)\n"
             "- (no simplex-systems.md in beta)\n") in ctx
     assert setting_env.resolver.active_source() == "session"
@@ -808,6 +787,7 @@ def test_branch_mode_is_inert(setting_env, monkeypatch):
     setting_env.resolver.use_session(None)
     off = setting_env.hook("sd-7")
     assert off["systemMessage"] == out["systemMessage"]
+    assert out["systemMessage"].splitlines()[-1].startswith("[ref-file: ")
     body = lambda o: o["hookSpecificOutput"]["additionalContext"].split("\n", 1)[1]  # noqa: E731 (minus the clock)
     assert body(off) == body(out)
 
@@ -1121,7 +1101,7 @@ def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_size
     ctx = out["hookSpecificOutput"]["additionalContext"]
     shown = animal_sized.as_posix()
     assert session_digest.hook_text_len(ctx) <= session_digest.HOOK_TEXT_BUDGET
-    directive = (f"[ref-file: {shown} — 434 lines, not injected: too large for Claude Code's "
+    directive = (f"[ref-file: {shown} — 434 lines, not injected: too large for the "
                  f"10,000-character hook limit] Read the whole file now with the Read tool, before "
                  f"anything else, and follow it for the rest of the session; these are the active "
                  f"project's standing instructions. The protocol gate repeats this demand on every "
@@ -1129,7 +1109,8 @@ def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_size
     assert directive in ctx and ctx.index(directive) + len(directive) < 2000
     assert ctx.index(directive) < ctx.index("## Tickets")
     assert REF_SENTINEL not in ctx and "<project-ref-file" not in ctx and "## Project Ref File" not in ctx
-    assert out["systemMessage"] == f"[ref-file: {shown} — 434 lines, too large to inject: the agent must Read it]"
+    assert out["systemMessage"].splitlines()[-1] == \
+        f"[ref-file: {shown} — 434 lines, too large to inject: the agent must Read it]"
     # what must survive the shrinking
     assert "## Memory Sweep" in ctx and "PENDING RETIRE CANDIDATES: 2" in ctx
     assert "## Environment" in ctx and "INGEST STALE" in ctx
@@ -1142,6 +1123,26 @@ def test_animal_sized_hook_fits_with_the_read_directive_near_the_top(animal_size
             f"--limit 0`") in lines
     assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176") == {
         "mode": "read", "path": shown, "lines": 434, "read_at": None}
+
+
+FILE_PENDING_LINE = "PENDING FILE CANDIDATES: 2 — render the MANDATORY file proposal table (rule 640)"
+
+
+def _file_sweep_state(root, **state):
+    (root / "database" / "file_sweep_state.json").write_text(_json.dumps(state), encoding="utf-8")
+
+
+def test_the_file_sweep_lines_survive_the_hook_shortening(animal_sized, isolated_digest, monkeypatch, capsys):
+    """SIMP-D2-233: on a digest long enough to be shortened, the file sweep's
+    lines stay: awaiting rows, decisions, systems and commits give way first."""
+    _file_sweep_state(isolated_digest, last_run="2026-11-29T04:30:00+00:00", pending=[{"id": "F1"}, {"id": "F2"}],
+                      last_run_error={"at": "2026-11-29", "error": "RuntimeError: git ls-files failed"})
+    ctx = _hook_run(monkeypatch, capsys)["hookSpecificOutput"]["additionalContext"]
+    lines = ctx.rstrip("\n").splitlines()
+    assert lines[-1] == session_digest.SHORTENED_LINE
+    assert FILE_PENDING_LINE in lines
+    assert "FILE SWEEP FAILED: RuntimeError: git ls-files failed — simplex doctor" in lines
+    assert lines.index("## Memory Sweep") < lines.index(FILE_PENDING_LINE) < lines.index("## Environment")
 
 
 def test_plain_mode_on_the_animal_sized_fixture_is_the_whole_digest(animal_sized, capsys):
@@ -1160,7 +1161,7 @@ def test_a_ref_file_that_fits_leaves_the_hook_output_as_it_was(monkeypatch, fake
     out = _hook_run(monkeypatch, capsys, sid="d176-small")
     body = lambda s: s.split("\n", 1)[1]  # noqa: E731 (minus the clock)
     assert body(out["hookSpecificOutput"]["additionalContext"]) == body(text)
-    assert out["systemMessage"] == marker and marker.endswith("injected — 2 lines]")
+    assert out["systemMessage"].splitlines()[-1] == marker and marker.endswith("injected — 2 lines]")
     assert hook_state.get_state(hook_state.REF_FILE_HOOK, "d176-small") == {"mode": "inline"}
 
 
@@ -1255,3 +1256,1021 @@ def test_a_failed_ref_state_write_is_logged_and_the_digest_unchanged(animal_size
                         "AND check_name = 'ref_state' AND session_id = 'd176-f'").fetchall()
     conn.close()
     assert [r["outcome"] for r in rows] == ["degraded"]
+
+
+# ── SIMP-L3-010: the venv check reads requirements-dev.txt too ───────────────
+
+def _venv(root, installed, req="", dev=None):
+    """A temp repo venv holding `installed` ({name: version}) and the two requirement files."""
+    site = root / "venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True, exist_ok=True)
+    for name, version in installed.items():
+        info = site / f"{name.replace('-', '_')}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+                                       encoding="utf-8")
+    (root / "requirements.txt").write_text(req, encoding="utf-8")
+    if dev is not None:
+        (root / "requirements-dev.txt").write_text(dev, encoding="utf-8")
+
+
+def _fix():
+    return session_digest.venv_install_command()
+
+
+def test_a_missing_dev_tool_is_reported_with_its_file_and_the_install_command(isolated_digest):
+    _venv(isolated_digest, {"PyYAML": "6.0.3", "pytest": "8.3.0"},
+          req="PyYAML==6.0.3\n", dev="# Dev/test tooling\npytest>=8\n\nruff>=0.5\n")
+    assert session_digest._check_venv_drift() == [
+        f"DEP MISSING in venv: ruff (requirements-dev.txt); run {_fix()}"]
+    assert "-r requirements.txt -r requirements-dev.txt -e ." in _fix()
+
+
+def test_an_installed_dev_tool_is_not_reported_even_below_its_minimum(isolated_digest):
+    """`>=` is checked for presence only: no version parsing (SIMP-L3-010)."""
+    _venv(isolated_digest, {"ruff": "0.1.0", "pytest-xdist": "3.6.1"}, dev="ruff>=0.5\npytest_xdist>=3\n")
+    assert session_digest._check_venv_drift() == []
+
+
+def test_a_pin_mismatch_still_names_the_file_it_came_from(isolated_digest):
+    _venv(isolated_digest, {"PyYAML": "6.0.1", "ruff": "0.5.0"},
+          req="PyYAML==6.0.3\n", dev="ruff==0.6.0\n")
+    assert session_digest._check_venv_drift() == [
+        "DEP DRIFT: pyyaml installed 6.0.1, requirements.txt pins 6.0.3",
+        "DEP DRIFT: ruff installed 0.5.0, requirements-dev.txt pins 0.6.0"]
+
+
+def test_a_bare_name_and_extras_are_checked_for_presence(isolated_digest):
+    _venv(isolated_digest, {"fastembed": "0.8.0"}, req="fastembed\nuvicorn[standard]>=0.30\n")
+    assert session_digest._check_venv_drift() == [
+        f"DEP MISSING in venv: uvicorn (requirements.txt); run {_fix()}"]
+
+
+@pytest.mark.parametrize("os_name,python", [("nt", "venv/Scripts/python.exe"), ("posix", "venv/bin/python")])
+def test_the_install_command_names_the_venv_python_of_the_os(monkeypatch, os_name, python):
+    from types import SimpleNamespace
+    monkeypatch.setattr(session_digest, "os", SimpleNamespace(name=os_name))   # not the real os.name: pathlib reads it
+    assert session_digest.venv_install_command() == (
+        f"{python} -m pip install -r requirements.txt -r requirements-dev.txt -e .")
+    assert "\\" not in session_digest.venv_install_command()   # Git Bash drops unquoted backslashes
+
+
+def test_an_environment_marker_is_not_read_as_a_pin(isolated_digest):
+    """`; sys_platform == "win32"` once made `"win32"` the wanted version (review of SIMP-L3-010)."""
+    _venv(isolated_digest, {"colorama": "0.4.6"},
+          dev='colorama>=0.4; sys_platform == "win32"\nwatchdog ; python_version >= "3.9"\n')
+    assert session_digest._check_venv_drift() == [
+        f"DEP MISSING in venv: watchdog (requirements-dev.txt); run {_fix()}"]
+
+
+# ── SIMP-D1-208: the FAST line — fast builds never checked ──────────────────
+
+def test_fast_line_from_a_real_ticket_db(monkeypatch, fake_projects):
+    """Present only while a ticket that still carries work has the mark."""
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    ticket_db.create_ticket("task", "Plain", target="alpha")
+    lines = session_digest.generate_digest().splitlines()
+    assert not any(line.startswith("FAST") for line in lines)              # N = 0: no line
+
+    ids = {s: ticket_db.create_ticket("feature", f"Fast {s}", target="alpha",
+                                      fast="3f9c2ab")["id"]
+           for s in ("open", "in_progress", "blocked", "pending_user_verification", "wont_fix")}
+    for status, tid in ids.items():
+        if status != "open":
+            assert ticket_db.update_ticket(tid, status=status)["success"] is True
+    lines = session_digest.generate_digest().splitlines()
+    want = [ids[s] for s in ("open", "in_progress", "blocked", "pending_user_verification")]
+    line = f"FAST (unchecked): 4 — {', '.join(want)}"
+    assert line in lines                                     # a dropped (wont_fix) build is not
+    assert lines.index("## Tickets") < lines.index(line) < lines.index("In progress:")
+
+    for tid in want:
+        assert ticket_db.update_ticket(tid, fast_base="none")["success"] is True
+    assert not any(x.startswith("FAST") for x in session_digest.generate_digest().splitlines())
+
+
+def test_fast_line_names_five_and_counts_the_rest(monkeypatch):
+    rows = [{"id": f"F-{i}", "title": "t", "priority": "low", "status": "open",
+             "fast_base": "3f9c2ab"} for i in range(7)]
+
+    def fake(**kw):
+        if kw.get("fast"):
+            return {"success": True, "tickets": rows, "total": len(rows)}
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    lines = session_digest.generate_digest().splitlines()
+    assert "FAST (unchecked): 7 — F-0, F-1, F-2, F-3, F-4, +2 more" in lines
+
+
+def test_fast_line_failure_never_breaks_the_ticket_section(monkeypatch):
+    def fake(**kw):
+        if kw.get("fast"):
+            raise RuntimeError("db exploded")
+        return {"success": True, "tickets": [], "total": 0}
+    monkeypatch.setattr(session_digest, "_ticket_list", fake)
+    lines = session_digest.generate_digest().splitlines()
+    assert "Open: 0" in lines and not any(x.startswith("FAST") for x in lines)
+
+
+# ── SIMP-D1-217: the session-start greeting, latest tickets with a brief ─────
+
+def _latest_stub(by_status, fail=None):
+    """A _ticket_list stub: {status: [ticket dict]}; `fail` names a status whose query fails."""
+    def fake(**kw):
+        if kw.get("status") == fail:
+            return {"success": False, "error": "no such table: tickets"}
+        rows = [] if kw.get("ticket_type") else by_status.get(kw.get("status"), [])
+        return {"success": True, "total": len(rows), "tickets": rows}
+    return fake
+
+
+def _t(tid, updated, title="T", notes=None, description=None, ticket_type="task"):
+    return {"id": tid, "title": title, "priority": "low", "updated_at": updated, "notes": notes,
+            "description": description, "ticket_type": ticket_type}
+
+
+def _rows(section):
+    return [ln for ln in section.splitlines() if ln.startswith("  ") and ". " in ln[:6]]
+
+
+def test_latest_tickets_are_the_five_newest_across_the_four_statuses(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-01 10:00:00"), _t("X-2", "2026-11-07 10:00:00"),
+                 _t("X-9", "2026-11-09 10:00:00", ticket_type="consideration")],
+        "in_progress": [_t("X-3", "2026-11-08 10:00:00")],
+        "blocked": [_t("X-4", "2026-11-05 10:00:00"), _t("X-5", "2026-11-06 10:00:00")],
+        "pending_user_verification": [_t("X-6", "2026-11-04 10:00:00")],
+        "done": [_t("X-7", "2026-11-09 11:00:00")],
+        "merged": [_t("X-8", "2026-11-09 12:00:00")]}))
+    latest = session_digest._get_latest_tickets()
+    assert latest["error"] is None and latest["waiting"] == 1
+    assert [t["id"] for t in latest["tickets"]] == ["X-3", "X-2", "X-5", "X-4", "X-6"]
+    lines = session_digest._latest_lines(latest, "simplex_mind")
+    assert lines[0] == "Latest tickets (simplex_mind):"
+    assert lines[1:6] == ["  1. X-3 · in progress · T", "  2. X-2 · open · T", "  3. X-5 · blocked · T",
+                          "  4. X-4 · blocked · T", "  5. X-6 · waiting on you · T"]
+
+
+def test_latest_ties_go_to_the_higher_id_and_the_title_is_cut_at_70(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-01 10:00:00", title="word " * 30),
+                 _t("X-2", "2026-11-01 10:00:00")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[1] == "  1. X-2 · open · T"
+    title = lines[2].split(" · open · ", 1)[1]
+    assert title.endswith("…") and len(title) <= 70 and title.startswith("word word")
+
+
+def test_latest_brief_is_the_newest_note_with_hand_over_kept_and_cut_at_110(monkeypatch):
+    notes = (f"[{_stamp(2)}] An old note.\n\n"
+             f"[{_stamp(1)}] HAND-OVER: piece 1 done.\nNext:   piece 2.")
+    long_notes = f"[{_stamp(1)}] " + "word " * 60
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-03 10:00:00", notes=notes),
+                 _t("X-2", "2026-11-02 10:00:00", notes=long_notes),
+                 _t("X-3", "2026-11-01 10:00:00", description="\nFirst line here.\nSecond line.")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[2] == "     HAND-OVER: piece 1 done. Next: piece 2."
+    brief = lines[4].strip()
+    assert brief.endswith("…") and len(brief) <= 110 and brief.startswith("word word")
+    assert lines[6] == "     First line here."
+
+
+def test_latest_row_without_notes_or_description_has_no_brief_line(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-02 10:00:00"), _t("X-2", "2026-11-01 10:00:00", description="D")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines == ["Latest tickets (p):", "  1. X-1 · open · T", "  2. X-2 · open · T", "     D"]
+
+
+def test_waiting_line_only_when_tickets_wait_on_the_user(monkeypatch):
+    parked = [_t(f"X-{i}", "2026-11-01 10:00:00") for i in range(12)]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _latest_stub({"pending_user_verification": parked}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert len(_rows("\n".join(lines))) == 5
+    assert lines[-1] == ("Waiting on you: 12 to confirm — "
+                         "simplex ticket list --status pending_user_verification")
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _latest_stub({"open": [_t("X-1", "2026-11-01 10:00:00")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert not any(ln.startswith("Waiting on you") for ln in lines)
+
+
+def test_no_active_tickets_is_none_open_and_a_broken_list_is_one_error_line(monkeypatch):
+    assert session_digest._latest_lines(session_digest._get_latest_tickets(), "p") == \
+        ["Latest tickets (p): none open."]
+    monkeypatch.setattr(session_digest, "_ticket_list",
+                        _latest_stub({"open": [_t("X-1", "2026-11-01 10:00:00")]}, fail="blocked"))
+    latest = session_digest._get_latest_tickets()
+    assert latest["tickets"] == [] and latest["error"]
+    assert session_digest._latest_lines(latest, "p") == [
+        "Latest tickets (p): unavailable — no such table: tickets (run simplex doctor)"]
+    monkeypatch.setattr(session_digest, "_ticket_list", _raise)
+    latest = session_digest._get_latest_tickets()
+    assert latest["tickets"] == [] and "db exploded" in latest["error"]
+    out = session_digest.generate_digest()
+    assert "## Latest tickets (simplex_mind)\nunavailable — RuntimeError: db exploded (run simplex doctor)\n" in out
+
+
+def test_digest_has_latest_tickets_before_tickets_without_the_resume_line(monkeypatch):
+    noted = f"[{_stamp(0.1)}] HAND-OVER: piece 1 done."
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "in_progress": [_t("X-3", "2026-11-08 10:00:00", notes=noted)],
+        "pending_user_verification": [_t("X-6", "2026-11-04 10:00:00")]}))
+    out = session_digest.generate_digest()
+    assert out.index("## Latest tickets (simplex_mind)") < out.index("## Tickets")
+    section = out.split("## Latest tickets (simplex_mind)\n", 1)[1].split("\n\n", 1)[0]
+    assert section.splitlines() == [
+        "  1. X-3 · in progress · T", "     HAND-OVER: piece 1 done.",
+        "  2. X-6 · waiting on you · T",
+        "Waiting on you: 1 to confirm — simplex ticket list --status pending_user_verification"]
+    assert out.count("RESUME:") == 1 and "RESUME:" not in section
+    assert "## Latest tickets (simplex_mind)\nnone open.\n" in _empty_digest(monkeypatch)
+
+
+def _empty_digest(monkeypatch):
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({}))
+    return session_digest.generate_digest()
+
+
+def test_latest_tickets_name_the_active_project(monkeypatch, fake_projects):
+    from tickets import ticket_db
+    monkeypatch.setattr(session_digest, "_ticket_list", ticket_db.list_tickets)
+    monkeypatch.setattr(session_digest, "_get_active", lambda: {"name": "alpha"})
+    a = ticket_db.create_ticket("task", "Rebuild the gate", target="alpha", description="Why it is.")["id"]
+    ticket_db.append_note(a, "Review dispatched.")
+    out = session_digest.generate_digest()
+    section = out.split("## Latest tickets (alpha)\n", 1)[1].split("\n\n", 1)[0]
+    assert section.splitlines() == [f"  1. {a} · open · Rebuild the gate", "     Review dispatched."]
+
+
+def test_hook_greeting_leads_the_system_message_and_the_marker_is_last(monkeypatch, fake_projects,
+                                                                       on_branch, capsys):
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    fresh = _stamp(0.1)
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "in_progress": [_t("X-3", "2026-11-08 10:00:00", notes=f"[{fresh}] HAND-OVER: " + "w " * 200)],
+        "pending_user_verification": [_t("X-6", "2026-11-04 10:00:00")]}))
+    calls = []
+    real = session_digest._get_latest_tickets
+    monkeypatch.setattr(session_digest, "_get_latest_tickets", lambda: calls.append(1) or real())
+    out = _hook_run(monkeypatch, capsys, sid="d217")
+    _, marker = session_digest.ref_section()
+    lines = out["systemMessage"].splitlines()
+    assert lines[0] == "Latest tickets (alpha):" and lines[1] == "  1. X-3 · in progress · T"
+    assert lines[4] == "Waiting on you: 1 to confirm — simplex ticket list --status pending_user_verification"
+    assert lines[5].startswith("RESUME: X-3 (T)") and lines[5].endswith("…") and len(lines[5]) <= 200
+    assert lines[-1] == marker and len(lines) == 7
+    assert calls == [1]                                     # one ticket read per hook run
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "## Latest tickets (alpha)" in ctx and session_digest.hook_text_len(ctx) <= session_digest.HOOK_TEXT_BUDGET
+
+
+def test_greeting_cap_drops_rows_then_the_resume_line_and_keeps_the_marker(monkeypatch):
+    long = "x" * 600
+    data = {"latest": {"tickets": [{"id": f"X-{i}", "status": "open", "title": "T", "brief": long}
+                                   for i in range(5)], "waiting": 0, "error": None},
+            "latest_label": "p", "resume": "RESUME: X-0 (T), noted 2026-11-09 10:00 UTC: " + "r" * 300}
+    marker = "[ref-file: none — branch develop, no active project]"
+    text = session_digest._greeting(data, marker)
+    lines = text.splitlines()
+    assert len(text) <= session_digest.GREETING_MAX_CHARS and lines[-1] == marker
+    assert len(_rows(text)) == 2 and lines[-2].startswith("RESUME:")      # rows go first, from the end
+    assert lines[1].startswith("  1. X-0 ") and lines[3].startswith("  2. X-1 ")
+    data["latest"]["tickets"] = [dict(t, brief="y" * 1990) for t in data["latest"]["tickets"]]
+    text = session_digest._greeting(data, marker)
+    assert len(text) <= session_digest.GREETING_MAX_CHARS and text.splitlines()[-1] == marker
+    assert len(_rows(text)) == 0 and text.splitlines()[-2].startswith("RESUME:")
+    big = "[ref-file: " + "m" * 1800 + "]"                                  # no room left for the resume
+    data["latest"]["tickets"] = [dict(t, brief="") for t in data["latest"]["tickets"]]
+    text = session_digest._greeting(data, big)
+    assert len(text) <= session_digest.GREETING_MAX_CHARS and text.splitlines()[-1] == big
+    assert "RESUME:" not in text and len(_rows(text)) == 5                 # rows back once it is cut
+    huge = "[ref-file: " + "m" * 2100 + "]"
+    assert session_digest._greeting(data, huge) == huge                   # the marker always stays
+
+
+def test_a_failing_greeting_leaves_the_marker(monkeypatch, fake_projects, on_branch, capsys):
+    _activate(monkeypatch, fake_projects, on_branch)
+    (fake_projects["proj_dir"] / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    monkeypatch.setattr(session_digest, "_greeting", _raise)
+    out = _hook_run(monkeypatch, capsys, sid="d217-f")
+    assert out["systemMessage"] == session_digest.ref_section()[1]
+
+
+def test_latest_brief_skips_notes_a_tool_wrote_by_itself(monkeypatch):
+    notes = (f"[{_stamp(3)}] An old human note.\n\n"
+             f"[{_stamp(2)}] Dispatched implementer-m (agent abc), scratch .work/X-1/.\n\n"
+             f"[{_stamp(1)}] Memory entry (decision): a ruling.\n\n"
+             f"[{_stamp(0.5)}] Fast build: unchecked since 5cf7407\n\n"
+             f"[{_stamp(0.4)}] MERGED IN X-9 as finding F2 [open] — \"t\".")
+    only_auto = (f"[{_stamp(2)}] Re-typed bug -> task\n\n"
+                 f"[{_stamp(1)}] UN-MERGED X-4 (was finding F1, now open)")
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-03 10:00:00", notes=notes),
+                 _t("X-2", "2026-11-02 10:00:00", notes=only_auto, description="What it is.")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[2] == "     Dispatched implementer-m (agent abc), scratch .work/X-1/."   # people write those
+    assert lines[4] == "     What it is."
+
+
+def test_latest_brief_without_the_prefix_list_skips_nothing(monkeypatch):
+    monkeypatch.setattr(session_digest, "AUTO_NOTE_PREFIXES", ())     # the import failed
+    monkeypatch.setattr(session_digest, "_ticket_list", _latest_stub({
+        "open": [_t("X-1", "2026-11-03 10:00:00", notes=f"[{_stamp(1)}] Memory entry (event): x")]}))
+    lines = session_digest._latest_lines(session_digest._get_latest_tickets(), "p")
+    assert lines[2] == "     Memory entry (event): x"
+
+
+def test_every_note_the_ticket_tools_write_by_themselves_has_a_listed_prefix(fake_projects):
+    """The prefix list is the writers' own text: a new automatic note must join it."""
+    from pathlib import Path
+    from tickets import ticket_db
+    prefixes = ticket_db.AUTO_NOTE_PREFIXES
+    assert session_digest.AUTO_NOTE_PREFIXES == prefixes
+    fast = ticket_db.create_ticket("feature", "Fast idea", target="alpha", fast="5cf7407")["id"]
+    assert ticket_db.update_ticket(fast, target="alpha", fast_base="none")["success"] is True
+    bug = ticket_db.create_ticket("bug", "Reported", target="alpha", origin="user_report")["id"]
+    assert ticket_db.update_ticket(bug, target="alpha", ticket_type="task",
+                                   user_confirmed="yes make it a task")["success"] is True
+    closed = ticket_db.create_ticket("bug", "Closed", target="alpha", origin="user_report")["id"]
+    assert ticket_db.update_ticket(closed, target="alpha", status="done",
+                                   user_confirmed="it works")["success"] is True
+    parent = ticket_db.create_ticket("task", "Parent", target="alpha")["id"]
+    child = ticket_db.create_ticket("task", "Child", target="alpha")["id"]
+    assert ticket_db.merge_ticket(child, parent, target="alpha")["success"] is True
+    assert ticket_db.unmerge_ticket(child, target="alpha")["success"] is True
+    written = []
+    for tid in (fast, bug, closed, parent, child):
+        written += [text for _, text in session_digest._NOTE_RE.findall(
+            ticket_db.get_ticket(tid, target="alpha")["ticket"]["notes"] or "")]
+    assert len(written) >= 9
+    assert [w for w in written if not w.startswith(prefixes)] == []
+    for start in ("Fast build", "Fast mark cleared", "Re-typed", "RE-TYPE CONFIRMED", "CLOSURE CONFIRMED",
+                  "MERGED into", "MERGED IN", "UN-MERGED"):
+        assert any(w.startswith(start) for w in written), start
+    # memory_write.py's --ticket note (it needs a memory store to run, so its text is read)
+    source = (Path(session_digest.__file__).parent / "memory_write.py").read_text(encoding="utf-8")
+    assert 'f"Memory entry ({args.type}): {snippet}"' in source and "Memory entry (" in prefixes
+
+
+def test_greeting_with_every_row_dropped_points_at_the_digest():
+    data = {"latest": {"tickets": [{"id": "X-1", "status": "open", "title": "T", "brief": "b" * 100}],
+                       "waiting": 0, "error": None}, "latest_label": "p", "resume": ""}
+    marker = "[ref-file: " + "m" * 1880 + "]"
+    lines = session_digest._greeting(data, marker).splitlines()
+    assert lines == ["Latest tickets (p): see the digest.", marker]
+
+
+# ── SIMP-D2-211: one trace row per SessionStart (source, CLAUDE_PID, the stamp) ─
+
+def _trace_rows(sid):
+    from memory import hook_state
+    conn = hook_state.get_connection()
+    try:
+        return [(r["outcome"], r["reason"]) for r in conn.execute(
+            "SELECT outcome, reason FROM hook_events WHERE hook = 'session_digest' "
+            "AND check_name = 'session_start' AND session_id = ? ORDER BY id", (sid,))]
+    finally:
+        conn.close()
+
+
+def test_trace_row_records_the_source_the_pid_and_a_new_stamp(setting_env, monkeypatch, capsys):
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    _hook_run(monkeypatch, capsys, sid="tr-1", source="clear")
+    # piece 2: a clear with a process key and no record of the process yet takes the setting
+    assert _trace_rows("tr-1") == [("recorded", "source=clear pid=4321 project=none why=no-record")]
+
+
+def test_trace_row_names_the_project_the_setting_stamped(setting_env, monkeypatch, capsys):
+    setting_env.resolver.set_active_setting("beta")
+    _hook_run(monkeypatch, capsys, sid="tr-2", source="startup")
+    assert _stamp_state("tr-2")["project"] == "beta"
+    assert _trace_rows("tr-2") == [("recorded", "source=startup pid=missing project=beta why=setting")]
+
+
+def test_trace_row_says_missing_when_claude_pid_is_not_set(setting_env, monkeypatch, capsys):
+    # No delenv here: conftest drops the CLAUDE_PID Claude Code sets, so a run inside a
+    # session gives what CI gives.
+    _hook_run(monkeypatch, capsys, sid="tr-3", source="startup")
+    assert _trace_rows("tr-3") == [("recorded", "source=startup pid=missing project=none why=setting")]
+
+
+def test_trace_row_says_unknown_for_a_payload_without_a_source(setting_env):
+    setting_env.hook("tr-4")                     # its payload carries no source key
+    assert _trace_rows("tr-4") == [("recorded", "source=unknown pid=missing project=none why=setting")]
+
+
+@pytest.mark.parametrize("source", ["Clear; DROP", "c" * 21])
+def test_trace_row_says_unknown_for_a_source_that_is_not_a_plain_word(setting_env, monkeypatch, capsys,
+                                                                       source):
+    _hook_run(monkeypatch, capsys, sid="tr-5", source=source)
+    assert _trace_rows("tr-5") == [("recorded", "source=unknown pid=missing project=none why=setting")]
+
+
+def test_a_second_session_start_with_the_same_id_keeps_the_first_stamp(setting_env, monkeypatch, capsys):
+    setting_env.resolver.set_active_setting("beta")
+    _hook_run(monkeypatch, capsys, sid="tr-6", source="startup")
+    setting_env.resolver.set_active_setting("alpha")     # changed after the session started
+    _hook_run(monkeypatch, capsys, sid="tr-6", source="compact")
+    assert _trace_rows("tr-6") == [
+        ("recorded", "source=startup pid=missing project=beta why=setting"),
+        ("recorded", "source=compact pid=missing project=beta why=kept")]
+
+
+def test_the_trace_never_changes_the_printed_hook_output(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+
+    class _Frozen(session_digest.datetime):          # the title's clock, so whole outputs compare
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 16, 9, 0, tzinfo=tz)
+
+    monkeypatch.setattr(session_digest, "datetime", _Frozen)
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    with_pid = _hook_run(monkeypatch, capsys, sid="tr-7a", source="clear")
+    monkeypatch.delenv("CLAUDE_PID")
+    without_pid = _hook_run(monkeypatch, capsys, sid="tr-7b", source="clear")
+    real, hits = hook_state.log_event, []
+
+    def broken(hook, session_id=None, check_name=None, *args, **kwargs):
+        if check_name == "session_start":
+            hits.append(session_id)
+            raise RuntimeError("hooks.db is gone")
+        return real(hook, session_id, check_name, *args, **kwargs)
+
+    monkeypatch.setattr(hook_state, "log_event", broken)
+    no_row = _hook_run(monkeypatch, capsys, sid="tr-7c", source="clear")
+    assert hits == ["tr-7c"]
+    assert _trace_rows("tr-7a") and _trace_rows("tr-7b") and _trace_rows("tr-7c") == []
+    assert with_pid == without_pid == no_row
+
+
+# ── SIMP-D2-211 piece 2: a tab (one Claude Code process) keeps its project across /clear ─
+
+def _tab_run(setting_env, monkeypatch, capsys, pid, sid, source):
+    """One SessionStart in the tab whose Claude Code process id is `pid`: the
+    printed JSON, the export written (b"" when none) and the trace row's why."""
+    monkeypatch.setenv("CLAUDE_PID", pid)
+    if setting_env.env_file.exists():
+        setting_env.env_file.unlink()
+    out = _hook_run(monkeypatch, capsys, sid=sid, source=source)
+    export = setting_env.env_file.read_bytes() if setting_env.env_file.exists() else b""
+    reason = _trace_rows(sid)[-1][1]
+    return out, export, reason.rsplit("why=", 1)[1]
+
+
+def _ctx_of(out):
+    return out["hookSpecificOutput"]["additionalContext"]
+
+
+def _ref_marker(out):
+    """The ref-file marker: always the last line of the hook's systemMessage (SIMP-D1-217)."""
+    return out["systemMessage"].splitlines()[-1]
+
+
+def test_two_tabs_each_keep_their_project_across_clear(setting_env, monkeypatch, capsys):
+    """The reported failure: a switch made for tab B moved tab A at A's next
+    /clear. Tab A (pid 111) and tab B (pid 222) start on alpha; the setting
+    becomes beta and B's record gets a waiting switch to beta. A clears: still
+    alpha. B clears: beta, and the waiting switch is gone."""
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "tab-a1", "startup")
+    _tab_run(setting_env, monkeypatch, capsys, "222", "tab-b1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "tab-a2", "clear")
+    assert _stamp_state("tab-a2")["project"] == "alpha"
+    assert PROJECT_LINE.format("alpha") in _ctx_of(out)
+    assert export == b"export SIMPLEX_PROJECT=alpha\n"
+    assert why == "inherited"
+    assert _ref_marker(out) == f"[ref-file: {(setting_env.alpha / 'CLAUDE.md.ref').as_posix()} injected — 1 lines]"
+    assert hook_state.set_process_pending("222", "beta")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "222", "tab-b2", "clear")
+    assert _stamp_state("tab-b2")["project"] == "beta"
+    assert PROJECT_LINE.format("beta") in _ctx_of(out)
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+    assert why == "pending"
+    assert _ref_marker(out) == f"[ref-file: {(setting_env.beta / 'CLAUDE.md.ref').as_posix()} injected — 1 lines]"
+    assert hook_state.read_process_record("222") == ("ok", {"current": "beta"})
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})
+
+
+def _process_rows():
+    from memory import hook_state
+    conn = hook_state.get_connection()
+    try:
+        return [r["session_id"] for r in conn.execute(
+            "SELECT session_id FROM hook_session_state WHERE hook = 'process'")]
+    finally:
+        conn.close()
+
+
+def test_a_tab_with_no_project_stays_without_one_after_clear(setting_env, monkeypatch, capsys):
+    """No setting at startup; the setting becomes beta elsewhere; the clear
+    stamps no project, shows no Project line, exports nothing, and the
+    resolver pinned to the new session answers the branch, not beta."""
+    from memory import hook_state
+    _tab_run(setting_env, monkeypatch, capsys, "111", "np-1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "np-2", "clear")
+    assert "project" not in _stamp_state("np-2")
+    assert "Project: `" not in _ctx_of(out)
+    assert (setting_env.beta / "CLAUDE.md.ref").as_posix() not in out["systemMessage"]
+    assert export == b""
+    assert why == "inherited"
+    assert hook_state.read_process_record("111") == ("ok", {"current": ""})
+    setting_env.resolver.use_session("np-2")
+    assert (setting_env.resolver.get_active_project()["name"], setting_env.resolver.active_source()) == (
+        "alpha", "branch")
+
+
+def test_a_compaction_keeps_the_waiting_switch_for_the_next_clear(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "cp-1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    assert hook_state.set_process_pending("111", "beta")
+    out, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "cp-1", "compact")    # same session
+    assert why == "kept" and PROJECT_LINE.format("alpha") in _ctx_of(out)
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+    out, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "cp-2", "compact")    # a new session id
+    assert why == "inherited" and _stamp_state("cp-2")["project"] == "alpha"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "cp-3", "clear")
+    assert why == "pending" and _stamp_state("cp-3")["project"] == "beta"
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "beta"})
+
+
+def test_a_waiting_switch_to_no_project_is_taken_by_clear(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "nx-1", "startup")
+    assert hook_state.set_process_pending("111", "")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "nx-2", "clear")
+    assert why == "pending" and "project" not in _stamp_state("nx-2")
+    assert "Project: `" not in _ctx_of(out) and export == b""
+    assert hook_state.read_process_record("111") == ("ok", {"current": ""})
+
+
+def test_a_fresh_process_takes_the_setting_whatever_an_old_record_says(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    gamma = setting_env.alpha.parent / "proj_gamma"
+    gamma.mkdir()
+    (gamma / "CLAUDE.md.ref").write_text("rules\n", encoding="utf-8")
+    with open(setting_env.yaml, "a", encoding="utf-8") as f:
+        f.write(f"  gamma:\n    path: {gamma}\n    ref_file: CLAUDE.md.ref\n    ticket_prefix: GAMM\n")
+    setting_env.resolver._projects_cache = None
+    assert hook_state.set_process_current("111", "alpha", keep_pending=False)
+    assert hook_state.set_process_pending("111", "beta")         # a dead process's record, same pid
+    setting_env.resolver.set_active_setting("gamma")
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "fr-1", "startup")
+    assert why == "setting" and _stamp_state("fr-1")["project"] == "gamma"
+    assert PROJECT_LINE.format("gamma") in _ctx_of(out) and export == b"export SIMPLEX_PROJECT=gamma\n"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "gamma"})
+
+
+def test_a_resumed_session_records_the_project_it_keeps(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "333", "rs-1", "startup")
+    setting_env.resolver.set_active_setting("beta")
+    assert hook_state.set_process_current("111", "beta", keep_pending=False)
+    assert hook_state.set_process_pending("111", "beta")          # an earlier process on pid 111
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "rs-1", "resume")
+    assert why == "kept" and PROJECT_LINE.format("alpha") in _ctx_of(out)
+    assert export == b"export SIMPLEX_PROJECT=alpha\n"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})
+
+
+def test_without_claude_pid_everything_is_as_before(setting_env, monkeypatch, capsys):
+    setting_env.resolver.set_active_setting("beta")
+    _hook_run(monkeypatch, capsys, sid="nk-1", source="clear")
+    _hook_run(monkeypatch, capsys, sid="nk-2", source="startup")
+    assert _stamp_state("nk-1")["project"] == _stamp_state("nk-2")["project"] == "beta"
+    assert _trace_rows("nk-1") == [("recorded", "source=clear pid=missing project=beta why=no-process-key")]
+    assert _trace_rows("nk-2") == [("recorded", "source=startup pid=missing project=beta why=setting")]
+    assert _process_rows() == []
+
+
+@pytest.mark.parametrize("own,uses_record", [("other", False), ("s9", True)])
+def test_a_foreign_shell_never_reads_or_writes_the_tabs_record(setting_env, monkeypatch, capsys, own,
+                                                               uses_record):
+    """An agent running the hook by hand from tab 111's shell inherits the
+    tab's CLAUDE_PID and its real CLAUDE_CODE_SESSION_ID; its made-up payload
+    session s9 must not use the tab's record. A real hook (the variable equal
+    to the payload's session) does."""
+    from memory import hook_state
+    assert hook_state.set_process_current("111", "alpha", keep_pending=False)
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", own)
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "s9", "clear")
+    if uses_record:
+        assert why == "inherited" and _stamp_state("s9")["project"] == "alpha"
+    else:
+        assert why == "no-process-key" and _stamp_state("s9")["project"] == "beta"
+        assert hook_state.read_process_record("111") == ("ok", {"current": "alpha"})   # untouched
+
+
+def test_an_unregistered_or_unreadable_record_takes_the_setting(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    assert hook_state.set_process_current("111", "gone", keep_pending=False)
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ur-1", "clear")
+    assert why == "unregistered" and _stamp_state("ur-1")["project"] == "beta"
+    conn = hook_state.get_connection()
+    conn.execute("UPDATE hook_session_state SET state = '{not json' WHERE session_id = 'pid-111'")
+    conn.commit()
+    conn.close()
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ur-2", "clear")
+    assert why == "record-unreadable" and _stamp_state("ur-2")["project"] == "beta"
+    assert hook_state.read_process_record("111") == ("ok", {"current": "beta"})   # rewritten from the stamp
+
+
+def test_a_pick_that_cannot_be_confirmed_as_registered_says_unregistered(setting_env, monkeypatch, capsys):
+    """F10: when checking the record's pick raises (an unreadable projects.yaml),
+    the choice falls back and the trace word says what decided: unregistered,
+    not inherited."""
+    setting_env.resolver.set_active_setting("beta")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "uc-1", "startup")
+
+    def unreadable(name):
+        raise OSError("projects.yaml cannot be read")
+    monkeypatch.setattr(setting_env.resolver, "is_valid_project_name", unreadable)
+    _, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "uc-2", "clear")
+    assert why == "unregistered"
+    assert "project" not in _stamp_state("uc-2")
+
+
+def test_a_failed_stamp_read_back_writes_nothing_to_the_record(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    real, hits = hook_state.set_state, []
+
+    def no_stamp(hook, session_id, state):
+        if hook == hook_state.SESSION_HOOK:
+            hits.append(session_id)
+            return False                     # the stamp write failed: nothing to read back
+        return real(hook, session_id, state)
+    monkeypatch.setattr(hook_state, "set_state", no_stamp)
+    _tab_run(setting_env, monkeypatch, capsys, "111", "fs-1", "clear")
+    assert hits == ["fs-1"] and _stamp_state("fs-1") is None
+    assert hook_state.read_process_record("111") == ("none", {})
+
+
+def test_the_record_never_changes_the_printed_hook_output(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+
+    class _Frozen(session_digest.datetime):          # the title's clock, so whole outputs compare
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 16, 9, 0, tzinfo=tz)
+
+    monkeypatch.setattr(session_digest, "datetime", _Frozen)
+    setting_env.resolver.set_active_setting("beta")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    working = _hook_run(monkeypatch, capsys, sid="bw-1", source="startup")
+    assert hook_state.read_process_record("111") == ("ok", {"current": "beta"})
+    hits = []
+
+    def broken(*args, **kwargs):
+        hits.append(args)
+        raise RuntimeError("hooks.db is gone")
+    monkeypatch.setattr(hook_state, "set_process_current", broken)
+    failing = _hook_run(monkeypatch, capsys, sid="bw-2", source="startup")
+    assert len(hits) == 1
+    assert working == failing
+    conn = hook_state.get_connection()
+    rows = conn.execute("SELECT outcome FROM hook_events WHERE hook = 'session_digest' "
+                        "AND check_name = 'process_record' AND session_id = 'bw-2'").fetchall()
+    conn.close()
+    assert [r["outcome"] for r in rows] == ["degraded"]
+
+
+# ── SIMP-D2-211 piece 3: the switch typed inside a tab, end to end ───────────
+
+def _gate(monkeypatch, tmp_path, capsys, pid, sid):
+    """One protocol-gate prompt in the tab whose Claude Code process id is
+    `pid`, on temp state (an empty memory.db, empty tickets.db for both
+    projects): its printed JSON, or {} when it printed nothing."""
+    import sqlite3
+    from memory import protocol_gate
+    mem_db = tmp_path / "gate-memory.db"
+    if not mem_db.exists():
+        con = sqlite3.connect(mem_db)
+        con.execute("CREATE TABLE memory_entries (created_at TEXT, tags TEXT)")
+        con.commit()
+        con.close()
+    for proj in (tmp_path / "proj_alpha", tmp_path / "proj_beta"):
+        db = proj / "database" / "tickets.db"
+        if not db.exists():
+            db.parent.mkdir(parents=True, exist_ok=True)
+            con = sqlite3.connect(db)
+            con.execute("CREATE TABLE tickets (resolved_at TEXT)")
+            con.commit()
+            con.close()
+    monkeypatch.setattr(protocol_gate, "MEMORY_DB", mem_db)
+    monkeypatch.setattr(protocol_gate, "DISTILLER_STATE", tmp_path / "gate-distiller.json")
+    monkeypatch.setattr(protocol_gate, "SWEEP_STATE", tmp_path / "gate-sweep.json")
+    monkeypatch.setattr(protocol_gate, "FILE_SWEEP_STATE", tmp_path / "gate-file-sweep.json")
+    monkeypatch.setattr(protocol_gate, "_REPO_ROOT", tmp_path)
+    monkeypatch.setenv("CLAUDE_PID", pid)
+    raw = _json.dumps({"session_id": sid, "prompt": "hello there"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    assert protocol_gate.main() == 0
+    out = capsys.readouterr().out.strip()
+    return _json.loads(out) if out else {}
+
+
+def test_the_reporters_scenario_a_switch_typed_in_one_tab_moves_only_that_tab(setting_env, monkeypatch,
+                                                                             capsys, tmp_path):
+    """The reported failure, end to end through the real entry points: tabs A
+    (pid 111) and B (pid 222) start on alpha; `simplex project use beta` is run
+    inside B. B's /clear starts on beta; A's /clear stays on alpha; A never
+    hears a drift marker, and B is told it moves at /clear."""
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)   # reads the real brain's branches
+    setting_env.resolver.set_active_setting("alpha")
+    _tab_run(setting_env, monkeypatch, capsys, "111", "rp-a1", "startup")
+    _tab_run(setting_env, monkeypatch, capsys, "222", "rp-b1", "startup")
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "111", "rp-a1").get("systemMessage", "")
+    monkeypatch.setenv("CLAUDE_PID", "222")                    # typed in tab B: ! simplex project use beta
+    assert cli._project_use(["beta"]) == 0
+    assert ("OK this session's tab: beta after /clear; other open sessions keep their project; new sessions "
+            "start on beta") in capsys.readouterr().out
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "111", "rp-a1").get("systemMessage", "")
+    assert "[setting-drift: this tab moves to beta at /clear]" in _gate(
+        monkeypatch, tmp_path, capsys, "222", "rp-b1")["systemMessage"]
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "222", "rp-b2", "clear")
+    assert PROJECT_LINE.format("beta") in _ctx_of(out) and why == "pending"
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "rp-a2", "clear")
+    assert PROJECT_LINE.format("alpha") in _ctx_of(out) and why == "inherited"
+    assert export == b"export SIMPLEX_PROJECT=alpha\n"
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "111", "rp-a2").get("systemMessage", "")
+    assert "setting-drift" not in _gate(monkeypatch, tmp_path, capsys, "222", "rp-b2").get("systemMessage", "")
+
+
+def test_a_switch_typed_in_a_tab_with_no_record_waits_for_clear_through_a_compaction(setting_env, monkeypatch,
+                                                                                      capsys):
+    """F14: a tab open before records existed, whose first act is `! simplex project
+    use beta` (a `!` command fires no prompt hook, so the gate has not seeded it).
+    The command seeds the record from the session's stamp first, so a compaction
+    with a new session id keeps alpha and only the /clear takes beta."""
+    from memory import hook_state
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.stamp_session_start("ns-1", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "ns-1")
+    assert cli._project_use(["beta"]) == 0
+    assert hook_state.read_process_record("111") == ("ok", {"current": "alpha", "pending": "beta"})
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")          # a real hook gets its own session's id, or none
+    out, _, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ns-2", "compact")
+    assert why == "inherited" and _stamp_state("ns-2")["project"] == "alpha"
+    out, export, why = _tab_run(setting_env, monkeypatch, capsys, "111", "ns-3", "clear")
+    assert why == "pending" and _stamp_state("ns-3")["project"] == "beta"
+    assert export == b"export SIMPLEX_PROJECT=beta\n"
+
+
+@pytest.mark.parametrize("own", [None, "no-stamp-session"])
+def test_a_switch_typed_where_no_stamp_is_known_holds_only_the_switch(setting_env, monkeypatch, capsys, own):
+    from memory import hook_state
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+    hook_state.stamp_session_start("other", "2026-11-16 08:00:00", project="alpha")
+    monkeypatch.setenv("CLAUDE_PID", "111")
+    if own:
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", own)
+    assert cli._project_use(["beta"]) == 0
+    assert hook_state.read_process_record("111") == ("ok", {"pending": "beta"})
+
+
+# ── SIMP-D1-260: a Hermes session's stamp comes from its own record ──────────
+
+def _hermes_hook(monkeypatch, capsys, sid, body=None):
+    raw = _json.dumps(body or {"session_id": sid, "hook_event_name": "SessionStart", "source": "startup"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    return _json.loads(capsys.readouterr().out)
+
+
+def test_a_new_hermes_session_starts_with_no_project_and_gets_a_record(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-1")
+    setting_env.resolver.set_active_setting("beta")          # never read for a Hermes session
+    out = _hermes_hook(monkeypatch, capsys, "h-1")
+    assert "project" not in _stamp_state("h-1")
+    assert hook_state.read_hermes_record("h-1")[1]["project"] == ""
+    assert hook_state.read_hermes_record("h-1")[1]["by"] == "start"
+    assert _trace_rows("h-1") == [("recorded", "source=startup pid=missing project=none why=hermes-start")]
+    assert PROJECT_LINE.format("beta") not in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_hermes_session_with_a_record_stamps_its_project(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-2")
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.set_hermes_project("h-2", "beta", "inherit")   # piece 3's adapter writes it first
+    out = _hermes_hook(monkeypatch, capsys, "h-2")
+    assert _stamp_state("h-2")["project"] == "beta"
+    assert hook_state.read_hermes_record("h-2")[1]["by"] == "inherit"      # left as it was
+    assert _trace_rows("h-2") == [("recorded", "source=startup pid=missing project=beta why=hermes-record")]
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_hermes_child_keeps_its_follow_row_and_stamps_the_parents_project(setting_env, monkeypatch, capsys):
+    """No HERMES_SESSION_ID: the child's row marks it Hermes; a child whose parent
+    has no record keeps its follow row and stamps no project."""
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.set_hermes_project("parent", "beta", "use")
+    hook_state.set_hermes_follow("child", "parent")
+    _hermes_hook(monkeypatch, capsys, "child")
+    assert _stamp_state("child")["project"] == "beta"
+    hook_state.set_hermes_follow("orphan", "nobody")
+    _hermes_hook(monkeypatch, capsys, "orphan")
+    assert "project" not in _stamp_state("orphan")
+    assert hook_state.read_hermes_record("orphan")[1]["follow"] == "nobody"
+    assert _trace_rows("orphan") == [("recorded", "source=startup pid=missing project=none why=hermes-record")]
+
+
+def test_the_hermes_payload_shape_marks_a_hermes_session(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+    body = {"session_id": "h-3", "hook_event_name": "on_session_start", "tool_name": None, "tool_input": None,
+            "cwd": "/x", "profile": "default", "extra": {"kanban_task_id": None}}
+    _hermes_hook(monkeypatch, capsys, "h-3", body)
+    assert "project" not in _stamp_state("h-3")
+    assert hook_state.read_hermes_record("h-3")[1]["project"] == ""
+    assert _trace_rows("h-3")[-1][1].endswith("why=hermes-start")
+
+
+def test_an_unreadable_hermes_record_is_left_and_stamps_no_project(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-4")
+    setting_env.resolver.set_active_setting("beta")
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('h-4', 'hermes_project', '[1]')")
+    conn.commit()
+    conn.close()
+    _hermes_hook(monkeypatch, capsys, "h-4")
+    assert "project" not in _stamp_state("h-4")
+    assert hook_state.get_state("hermes_project", "h-4") == [1]
+    assert _trace_rows("h-4")[-1][1].endswith("why=hermes-record-unreadable")
+
+
+def test_a_claude_code_session_from_a_hermes_terminal_keeps_todays_stamp(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-5")
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    setting_env.resolver.set_active_setting("beta")
+    _hermes_hook(monkeypatch, capsys, "cc-5")
+    assert _stamp_state("cc-5")["project"] == "beta"
+    assert hook_state.read_hermes_record("cc-5") == ("none", {})
+    assert _trace_rows("cc-5")[-1][1].endswith("why=setting")
+
+
+@pytest.mark.parametrize("stamped", ["beta", None])
+def test_a_resumed_hermes_session_inherits_its_stamps_project(setting_env, monkeypatch, capsys, stamped):
+    """Ruling SIMP-M-D1-298: a session stamped before its record existed keeps
+    its stamp, and its new record inherits the stamp's project ("" for a stamp
+    naming none), by inherit; the resolver then answers with it."""
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-6")
+    setting_env.resolver.set_active_setting("alpha")          # never read for a Hermes session
+    hook_state.stamp_session_start("h-6", "2026-11-17 08:00:00", project=stamped)
+    out = _hermes_hook(monkeypatch, capsys, "h-6")
+    assert _stamp_state("h-6").get("project") == stamped
+    record = hook_state.read_hermes_record("h-6")[1]
+    assert (record["project"], record["by"]) == (stamped or "", "inherit")
+    assert _trace_rows("h-6") == [("recorded", f"source=startup pid=missing project={stamped or 'none'} "
+                                               f"why=hermes-inherit")]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (PROJECT_LINE.format("beta") in ctx) is (stamped == "beta")
+    assert PROJECT_LINE.format("alpha") not in ctx
+
+
+def test_a_resumed_hermes_session_with_a_record_keeps_it(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-7")
+    hook_state.stamp_session_start("h-7", "2026-11-17 08:00:00", project="beta")
+    hook_state.set_hermes_project("h-7", "", "clear")         # switched off after the stamp
+    _hermes_hook(monkeypatch, capsys, "h-7")
+    assert hook_state.read_hermes_record("h-7")[1]["by"] == "clear"
+    assert _trace_rows("h-7")[-1][1].endswith("why=kept")
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_a_failed_hermes_record_write_is_traced_as_such(setting_env, monkeypatch, capsys, stamped):
+    """Review M1: a record write that fails is never traced as written."""
+    from memory import hook_state
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-8")
+    if stamped:
+        hook_state.stamp_session_start("h-8", "2026-11-17 08:00:00", project="beta")
+    monkeypatch.setattr(hook_state, "set_hermes_project", lambda *a, **k: False)
+    _hermes_hook(monkeypatch, capsys, "h-8")
+    assert hook_state.read_hermes_record("h-8") == ("none", {})
+    assert _trace_rows("h-8")[-1][1].endswith("why=hermes-record-write-failed")
+
+
+def test_hook_cli_help_is_cli_agnostic(capsys):
+    with pytest.raises(SystemExit) as exc:
+        session_digest.main(["--help"])
+    assert exc.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "within the hook-text limit" in out
+    assert "Claude Code" not in out
+
+
+# ── SIMP-D1-326: SessionStart incremental file_index.db refresh ──────────────
+
+def _write_minimal_consistency_yaml(root):
+    import yaml
+
+    (root / "docs").mkdir(exist_ok=True)
+    cfg = {
+        "version": 1,
+        "roles": [
+            {"name": "docs", "audience": "internal", "patterns": ["docs/**"]},
+            {"name": "other", "audience": "internal", "patterns": ["**"]},
+        ],
+        "rules": [],
+        "chains": [],
+        "critical_terms": [
+            {"tag": "claude", "pattern": "claude", "ignore_case": True, "match_path": True},
+        ],
+    }
+    (root / "docs" / "repo_consistency.yaml").write_text(
+        yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8"
+    )
+
+
+def test_session_start_hook_refreshes_file_index_db(isolated_digest, monkeypatch, capsys):
+    _write_minimal_consistency_yaml(isolated_digest)
+    db_path = isolated_digest / "database" / "file_index.db"
+    assert not db_path.exists()
+
+    raw = _json.dumps({"session_id": "s-idx-1", "hook_event_name": "SessionStart", "source": "startup"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    envelope = _json.loads(capsys.readouterr().out)
+    assert envelope["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert db_path.is_file()
+
+
+def test_plain_digest_does_not_call_file_index_sync(isolated_digest, monkeypatch, capsys):
+    import file_index
+
+    _write_minimal_consistency_yaml(isolated_digest)
+    called = []
+    monkeypatch.setattr(file_index, "sync_index", lambda *a, **k: called.append((a, k)))
+    capsys.readouterr()
+    session_digest.main([])
+    out = capsys.readouterr().out
+    assert "# Session Digest" in out
+    assert called == []
+
+
+def test_session_start_hook_file_index_failure_fails_open_and_logs_degraded(isolated_digest, monkeypatch, capsys):
+    import sqlite3
+    import file_index
+    from memory import hook_state
+
+    _write_minimal_consistency_yaml(isolated_digest)
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(file_index, "sync_index", boom)
+    raw = _json.dumps({"session_id": "s-idx-fail", "hook_event_name": "SessionStart", "source": "startup"}).encode()
+    monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+    capsys.readouterr()
+    session_digest.main(["--hook"])
+    envelope = _json.loads(capsys.readouterr().out)
+    assert envelope["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+
+    con = sqlite3.connect(hook_state.DB_PATH)
+    try:
+        rows = con.execute(
+            "SELECT outcome, reason FROM hook_events "
+            "WHERE hook = 'session_digest' AND session_id = 's-idx-fail' AND check_name = 'file_index'"
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(rows) == 1
+    assert rows[0][0] == "degraded"
+    assert "RuntimeError: boom" in rows[0][1]

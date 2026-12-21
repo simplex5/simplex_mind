@@ -7,16 +7,14 @@ Purpose: Deterministic enforcement of the protocol items that instructions alone
          ones ~0% — so the conditions are detected here, by code, and injected
          into context as demands at the moment they hold.
 
-Fourteen checks per prompt, read-only on every protocol database:
+Seventeen checks per prompt, read-only on every protocol database:
 
 1. Ticket cadence — 5+ tickets resolved in the active project since the last
    memory.db write -> demand a progress summary. Machine-counted via
    tickets.resolved_at vs MAX(memory_entries.created_at), scoped to entries
    tagged 'project:<name>' when a project is active (global fallback until the
    first tagged write); the agent-counted version fired 0 times in 8 closures.
-2. Pending subconscious trigger candidates from the weekly miss audit
-   (SIMP-D2-130; replaced autotune) — re-surface mid-session. Anything announced
-   only in the t=0 digest competes with the user's first request and loses.
+2. (Removed on 2026-10-27, SIMP-D2-197; the numbering below is kept.)
 3. Substitution detector — the harness's own auto-memory directory received a
    write more recently than memory.db while memory.db has been silent for
    hours: project facts are leaking into the wrong memory system (the exact
@@ -31,7 +29,7 @@ Fourteen checks per prompt, read-only on every protocol database:
    (prompt-cache law forbids re-injecting it), so demand a re-read once.
    When the file was too large to inject (5b), the demand says so instead.
 5b. Ref file unread (SIMP-D2-176) — SessionStart left the ref file out
-   because it was too large for Claude Code's 10,000-character hook limit
+   because it was too large for the 10,000-character hook limit
    (hooks.db REF_FILE_HOOK mode 'read') and evidence capture has recorded no
    whole Read of it yet -> demand the read EVERY prompt, with a
    `[ref-file-unread: …]` marker. A new SessionStart (a compaction included)
@@ -43,17 +41,27 @@ Fourteen checks per prompt, read-only on every protocol database:
    while drifted, with a `[branch-drift: …]` marker — branch switches are
    session boundaries. When the session's stamp names a project
    (SIMP-D1-121), routing stays with that project and the demand says so.
-6b. Setting drift (SIMP-D1-121) — the active_project setting in
-   database/config.json differs from the project this session's
-   SessionStart stamp recorded: the context belongs to the start. Fires
-   EVERY prompt while drifted, with a `[setting-drift: …]` marker. A setting
-   that names no registered project counts as none here; instead it gets a
+6b. Setting drift (SIMP-D1-121) — the project this session's SessionStart
+   stamp recorded is not where this tab goes next. In a tab with a readable
+   process record (SIMP-D2-211): its waiting switch (`simplex project use`
+   run inside the tab) names another project than the stamp, and the marker
+   is `[setting-drift: this tab moves to <Y|no project> at /clear]`; a switch
+   made in another tab or a terminal says nothing here. Without a record
+   (no CLAUDE_PID, none yet, unreadable): the active_project setting in
+   database/config.json differs from the stamp, since a /clear takes the
+   setting then. Fires EVERY prompt while drifted. A setting that names no
+   registered project counts as none here; instead it gets a
    once-per-session demand with a `[setting-invalid: …]` marker.
 7. Pending distiller candidates — the memory distiller queued candidates
-   that await the user's approve/reject (SIMP-D2-046); same shape as the
-   subconscious audit check, once per session.
+   that await the user's approve/reject (SIMP-D2-046) -> re-surface them
+   once per session. Anything announced only in the t=0 digest competes
+   with the user's first request and loses.
 8. Pending retire candidates — the weekly memory sweep queued entries to
    retire (SIMP-D2-102); re-surfaced once per session, never applied.
+8b. Pending file candidates — the weekly file sweep (chained to the memory
+   sweep, SIMP-D2-233) queued files nothing uses; re-surfaced once per
+   session as a demand for the file proposal table (rule 640). Reads
+   database/file_sweep_state.json directly, never imports file_sweep.
 9. Preference / correction detector (SIMP-D2-095) — the user's own words
    match a directive shape ("from now on", "i'd prefer", "stop doing",
    "don't push …", "you keep …") -> demand the memory.db write now; on the
@@ -76,12 +84,39 @@ Fourteen checks per prompt, read-only on every protocol database:
    `clear_context_tokens`) -> demand the HAND-OVER: note and tell the user
    to /clear. No hook can run /clear itself. Once per completed piece; an
    unreadable transcript is silent.
+12. Mode word (SIMP-D2-207, not a demand) — reads only the start of the
+   prompt's first line. A mode word (careful, debug, talk, quick, optionally
+   followed by "mode") with a colon or the end of the line after it switches
+   the session's mode: stored in hooks.db MODE_HOOK ({"mode", "set_at"}) for
+   the ticket gate, marker `[mode: <word> - you typed it]` and one context
+   line. The word followed by anything else gets `[mode: unchanged - …]` and
+   switches nothing; a mode word later in the message, or one typed in ALL
+   CAPITALS (`DEBUG: connection refused`, a pasted log line), does nothing. Its
+   marker and line come before the demands' and its name is never in
+   `[protocol-gate: …]`.
+13. Reading step (SIMP-D1-297, not a demand) — every user prompt outside Talk
+   mode (the stored hooks.db MODE_HOOK, read after the mode word of this
+   prompt is stored) gets the `<reading-step>` context block READING_STEP,
+   after the mode line and before the demands. No marker, no systemMessage;
+   one hooks.db `reading` row per prompt (`fired`, or `skipped` reason talk).
+14. Memory audit toggle (SIMP-D2-285, not a demand) — line 1 only:
+   `memory audit on` / `memory audit off` (optional `: <prompt>`,
+   case-insensitive except ALL CAPS ignored), parsed via
+   `memory_audit.parse_toggle_command`. Persists the per-session toggle in
+   hooks.db `MEMORY_AUDIT_HOOK`, emits `[memory-audit: ON]` /
+   `[memory-audit: OFF]` right after any mode marker (never inside
+   `[protocol-gate: ...]`), and injects `<memory-audit-toggle>`.
+15. Memory audit status (SIMP-D2-285, not a demand) — runs after check 14 on
+   every user prompt while audit is ON, in ALL work modes (including Talk).
+   Reads the live unreviewed tally fail-open via `memory_audit.unreviewed_tally`
+   and injects `<memory-audit-status>` carrying `memory_audit.format_footer_line`
+   and the quiet-body rule for zero-recall turns. No marker, no systemMessage.
 Plus one measurement that never demands: cadence_followup logs whether a
 cadence demand was followed by a memory write within two prompts (the
 evidence a Stop-hook block mode would need).
 
-Registered in .claude/settings.json under hooks.UserPromptSubmit, after
-subconscious_recall.py.
+Registered in .claude/settings.json under hooks.UserPromptSubmit, before
+memory_recall.py.
 
 Guarantees:
 - Always exits 0 (fail-open) — a broken gate must never block a prompt.
@@ -90,13 +125,13 @@ Guarantees:
   event log, replacing the leaked temp-dir JSON files (SIMP-D2-038).
 - Throttled: the cadence nag repeats at most every CADENCE_NAG_EVERY prompts
   while the condition holds, the delegation demand every DELEGATION_NAG_EVERY;
-  the subconscious audit and substitution nag once per session; clear-due
+  the distiller, sweep, file sweep and substitution nags once per session; clear-due
   once per completed piece.
 - Background-task notifications and harness-sent prompts are not the user's
   turn (SIMP-D2-148): the gate returns before loading its state, so they count
   toward no prompt window and consume no once-per-session demand — whatever
   would have fired waits for the next real prompt. Logged `skipped` with the
-  reason (`task-notification` / `harness-prompt`), like the recall hooks.
+  reason (`task-notification` / `harness-prompt`), like the memory recall hook.
 - Prints a visible `[protocol-gate: <check names>]` marker line (systemMessage)
   so the user can see in the terminal when enforcement fires (SIMP-D2-019).
 - A check that raises is reported once per session as a visible
@@ -114,10 +149,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 
 try:
     from . import hook_state
@@ -131,10 +166,25 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import project_resolver
 
+try:
+    from . import memory_db
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import memory_db
+
+try:
+    from . import memory_audit
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import memory_audit
+
+# The combined memory file (SIMP-D1-180): read while it holds memories,
+# otherwise every memory store (_memory_files).
 MEMORY_DB = _REPO_ROOT / "database" / "memory" / "memory.db"
-AUDIT_STATE = _REPO_ROOT / "database" / "memory" / "subconscious_audit_state.json"
 DISTILLER_STATE = _REPO_ROOT / "database" / "memory" / "distiller_state.json"
 SWEEP_STATE = _REPO_ROOT / "database" / "memory" / "memory_sweep_state.json"
+# file_sweep.STATE_PATH, read here directly: the gate never imports the scanner
+FILE_SWEEP_STATE = _REPO_ROOT / "database" / "file_sweep_state.json"
 
 CADENCE_THRESHOLD = 5        # resolved tickets since last memory write that trigger the nag
 CADENCE_NAG_EVERY = 10       # min prompts between repeated cadence nags
@@ -161,29 +211,51 @@ PREAMBLE = (
 
 def _read_only(db_path: Path):
     """Open a SQLite DB read-only; raises if missing (caller catches)."""
-    return sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    return connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+
+
+def _memory_files() -> list:
+    """The memory files the gate reads (SIMP-D1-180): MEMORY_DB, the combined
+    file, while it exists and holds memories (memory_db's layout rule: a file
+    that cannot be read counts as one, so its error still reaches the
+    degraded marker); otherwise every memory store that exists
+    (memory_db.store_files()), [] on a machine with none yet."""
+    if memory_db._store_exists(MEMORY_DB) and memory_db._holds_memories(Path(MEMORY_DB)):
+        return [Path(MEMORY_DB)]
+    return memory_db.store_files()
 
 
 def _last_memory_write(project: str = None) -> str:
-    """UTC 'YYYY-MM-DD HH:MM:SS' of the newest memory.db entry, or EPOCH.
-    With a project name, prefer entries tagged 'project:<name>' (memory_write
-    auto-tags them, SIMP-D2-022) so a write about another project can't
-    suppress this project's cadence. Falls back to the global max while no
-    tagged entries exist yet — the transition period before the first tagged
-    write per project."""
-    con = _read_only(MEMORY_DB)
-    try:
-        if project:
-            row = con.execute(
-                "SELECT MAX(created_at) FROM memory_entries WHERE tags LIKE ?",
-                (f'%"project:{project}"%',),
-            ).fetchone()
-            if row[0]:
-                return row[0]
-        row = con.execute("SELECT MAX(created_at) FROM memory_entries").fetchone()
-        return row[0] or EPOCH
-    finally:
-        con.close()
+    """UTC 'YYYY-MM-DD HH:MM:SS' of the newest memory.db entry, or EPOCH,
+    over every memory file (_memory_files). With a project name, prefer
+    entries tagged 'project:<name>' (memory_write auto-tags them,
+    SIMP-D2-022) so a write about another project can't suppress this
+    project's cadence. Falls back to the global max while no tagged entries
+    exist yet — the transition period before the first tagged write per
+    project. The combined file's read error is raised (the degraded marker);
+    in the split layout a store that cannot be read is skipped."""
+    tagged, newest = [], []
+    files = _memory_files()
+    combined = files == [Path(MEMORY_DB)] or memory_db.layout() == memory_db.COMBINED
+    for path in files:
+        try:
+            con = _read_only(path)
+            try:
+                if project:
+                    tagged.append(con.execute(
+                        "SELECT MAX(created_at) FROM memory_entries WHERE tags LIKE ?",
+                        (f'%"project:{project}"%',),
+                    ).fetchone()[0])
+                newest.append(con.execute("SELECT MAX(created_at) FROM memory_entries").fetchone()[0])
+            finally:
+                con.close()
+        except sqlite3.Error:
+            if combined:
+                raise
+    tagged = [t for t in tagged if t]
+    if tagged:
+        return max(tagged)
+    return max((t for t in newest if t), default=None) or EPOCH
 
 
 def check_cadence(last_mem: str, state: dict) -> str:
@@ -238,23 +310,6 @@ def cadence_followup(session_id: str, last_mem, state: dict) -> None:
                          reason=f"prompts_after={elapsed}")
 
 
-def check_subconscious_audit(state: dict) -> str:
-    """Pending subconscious trigger candidates -> surface them, once per session."""
-    if "subconscious_audit" in state["once"]:
-        return ""
-    if not AUDIT_STATE.exists():
-        return ""  # the audit never ran on this machine — nothing pending, not an error
-    pending = json.loads(AUDIT_STATE.read_text(encoding="utf-8")).get("pending", [])
-    if not pending:
-        return ""
-    state["once"].append("subconscious_audit")
-    return (
-        f"- PENDING CANDIDATES: {len(pending)} subconscious trigger candidates from the "
-        f"weekly miss audit await review. Propose them to the user this session as the "
-        f"proposal table (simplex subconscious audit --review --json, then --approve/--reject <id|all>)."
-    )
-
-
 def check_distiller(state: dict) -> str:
     """Pending memory candidates from the distiller -> surface them, once per session."""
     if "distiller" in state["once"]:
@@ -290,6 +345,27 @@ def check_sweep(state: dict) -> str:
         f"retirement by the weekly sweep. Render the MANDATORY proposal table for the user "
         f"this session (simplex memory sweep --review --json, then --approve/--reject <id|all>) "
         f"— nothing is retired until the user approves; simplex memory restore reverses a mistake."
+    )
+
+
+def check_file_sweep(state: dict) -> str:
+    """Pending file candidates from the weekly file sweep (SIMP-D2-233) -> surface
+    them, once per session. Reads the state file itself (file_sweep.pending_count's
+    logic) so the scanner is never imported on a prompt."""
+    if "file_sweep" in state["once"]:
+        return ""
+    if not FILE_SWEEP_STATE.exists():
+        return ""  # the file sweep never ran on this machine
+    pending = json.loads(FILE_SWEEP_STATE.read_text(encoding="utf-8")).get("pending") or []
+    if not pending:
+        return ""
+    state["once"].append("file_sweep")
+    return (
+        f"- PENDING FILE CANDIDATES: {len(pending)} files in simplex_mind look unused (weekly file "
+        f"sweep). Render the MANDATORY file proposal table for the user this session (rule 640: "
+        f"simplex files review --json, then simplex files resolve <ids> --archive | --keep "
+        f"\"<reason>\" --until <date> | --reject) — nothing leaves the repo until the user decides; "
+        f"archived files go to simplex_archive outside the repo, never deleted."
     )
 
 
@@ -366,20 +442,33 @@ def check_reframe(state: dict) -> str:
 def check_ref_drift(state: dict, active, session_id: str = None) -> str:
     """Active project's ref file modified after session start -> re-read demand, once.
     In read mode (SIMP-D2-176) nothing was injected, so the demand says the
-    file must be read again rather than calling the copy a snapshot."""
-    if "ref_drift" in state["once"]:
+    file must be read again rather than calling the copy a snapshot.
+    After a Hermes switch (a ref-file row with reason `switch`, SIMP-D1-260)
+    the file is the new project's, read since the switch: its mtime is
+    compared with the row's `switched_at`, once per switch, with switch wording."""
+    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id) if session_id else None
+    switch = ref if isinstance(ref, dict) and ref.get("reason") == "switch" else None
+    since = (switch or {}).get("switched_at") or state["session_start"]
+    once = f"ref_drift@{since}" if switch else "ref_drift"
+    if once in state["once"]:
         return ""
     if not active or not active.get("ref_file"):
         return ""
     path = Path(active["path"]) / active["ref_file"]
     if not path.exists():
         return ""  # doctor/digest report a missing ref file; nothing to drift from
-    start = (datetime.strptime(state["session_start"], "%Y-%m-%d %H:%M:%S")
+    start = (datetime.strptime(since, "%Y-%m-%d %H:%M:%S")
              .replace(tzinfo=timezone.utc).timestamp())
     if path.stat().st_mtime <= start:
         return ""
-    state["once"].append("ref_drift")
-    ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id) if session_id else None
+    state["once"].append(once)
+    if switch:
+        return (
+            f"- REF FILE CHANGED: {path.as_posix()} was modified after this session switched to "
+            f"{switch.get('project') or active.get('name')} (`simplex project use`, {since} UTC). A read of "
+            f"it from before the change is out of date: Read the whole file again now and follow the "
+            f"current version for the rest of the session."
+        )
     if isinstance(ref, dict) and ref.get("mode") == "read":
         return (
             f"- REF FILE CHANGED: {path.as_posix()} was modified after this session started. "
@@ -396,14 +485,23 @@ def check_ref_drift(state: dict, active, session_id: str = None) -> str:
 
 def check_ref_unread(session_id: str, state: dict) -> str:
     """The ref file SessionStart could not inject has not been Read yet ->
-    demand every prompt until evidence capture records the read (SIMP-D2-176)."""
+    demand every prompt until evidence capture records the read (SIMP-D2-176).
+    A row with reason `switch` was written by `simplex project use` inside a
+    Hermes session (SIMP-D1-260): the session switched to that project, so its
+    ref file is demanded the same way, with its own wording."""
     ref = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id)
     if not isinstance(ref, dict) or ref.get("mode") != "read" or ref.get("read_at"):
         return ""
     state["ref_unread"] = ref.get("path")
+    if ref.get("reason") == "switch":
+        return (
+            f"- REF FILE NOT READ: this session switched to {ref.get('project')} (`simplex project use`), "
+            f"and {ref.get('path')} ({ref.get('lines')} lines) is that project's ref file. Read the whole "
+            f"file now with the Read tool, before anything else, and follow it for the rest of the session."
+        )
     return (
         f"- REF FILE NOT READ: {ref.get('path')} ({ref.get('lines')} lines) was too large for "
-        f"Claude Code's 10,000-character hook limit, so it was not injected at session start. "
+        f"the 10,000-character hook limit, so it was not injected at session start. "
         f"Read the whole file now with the Read tool, before anything else, and follow it for "
         f"the rest of the session."
     )
@@ -416,8 +514,10 @@ def stamped_project(session_id: str):
     return (stamp.get("project") or None) if isinstance(stamp, dict) else None
 
 
-def check_branch_drift(state: dict, stamped: str = None) -> str:
-    """Checkout branch differs from the session's starting branch -> demand every prompt."""
+def check_branch_drift(state: dict, stamped: str = None, hermes: bool = False) -> str:
+    """Checkout branch differs from the session's starting branch -> demand every prompt.
+    For a Hermes session (SIMP-D1-260) `stamped` is its current project (None:
+    no project): routing follows its own record, never the branch."""
     current = project_resolver._get_current_branch()
     if not current:
         return ""
@@ -428,6 +528,15 @@ def check_branch_drift(state: dict, stamped: str = None) -> str:
     if current == start_branch:
         return ""
     state["branch_drift"] = [start_branch, current]
+    if hermes:
+        here = f"'{stamped}'" if stamped else "no project"
+        return (
+            f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
+            f"the checkout is now on '{current}'. This is a Hermes session: ticket and memory routing "
+            f"follows this session's own project ({here}), never the branch, so it did not move. The "
+            f"brain code that runs changed with the checkout, while your context belongs to "
+            f"'{start_branch}'. Return to '{start_branch}' unless the switch was meant."
+        )
     if stamped:
         # Setting mode: tickets and memory route by the session's stamp, not
         # the branch (SIMP-D1-121); only the brain code changed with the checkout.
@@ -437,7 +546,7 @@ def check_branch_drift(state: dict, stamped: str = None) -> str:
             f"session's project '{stamped}', but the brain code that runs changed with the "
             f"checkout, while your context (and any subagent definitions loaded at launch) belong "
             f"to '{start_branch}'. Return to '{start_branch}', or start a new session (/clear or a "
-            f"fresh claude; a resumed session keeps its project and its starting branch)."
+            f"fresh session; a resumed session keeps its project and its starting branch)."
         )
     return (
         f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
@@ -449,31 +558,60 @@ def check_branch_drift(state: dict, stamped: str = None) -> str:
     )
 
 
-def check_setting_drift(state: dict, stamped: str = None) -> str:
-    """The active_project setting differs from the project this session was
-    stamped with (SIMP-D1-121) -> demand every prompt, like branch drift.
-    A setting that names no registered project counts as none: sessions
-    ignore it, so a restart would not change anything (check_setting_invalid
-    says so instead)."""
+def check_setting_drift(state: dict, stamped: str = None, process_key: str = None,
+                        hermes: bool = False) -> str:
+    """Where this tab goes next differs from the project this session was
+    stamped with -> demand every prompt, like branch drift.
+    With a process key and a readable process record (SIMP-D2-211): only the
+    tab's own waiting switch (`pending`, written by `simplex project use` run
+    inside the tab) counts, compared with the stamp ("" and no project are
+    equal), never with the record's `current`, so a record holding `pending`
+    alone needs no special case. A switch made elsewhere moves new sessions
+    only, so it is not this tab's drift. With no key, no record or an
+    unreadable one: the active_project setting, which a /clear then takes
+    (SIMP-D1-121). A setting that names no registered project counts as none:
+    sessions ignore it, so a restart would not change anything
+    (check_setting_invalid says so instead). state["setting_drift"] is
+    [start, target, "tab" | "setting"]. Never for a Hermes session
+    (SIMP-D1-260): its project is its own record, which `simplex project use`
+    changes at once, and the shared setting is not its project."""
+    if hermes:
+        return ""
+    start = stamped or None
+    status, record = hook_state.read_process_record(process_key) if process_key else ("none", {})
+    if status == "ok":
+        if "pending" not in record:
+            return ""
+        target = record["pending"] or None
+        if target == start:
+            return ""
+        state["setting_drift"] = [start, target, "tab"]
+        here = f"'{start}'" if start else "no project"
+        return (
+            f"- SETTING DRIFT: this tab has a waiting switch to {target or 'no project'} "
+            f"(`simplex project use` was run in it). It takes effect at /clear: the next session in "
+            f"this tab starts on {target or 'no project'}. Until then tickets, memory and hooks stay "
+            f"with this session's project, {here}, and the context (its ref file, its agents) "
+            f"belongs to it. Other open tabs keep their project."
+        )
     live = project_resolver.get_active_setting()
     if not project_resolver.is_valid_project_name(live):
         live = None
-    start = stamped or None
     if start == live:
         return ""
-    state["setting_drift"] = [start, live]
+    state["setting_drift"] = [start, live, "setting"]
     if start:
         routing = (f"Hooks and shell-run brain tools keep routing tickets and memory to this "
                    f"session's project '{start}' for as long as this session lasts, a resumed "
                    f"session included.")
     else:
-        routing = ("This session started with no project, so hooks now follow the new setting "
-                   "while the context does not.")
+        routing = ("This session started with no project and keeps none: its hooks and shell-run "
+                   "brain tools do not follow the new setting.")
     return (
         f"- SETTING DRIFT: the active_project setting changed after this session started "
         f"(started with {start or 'no project'}, setting now {live or 'none'}). The session's "
         f"context (its ref file, its agents) belongs to its start. {routing} Start a new "
-        f"session to pick up the new setting (/clear or a fresh claude; a resumed session "
+        f"session to pick up the new setting (/clear or a fresh session; a resumed session "
         f"keeps its project)."
     )
 
@@ -572,13 +710,150 @@ def check_preference(prompt: str, last_mem, state: dict, reasons: dict) -> str:
             out.append(
                 f"- PREFERENCE/CORRECTION DETECTED (regex match on this prompt: \"{phrase}\"): if this "
                 f"prompt corrects your approach or states a durable preference, write it to memory.db NOW "
-                f"via memory_write.py (type preference or decision, declarative phrasing, --scope global "
-                f"if it applies beyond this project) before continuing. If it is not one, ignore this line.")
+                f"via memory_write.py (type preference or decision, declarative phrasing, --scope you "
+                f"if it is about how the user works everywhere) before continuing. If it is not one, ignore "
+                f"this line.")
     return "\n".join(out)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# Mode words (SIMP-D2-206/207, user ruling 2026-11-16): only the start of the
+# first line counts. The word (optionally followed by "mode") switches when a
+# colon or the end of the line comes next; any other continuation of the word
+# as a whole word is ordinary speech and only gets a hint.
+MODE_WORDS = ("careful", "debug", "talk", "quick")
+_MODE_SWITCH_RE = re.compile(r"(" + "|".join(MODE_WORDS) + r")(?:\s+mode)?\s*(?::|$)")
+_MODE_WORD_RE = re.compile(r"(" + "|".join(MODE_WORDS) + r")(?!\w)")
+
+
+def match_mode(prompt: str):
+    """("switch", word), ("hint", word) or None for the prompt's first line,
+    case-insensitive except that a word in ALL CAPITALS (DEBUG: ..., a pasted
+    log line) is None. A mode word anywhere but the start of the first line is
+    None."""
+    lines = (prompt or "").strip().splitlines()
+    if not lines:
+        return None
+    raw = lines[0].strip()
+    first = raw.lower()
+    m = _MODE_SWITCH_RE.match(first) or _MODE_WORD_RE.match(first)
+    if not m:
+        return None
+    word = m.group(1)
+    if raw[:len(word)].isupper():
+        return None   # DEBUG:, TALK - a pasted log line or a shout, never a command (review of SIMP-D2-207)
+    return ("switch" if m.re is _MODE_SWITCH_RE else "hint", word)
+
+
+def check_mode(session_id: str, prompt: str):
+    """The mode word that starts the user's message (SIMP-D2-207): a switch is
+    stored in hooks.db MODE_HOOK for the ticket gate and announced; a hint
+    switches nothing. Not a demand. Returns (marker, context line, outcome,
+    reason) or None. Raises when the switch cannot be stored, so no "you typed
+    it" marker is shown for a mode that was not set."""
+    found = match_mode(prompt)
+    if not found:
+        return None
+    kind, word = found
+    if kind == "switch":
+        if not hook_state.set_state(hook_state.MODE_HOOK, session_id, {"mode": word, "set_at": _now()}):
+            raise RuntimeError("mode state not written")
+        return (f"[mode: {word} - you typed it]",
+                f"<mode> The user's message starts with the mode word \"{word}\": this session's mode is now "
+                f"{word}, typed by the user, and stays on until they type another mode word (CLAUDE.md, "
+                f"Modes). The rest of the message is the request. </mode>",
+                "fired", f"set:{word}")
+    return (f"[mode: unchanged - \"{word}\" starts this message but not as a command; to switch, "
+            f"type \"{word}:\" first]",
+            f"<mode> The message starts with the word \"{word}\" but not as a mode command (no colon): "
+            f"the session's mode is unchanged. </mode>",
+            "skipped", f"unchanged:{word}")
+
+
+# The reading step (SIMP-D1-297; refined 2026-12-18 in SIMP-D2-283: filter out
+# nonsensical readings, build when only one sensible reading exists, ask with
+# clear working options when 2+ sensible readings or real costs exist). Not a
+# demand: no systemMessage, no PREAMBLE; its own context block on every user
+# prompt outside Talk mode.
+READING_STEP = (
+    "<reading-step> Before the first change this message leads to (a file, a setting, a record the user"
+    " will see, a dispatch): write a note on the ticket you work under with \"Reading:\" (what you take "
+    "the request to mean) and \"Other readings:\" (every other sensible meaning that would be built "
+    "differently, or \"none\"). Never follow literal wording into a broken or useless result, and never"
+    " offer an option that produces a result that does not make sense. If only one sensible reading "
+    "exists, build it and say in one line what you decided. If two or more sensible readings exist, or "
+    "a wrong guess would waste a build/review, change a standing rule/hook, or alter a mating spec or "
+    "user workflow (reversible in git does not make it cheap; the user's mood never decides), ask first"
+    " with clear, working options stating what each builds, leads to, and its explicit Pros and Cons;"
+    " never recommend an option for smaller edit size/effort or when another option closes a gap it"
+    " leaves on the user. Never hand over a result "
+    "nobody would want. The reply's footer carries the same reading line. A message that asks for no "
+    "change needs none of this. </reading-step>"
+)
+
+
+def check_reading(session_id: str) -> str:
+    """READING_STEP, or "" when the session's stored mode (hooks.db MODE_HOOK,
+    the record the ticket gate reads) is talk. Called after check_mode, so a
+    mode word typed in this message counts."""
+    row = hook_state.get_state(hook_state.MODE_HOOK, session_id)
+    if isinstance(row, dict) and row.get("mode") == "talk":
+        return ""
+    return READING_STEP
+
+
+def check_memory_audit(session_id: str, prompt: str):
+    """Line-1 chat toggle for Memory Audit (SIMP-D2-285): 'memory audit on|off'
+    with optional ': <prompt>' (ALL CAPS ignored). Not a demand. Persists the
+    per-session toggle in hooks.db and returns (marker, context_line, outcome,
+    reason) or None. Raises when the state cannot be stored so no ON/OFF marker
+    is shown for a write that failed."""
+    parsed = memory_audit.parse_toggle_command(prompt)
+    if parsed is None:
+        return None
+    enabled, _remainder = parsed
+    if not hook_state.set_memory_audit(session_id, enabled, by="chat"):
+        raise RuntimeError("memory audit state not written")
+    if enabled:
+        return (
+            "[memory-audit: ON]",
+            "<memory-audit-toggle> Memory Audit is now ON for this session (resets on /clear; "
+            "works inside any work mode). If the user sent only the toggle command with no other "
+            "request, confirm briefly with the footer status line; on turns that recall memories, "
+            "append the Memory Audit proposal table at the end of your reply. </memory-audit-toggle>",
+            "fired",
+            "set:on",
+        )
+    return (
+        "[memory-audit: OFF]",
+        "<memory-audit-toggle> Memory Audit is now OFF for this session. Resume normal replies "
+        "without the Memory Audit proposal table or audit footer line. </memory-audit-toggle>",
+        "fired",
+        "set:off",
+    )
+
+
+def check_memory_audit_status(session_id: str) -> str:
+    """Standing status block while Memory Audit is ON (SIMP-D2-285). Runs after
+    check_memory_audit in ALL work modes (including Talk). Returns '' when OFF.
+    Fails open to 'tally unavailable' if counting unreviewed memories fails."""
+    if not hook_state.is_memory_audit_on(session_id):
+        return ""
+    try:
+        tally = memory_audit.unreviewed_tally("auto")
+    except Exception:
+        tally = None
+    footer = memory_audit.format_footer_line(tally)
+    return (
+        "<memory-audit-status> Memory Audit is ON for this session (works in any work mode, resets on /clear).\n"
+        f"Include this line in your Response Summary footer: {footer}\n"
+        "If no <memory-audit> block appears below (0 memories recalled this turn), keep the reply body quiet "
+        "(no audit table) — the user can run `simplex memory audit last` or ask for a miss check or `next 10` "
+        "on demand. </memory-audit-status>"
+    )
 
 
 def _ticket_columns(con) -> set:
@@ -812,12 +1087,34 @@ def check_clear_due(session_id: str, transcript_path, state: dict, reasons: dict
     )
 
 
+def seed_process_record(session_id: str, process_key: str) -> bool:
+    """Give a Claude Code process with no record one (SIMP-D2-211): a tab that
+    was open before records existed has none, so its next /clear would take the
+    setting. Seeded with the project of this session's SessionStart stamp (""
+    when it names none); an existing row is never changed. Returns True when
+    the seed was attempted for a stamped session (seeded or the row already
+    there), False when the session has no stamp yet (nothing seeded; tried
+    again at the next prompt). Raises on a failed write: main() lists it as
+    `process_seed`."""
+    stamp = hook_state.get_state(hook_state.SESSION_HOOK, session_id)
+    if not isinstance(stamp, dict) or not stamp.get("session_start"):
+        return False
+    project = stamp.get("project")
+    if not hook_state.seed_process_record(process_key, project if isinstance(project, str) else ""):
+        raise RuntimeError("hooks.db write failed")
+    return True
+
+
 def main() -> int:
     t0 = time.time()
     # utf-8-sig: some Windows pipe paths prepend a BOM, which json.load rejects
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
     project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
+    # A Hermes session (SIMP-D1-260): the resolver's own rule for the pinned
+    # session. Its project is its record, which a switch changes mid-session,
+    # so "this session's project" below is the resolver's answer, not the stamp.
+    hermes = project_resolver._hermes_session() is not None
     prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
     if prompt.startswith("/"):
         prompt = ""  # slash commands are not the user's words
@@ -854,6 +1151,15 @@ def main() -> int:
     last_mem_global = None
     last_mem_cadence = None
     errors = []  # (check name, error type)
+    # This Claude Code process's key for its record (SIMP-D2-211), computed once:
+    # the seed below uses it, and the checks run where it is in scope.
+    process_key = hook_state.process_key(session_id)
+    if process_key and not hermes and not state.get("process_seeded"):
+        try:
+            if seed_process_record(session_id, process_key):
+                state["process_seeded"] = True
+        except Exception as e:
+            errors.append(("process_seed", type(e).__name__))
     active = None
     stamped = None
     try:
@@ -865,6 +1171,8 @@ def main() -> int:
         project = active["name"] if active else None
     except Exception:
         project = None
+    if hermes:
+        stamped = project
     try:
         last_mem_global = _last_memory_write()
         last_mem_cadence = _last_memory_write(project) if project else last_mem_global
@@ -880,15 +1188,15 @@ def main() -> int:
     reasons = {}  # check name -> hooks.db reason (checks that have one)
     for name, check in (
         ("cadence", lambda: check_cadence(last_mem_cadence, state) if last_mem_cadence else ""),
-        ("subconscious_audit", lambda: check_subconscious_audit(state)),
         ("distiller", lambda: check_distiller(state)),
         ("sweep", lambda: check_sweep(state)),
+        ("file_sweep", lambda: check_file_sweep(state)),
         ("substitution", lambda: check_substitution(last_mem_global, state) if last_mem_global else ""),
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active, session_id)),
         ("ref_unread", lambda: check_ref_unread(session_id, state)),
-        ("branch_drift", lambda: check_branch_drift(state, stamped)),
-        ("setting_drift", lambda: check_setting_drift(state, stamped)),
+        ("branch_drift", lambda: check_branch_drift(state, stamped, hermes)),
+        ("setting_drift", lambda: check_setting_drift(state, stamped, process_key, hermes)),
         ("setting_invalid", lambda: check_setting_invalid(state)),
         ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
         ("delegation", lambda: check_delegation(session_id, state, reasons)),
@@ -900,6 +1208,34 @@ def main() -> int:
                 demands.append((name, msg))
         except Exception as e:  # each check fails open independently — but visibly
             errors.append((name, type(e).__name__))
+
+    # The mode word (SIMP-D2-207): not a demand, its own marker and context line.
+    mode = None
+    try:
+        mode = check_mode(session_id, prompt)
+    except Exception as e:
+        errors.append(("mode", type(e).__name__))
+
+    # Memory Audit toggle (SIMP-D2-285): not a demand, its own marker and context line.
+    audit_toggle = None
+    try:
+        audit_toggle = check_memory_audit(session_id, prompt)
+    except Exception as e:
+        errors.append(("memory_audit", type(e).__name__))
+
+    # Memory Audit status (SIMP-D2-285): runs after check_memory_audit, in all modes (including Talk).
+    audit_status = ""
+    try:
+        audit_status = check_memory_audit_status(session_id)
+    except Exception as e:
+        errors.append(("memory_audit_status", type(e).__name__))
+
+    # The reading step (SIMP-D1-297): not a demand, its own context block.
+    reading = None   # None: the check failed; "": Talk mode suppressed it
+    try:
+        reading = check_reading(session_id)
+    except Exception as e:
+        errors.append(("reading", type(e).__name__))
 
     # A permanently-broken check must be distinguishable from a quiet one:
     # surface each erroring check once per session (SIMP-D2-022).
@@ -913,6 +1249,16 @@ def main() -> int:
     # summary carrying duration. All fail-open inside hook_state.
     for n, _ in demands:
         hook_state.log_event("protocol_gate", session_id, n, "fired", reason=reasons.get(n, ""))
+    if mode:
+        hook_state.log_event("protocol_gate", session_id, "mode", mode[2], reason=mode[3])
+    if audit_toggle:
+        hook_state.log_event("protocol_gate", session_id, "memory_audit", audit_toggle[2], reason=audit_toggle[3])
+    if audit_status:
+        hook_state.log_event("protocol_gate", session_id, "memory_audit_status", "fired")
+    if reading:
+        hook_state.log_event("protocol_gate", session_id, "reading", "fired")
+    elif reading == "":
+        hook_state.log_event("protocol_gate", session_id, "reading", "skipped", reason="talk")
     for n, t in errors:
         hook_state.log_event("protocol_gate", session_id, n, "degraded", reason=t)
     hook_state.log_event(
@@ -930,21 +1276,30 @@ def main() -> int:
             a, b = state.get("branch_drift", ["?", "?"])
             # The marker names the remedy and the risk (SIMP-D2-160): a user who
             # did not build the guard cannot know a restart clears it.
-            if stamped:
+            if hermes:
+                # A Hermes session: routing follows its own record (SIMP-D1-260).
+                out["systemMessage"] += (
+                    f" [branch-drift: session started on {a}, now on {b}; the brain code changed with the"
+                    f" checkout; tickets and memory stay with this Hermes session's project"
+                    f" {stamped or '(no project)'}]")
+            elif stamped:
                 # Setting mode: routing follows the stamp, not the branch (SIMP-D1-121).
                 out["systemMessage"] += (
                     f" [branch-drift: session started on {a}, now on {b} — start a new session;"
                     f" tickets and memory stay with this session's project {stamped}]")
             else:
                 out["systemMessage"] += (
-                    f" [branch-drift: session started on {a}, now on {b} — restart Claude Code,"
+                    f" [branch-drift: session started on {a}, now on {b} — start a new session,"
                     f" or tickets and memory may be filed under the wrong project]")
         if any(n == "setting_drift" for n, _ in demands):
-            a, b = state.get("setting_drift", [None, None])
-            out["systemMessage"] += (
-                f" [setting-drift: session started with {a or 'no project'}, setting now"
-                f" {b or 'none'} — start a new session (/clear or a fresh claude; a resumed"
-                f" session keeps its project)]")
+            a, b, by = (list(state.get("setting_drift") or []) + [None, None, None])[:3]
+            if by == "tab":
+                out["systemMessage"] += f" [setting-drift: this tab moves to {b or 'no project'} at /clear]"
+            else:
+                out["systemMessage"] += (
+                    f" [setting-drift: session started with {a or 'no project'}, setting now"
+                    f" {b or 'none'} — start a new session (/clear or a fresh session; a resumed"
+                    f" session keeps its project)]")
         if any(n == "setting_invalid" for n, _ in demands):
             out["systemMessage"] += (
                 f" [setting-invalid: {state.get('setting_invalid')} is not a registered project;"
@@ -954,6 +1309,36 @@ def main() -> int:
             "additionalContext": (
                 PREAMBLE + "\n".join(m for _, m in demands) + "\n</protocol-gate>"
             ),
+        }
+    if reading:
+        # After the mode and audit blocks, before the demands (SIMP-D1-297); no marker.
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": reading + ("\n" + ctx if ctx else ""),
+        }
+    if audit_status:
+        # After audit_toggle (and mode), before reading and demands (SIMP-D2-285); no marker.
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": audit_status + ("\n" + ctx if ctx else ""),
+        }
+    if audit_toggle:
+        # Marker right after mode (if present) and before [protocol-gate: ...]; never inside it.
+        out["systemMessage"] = (audit_toggle[0] + " " + out.get("systemMessage", "")).strip()
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": audit_toggle[1] + ("\n" + ctx if ctx else ""),
+        }
+    if mode:
+        # The mode marker and line come first, before audit and demands (SIMP-D2-207).
+        out["systemMessage"] = (mode[0] + " " + out.get("systemMessage", "")).strip()
+        ctx = out.get("hookSpecificOutput", {}).get("additionalContext")
+        out["hookSpecificOutput"] = {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": mode[1] + ("\n" + ctx if ctx else ""),
         }
     if fresh_errors:
         degraded = ("[protocol-gate degraded: "

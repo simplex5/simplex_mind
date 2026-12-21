@@ -1,0 +1,49 @@
+{
+  "simplex-mind": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "..\\venv\\Scripts\\python.exe ..\\src\\utils\\agent_skills\\antigravity_hooks.py SessionStart || ../venv/bin/python ../src/utils/agent_skills/antigravity_hooks.py SessionStart || py ..\\src\\utils\\agent_skills\\antigravity_hooks.py SessionStart || python3 ../src/utils/agent_skills/antigravity_hooks.py SessionStart || python ../src/utils/agent_skills/antigravity_hooks.py SessionStart",
+        "timeout": 30
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "..\\venv\\Scripts\\python.exe ..\\src\\utils\\agent_skills\\antigravity_hooks.py PreInvocation || ../venv/bin/python ../src/utils/agent_skills/antigravity_hooks.py PreInvocation || py ..\\src\\utils\\agent_skills\\antigravity_hooks.py PreInvocation || python3 ../src/utils/agent_skills/antigravity_hooks.py PreInvocation || python ../src/utils/agent_skills/antigravity_hooks.py PreInvocation",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file|edit_file|write_file|run_command|invoke_subagent|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "..\\venv\\Scripts\\python.exe ..\\src\\utils\\agent_skills\\antigravity_hooks.py PreToolUse || ../venv/bin/python ../src/utils/agent_skills/antigravity_hooks.py PreToolUse || py ..\\src\\utils\\agent_skills\\antigravity_hooks.py PreToolUse || python3 ../src/utils/agent_skills/antigravity_hooks.py PreToolUse || python ../src/utils/agent_skills/antigravity_hooks.py PreToolUse",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "read_file|edit_file|write_file|run_command|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "..\\venv\\Scripts\\python.exe ..\\src\\utils\\agent_skills\\antigravity_hooks.py PostToolUse || ../venv/bin/python ../src/utils/agent_skills/antigravity_hooks.py PostToolUse || py ..\\src\\utils\\agent_skills\\antigravity_hooks.py PostToolUse || python3 ../src/utils/agent_skills/antigravity_hooks.py PostToolUse || python ../src/utils/agent_skills/antigravity_hooks.py PostToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "..\\venv\\Scripts\\python.exe ..\\src\\utils\\agent_skills\\antigravity_hooks.py Stop || ../venv/bin/python ../src/utils/agent_skills/antigravity_hooks.py Stop || py ..\\src\\utils\\agent_skills\\antigravity_hooks.py Stop || python3 ../src/utils/agent_skills/antigravity_hooks.py Stop || python ../src/utils/agent_skills/antigravity_hooks.py Stop",
+        "timeout": 60
+      }
+    ]
+  }
+}

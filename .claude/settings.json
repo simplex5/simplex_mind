@@ -34,12 +34,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/subconscious/subconscious_recall.py\" ;; esac",
-            "shell": "bash",
-            "timeout": 20
-          },
-          {
-            "type": "command",
             "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/memory/protocol_gate.py\" ;; esac",
             "shell": "bash",
             "timeout": 30
@@ -65,6 +59,17 @@
       }
     ],
     "PreToolUse": [
+      {
+        "matcher": "Read|Grep|Glob|Edit|MultiEdit|Write|NotebookEdit|Bash|PowerShell|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/private_data_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/private_data_guard.py\" ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
       {
         "matcher": "Edit|Write|NotebookEdit|MultiEdit",
         "hooks": [
@@ -110,6 +115,17 @@
         ]
       },
       {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rm_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rm_guard.py\" ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "Agent|Write|Skill",
         "hooks": [
           {
@@ -121,11 +137,35 @@
         ]
       },
       {
+        "matcher": "Bash|PowerShell|Monitor|Agent|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rule_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rule_guard.py\" ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "",
         "hooks": [
           {
             "type": "command",
             "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/project_relay/claude_code.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/project_relay/claude_code.py\" ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rm_guard.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/rm_guard.py\" ;; esac",
             "shell": "bash",
             "timeout": 30
           }
@@ -180,6 +220,17 @@
           {
             "type": "command",
             "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/conversation/conversation_ingest.py\" --quiet --log ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/conversation/conversation_ingest.py\" --quiet --log ;; esac",
+            "shell": "bash",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$(uname -s)\" in MINGW*|MSYS*|CYGWIN*) P=\"${CLAUDE_PROJECT_DIR}/venv/Scripts/python.exe\"; [ -f \"$P\" ] || P=py; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/doctor_stop.py\" ;; *) P=\"${CLAUDE_PROJECT_DIR}/venv/bin/python\"; [ -x \"$P\" ] || P=python3; \"$P\" \"${CLAUDE_PROJECT_DIR}/src/utils/agent_skills/doctor_stop.py\" ;; esac",
             "shell": "bash",
             "timeout": 30
           }

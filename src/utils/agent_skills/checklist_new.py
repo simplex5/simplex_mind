@@ -68,6 +68,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. <what this step proves>.**
       ```
+      cd {step_repo} && {activate} && D=.work/{ticket}/check
       <exact command>
       ```
       Pass: `<expected output, quoted from code — cite <!-- src: file symbol -->>`.
@@ -75,9 +76,12 @@ code (a different branch runs different code; verify after the merge, not before
       Where the value comes from: <e.g. "the id is the first token of the DISTILLED line in A1">
 
 <!-- Every fenced command must run as pasted: NO <placeholders> inside a command — bash reads
-     <N> as a redirect (SIMP-D2-096). Capture a minted value into a shell variable in the step
-     that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \\([0-9]*\\).*/\\1/p'); echo "N=$N"
-     and use $N in later commands. The "write it here: ____" blank is the reviewer's record. -->
+     <N> as a redirect (SIMP-D2-096). Every step runs alone in a fresh terminal (rule 14): its
+     block's first line goes to the repo, activates the venv and sets every variable it uses;
+     never set a variable once above the steps. Write rm -rf "${{D:?}}", never a bare $D. Save a
+     minted value to a file in $D in the step that mints it, e.g.  N=$(simplex memory write … | sed -n 's/^OK Memory entry created with ID \\([A-Z0-9-]*\\).*/\\1/p'); echo "$N" > "$D/N"; echo "N=$N"
+     and read it back in a later step's own first line: N=$(cat "$D/N"). The "write it here: ____"
+     blank is the reviewer's record. -->
 
 <!-- A Pass line must be FALSE before the action and TRUE only after it — trace both states
      (SIMP-D2-105). Never add -q to pytest: pyproject addopts already has it and a double -q
@@ -185,6 +189,9 @@ def build(project: dict, feature: str, ticket_id: str, covers: list, title: str 
     dirty = bool(_git(root, 'status', '--porcelain'))
     branch = _git(root, 'branch', '--show-current') or '?'
     windows = (platform or sys.platform).startswith('win')
+    repo_posix = root.as_posix()
+    repo_bash = re.sub(r'^([A-Za-z]):', lambda m: '/' + m.group(1).lower(), repo_posix)
+    activate = 'source venv/Scripts/activate' if windows else 'source venv/bin/activate'
     content = TEMPLATE.format(
         title=title or f"{feature.replace('-', ' ').capitalize()} — manual tests ({ticket_id})",
         reviewed_name=name.replace('.md', '_reviewed.md'),
@@ -194,10 +201,10 @@ def build(project: dict, feature: str, ticket_id: str, covers: list, title: str 
         covers=', '.join(covers) if covers else '<code paths this checklist depends on>',
         branch=branch,
         prereq_venv=(PREREQ_WINDOWS if windows else PREREQ_POSIX).format(
-            repo_posix=root.as_posix(),
-            repo_bash=re.sub(r'^([A-Za-z]):', lambda m: '/' + m.group(1).lower(), root.as_posix()),
-        ),
-        activate='source venv/Scripts/activate' if windows else 'source venv/bin/activate',
+            repo_posix=repo_posix, repo_bash=repo_bash),
+        # rule 14: each step's first line goes to the repo the prerequisites cd into
+        step_repo=repo_bash if windows else repo_posix,
+        activate=activate,
         known_limits=''.join(f"{line}\n" for line in (limits or [])),
     )
     rel = path.relative_to(root).as_posix()
@@ -255,6 +262,8 @@ def main(argv=None) -> int:
         print(f"ERROR checklist written to {rel} but not recorded on {ticket_id}: {res.get('error')}")
         return 1
     print(f"OK {rel} created and recorded on {ticket_id}")
+    print("First the authoring rules: load the checklist-authoring skill "
+          "(.claude/skills/checklist-authoring/SKILL.md in simplex_mind; with no Skill tool, Read it).")
     print("Next: replace the template step(s) from the repo's current state, then park the ticket:")
     print(f"  ticket_update.py --id {ticket_id} --status pending_user_verification")
     print("Then the agent pass: load the checklist-pass skill; results go to the runner with "

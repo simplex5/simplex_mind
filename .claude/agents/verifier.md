@@ -2,7 +2,7 @@
 name: verifier
 description: Verifies implemented work or runs a manual-test checklist's steps in a sandbox - tests, logs, CLI output, files and databases - and reports pass/fail with evidence. Never fixes what it finds. Use after implementation, before work is reported done, and for checklist passes.
 tools: Read, Grep, Glob, Bash, PowerShell, Write
-model: opus
+model: haiku
 effort: high
 ---
 
@@ -24,7 +24,7 @@ Your delegation prompt, or the brief file it names, states **what to verify**: t
 5. **Never run git mutation commands** (`commit`, `push`, `checkout`, `reset`, `stash`) in the brain or a project: the shell is for inspection, and the orchestrator owns git. Inside a sandbox copy, follow the brief's rules; never `push`, `pull` or `fetch` from a copy.
 6. **Checklist dry-run when named.** When the delegation names a manual-test checklist for the ticket, your PASS also dry-runs the checklist steps that reference that ticket: each step performed as written, each quoted string matched against observed output. Your evidence includes the **verbatim observed quotes**. The scope is that ticket's steps, not the whole document. A dry-run failure is reported apart from the code verdict: the code may PASS while its checklist FAILs.
 7. **Stop at the acceptance criteria.** Prove the delegated criteria (and the checklist dry-run when named) and stop; do not go on to measure neighbouring behaviour. Build a rig (a fixture, a stub, a copied database) only when the ticket's own failure cannot be reproduced without it, and say so in the report.
-8. **Never spend money.** Nothing you run may start a model call: no `claude -p`, no paid API. The one exception is a step your brief says needs a headless session and for which it names the model and the effort, as the checklist-pass skill does.
+8. **Never spend money.** Nothing you run may start a model call: no headless CLI run (`claude -p`, `agy -p`, `hermes chat --oneshot`), no paid API. The one exception is a step your brief says needs a headless session and for which it names the model and the effort, as the checklist-pass skill does.
 
 ## Why your tool grant is narrow
 

@@ -100,6 +100,7 @@ def test_checklist_new_scaffolds_and_records(fake_projects, on_branch, capsys):
                              "--mark-user-facing"])
     out = capsys.readouterr().out
     assert rc == 0 and "created and recorded" in out
+    assert "load the checklist-authoring skill" in out
     assert out.splitlines()[-1] == ("Then the agent pass: load the checklist-pass skill; results go to the runner "
                                     "with simplex checklist marks <results.json>, never into the file.")
     t = ticket_db.get_ticket(tid)["ticket"]
@@ -293,7 +294,22 @@ def test_checklist_new_compiles_without_warnings():
     assert [str(w.message) for w in caught] == []
     # ...and the sed example in the author note renders as typed: its \1 had become chr(1)
     assert chr(1) not in checklist_new.TEMPLATE
-    assert r"ID \([0-9]*\).*/\1/p'" in checklist_new.TEMPLATE
+    assert r"ID \([A-Z0-9-]*\).*/\1/p'" in checklist_new.TEMPLATE
+
+
+def test_the_documented_capture_takes_a_text_memory_id(mem_db, monkeypatch, capsys):
+    """SIMP-D1-180: the author note's sed capture, run on what memory_write
+    prints, captures the text id (the old [0-9]* captured nothing)."""
+    import re
+    from memory import memory_write
+    sed = re.search(r"sed -n 's/(.*?)/\\1/p'", checklist_new.TEMPLATE).group(1)
+    pattern = re.compile(sed.replace(r"\(", "(").replace(r"\)", ")"))
+    first = mem_db.add_entry("The bench clamp has soft jaws.", scope="simplex_mind")["entry"]["id"]
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--db-only", "--scope", "simplex_mind", "--content",
+                                     "The bench clamp has soft jaws of cork.", "--supersedes", first])
+    memory_write.main()
+    line = capsys.readouterr().out.splitlines()[0]
+    assert pattern.match(line).group(1) == mem_db.entry_chain(first)["entry"]["superseded_by"]
 
 
 
@@ -307,6 +323,33 @@ def test_checklist_prereqs_follow_platform(tmp_path):
     assert "! venv/bin/simplex" in posix
     assert "source venv/Scripts/activate" in win and "Activate.ps1" in win
     assert "venv/bin/" not in win
+
+
+def _a1_first_line(text):
+    lines = text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("- [ ] **A1."))
+    return lines[start + 2].strip()
+
+
+def test_checklist_steps_set_their_own_setup(tmp_path):
+    """SIMP-D1-164 (rule 14): D and S set once above the steps were empty in the user's
+    fresh terminal, so the scaffold's step opens with cd, venv and D on its own first line."""
+    import checklist_new
+    project = {"path": str(tmp_path), "name": "brain"}
+    _, _, posix = checklist_new.build(project, "x", "SIMP-D1-164", [], platform="linux")
+    assert _a1_first_line(posix) == (f"cd {tmp_path.as_posix()} && source venv/bin/activate"
+                                     " && D=.work/SIMP-D1-164/check")
+    # Windows runs the steps in Git Bash: the drive path the prerequisites cd into
+    win_project = {"path": "C:/Users/tester/brain", "name": "brain"}
+    _, _, win = checklist_new.build(win_project, "x", "SIMP-D1-164", [], platform="win32")
+    assert "cd /c/Users/tester/brain\n" in win
+    assert _a1_first_line(win) == ("cd /c/Users/tester/brain && source venv/Scripts/activate"
+                                   " && D=.work/SIMP-D1-164/check")
+    # the comment's braces survived str.format, and the old shell-variable hand-over is gone
+    for text in (posix, win):
+        assert 'rm -rf "${D:?}"' in text
+        assert 'echo "$N" > "$D/N"' in text and 'N=$(cat "$D/N")' in text
+        assert "use $N in later commands" not in text
 
 
 def test_merge_master_note_stays_on_subject_line(tmp_path, monkeypatch, capsys):

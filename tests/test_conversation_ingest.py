@@ -875,3 +875,166 @@ def test_one_failing_subagent_file_does_not_stop_the_others(tmp_path, monkeypatc
     capsys.readouterr()
     conversation_ingest.main()
     assert "WARN: 1 subagent transcript(s) not ingested: agent-bbb.jsonl" in capsys.readouterr().err
+
+
+# ── SIMP-D2-275: Antigravity CLI transcript & subagent token ingestion ───────
+
+def _agy_session(home, cid, lines, title=None, filename="transcript_full.jsonl"):
+    logs = home / ".gemini" / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / filename
+    path.write_text("\n".join(json.dumps(r) for r in lines) + "\n", encoding="utf-8")
+    if title is not None:
+        ann = home / ".gemini" / "antigravity-cli" / "annotations"
+        ann.mkdir(parents=True, exist_ok=True)
+        (ann / f"{cid}.pbtxt").write_text(f'title:"{title}"\n', encoding="utf-8")
+    return path
+
+
+def test_antigravity_parse_ingest_incremental_and_title(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", None)
+    _db(tmp_path, monkeypatch).close()
+
+    cid = "8e365c2b-1dae-4563-a6fa-231027530715"
+    initial = [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": "2026-12-17T17:09:25Z",
+         "content": "<USER_REQUEST>\nFix SIMP-D2-275 parser\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": "2026-12-17T17:09:26Z", "model": "gemini-4-neon-high",
+         "input_tokens": 1200, "cache_read_tokens": 400, "output_tokens": 80,
+         "tool_calls": [
+             {"name": "run_command", "args": {"CommandLine": '"git status -sb"', "toolSummary": '"Check git"'}},
+             {"name": "edit_file", "args": {"Path": '"H:\\\\projects\\\\simplex_mind\\\\src\\\\foo.py"'}},
+         ]},
+        {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE", "exit_code": 0,
+         "created_at": "2026-12-17T17:09:27Z",
+         "content": "Created At: 2026-12-17T12:09:27-05:00\nCompleted At: 2026-12-17T12:09:27-05:00\n## develop"},
+        {"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "DONE", "exit_code": 1,
+         "created_at": "2026-12-17T17:09:28Z",
+         "content": "Created At: 2026-12-17T12:09:28-05:00\nCompleted At: 2026-12-17T12:09:28-05:00\nTarget not found"},
+        {"step_index": 4, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "created_at": "2026-12-17T17:09:29Z", "content": "Background task finished"},
+        {"step_index": 5, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": "2026-12-17T17:09:30Z", "model": "gemini-4-neon-high",
+         "input_tokens": 1500, "cache_read_tokens": 1000, "output_tokens": 120,
+         "content": "Done updating foo.py for SIMP-D2-275."},
+    ]
+    tpath = _agy_session(home, cid, initial, title="Antigravity Ingest Work")
+
+    res = conversation_ingest.run_ingestion()
+    assert res["files_processed"] == 1
+    assert res["sessions_total"] == 1
+    assert res["messages_new"] == 6  # user + 2 tool_use + 2 tool_result + assistant text (SYSTEM skipped)
+    assert res["usage_new"] == 2
+
+    conn = conversation_db.get_connection()
+    sess = dict(conn.execute("SELECT * FROM sessions WHERE session_id = ?", (cid,)).fetchone())
+    assert sess["slug"] == "Antigravity Ingest Work"
+    assert "Fix SIMP-D2-275 parser" in sess["header"]
+    assert "SIMP-D2-275" in sess["header"]
+    assert "edited: foo.py" in sess["header"]
+
+    msgs = [dict(r) for r in conn.execute(
+        "SELECT role, kind, content FROM messages WHERE session_id = ? ORDER BY sequence_num", (cid,))]
+    assert [(m["role"], m["kind"]) for m in msgs] == [
+        ("user", "text"), ("assistant", "tool_use"), ("assistant", "tool_use"),
+        ("user", "tool_result"), ("user", "tool_result"), ("assistant", "text"),
+    ]
+    assert msgs[0]["content"] == "Fix SIMP-D2-275 parser"
+    assert msgs[1]["content"] == "[tool_use: run_command] command: git status -sb | description: Check git"
+    assert msgs[2]["content"] == "[tool_use: edit_file] file_path: H:\\projects\\simplex_mind\\src\\foo.py"
+    assert msgs[3]["content"] == "[tool_result: run_command] ## develop"
+    assert msgs[4]["content"] == "[tool_result ERROR: edit_file] Target not found"
+    assert msgs[5]["content"] == "Done updating foo.py for SIMP-D2-275."
+
+    usage = conversation_db.get_stats(conn)["token_usage"]
+    assert usage["responses"] == 2
+    assert usage["input_tokens"] == 2700
+    assert usage["cache_read_tokens"] == 1400
+    assert usage["output_tokens"] == 200
+
+    # Idempotent force re-ingest adds zero duplicates
+    again = conversation_ingest.run_ingestion(force=True)
+    assert again["messages_new"] == 0 and again["usage_new"] == 0
+
+    # Incremental append resumes from byte offset
+    with open(tpath, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "step_index": 6, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-12-17T17:10:00Z", "content": "<USER_REQUEST>\nthanks\n</USER_REQUEST>",
+        }) + "\n")
+    inc = conversation_ingest.run_ingestion()
+    assert inc["files_processed"] == 1 and inc["messages_new"] == 1
+    assert conn.execute("SELECT message_count FROM sessions WHERE session_id = ?", (cid,)).fetchone()[0] == 7
+    conn.close()
+
+
+def test_antigravity_subagent_usage_filed_under_parent_session(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", None)
+    _db(tmp_path, monkeypatch).close()
+
+    parent_cid = "d0dcb144-fd0e-4353-9ad3-188de52079e5"
+    sub_cid = "72af497c-635c-482d-bd2d-600dd8433b68"
+    _agy_session(home, parent_cid, [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": "2026-12-16T22:50:00Z", "content": "<USER_REQUEST>\nReview SIMP-D2-272\n</USER_REQUEST>"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": "2026-12-16T22:50:05Z", "model": "gemini-4-neon-high",
+         "input_tokens": 500, "cache_read_tokens": 0, "output_tokens": 50, "content": "Launching reviewer."},
+    ], title="Main Review Session")
+    _agy_session(home, sub_cid, [
+        {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "created_at": "2026-12-16T22:56:29Z",
+         "content": f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T22:56:29Z sender={parent_cid} content=Review SIMP-D2-272"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": "2026-12-16T22:56:30Z", "model": "gemini-4-neon-high",
+         "input_tokens": 10000, "cache_read_tokens": 2000, "output_tokens": 300},
+    ])
+
+    res = conversation_ingest.run_ingestion()
+    assert (res["files_processed"], res["subagent_files_processed"]) == (1, 1)
+    assert (res["usage_new"], res["subagent_usage_new"]) == (2, 1)
+
+    conn = conversation_db.get_connection()
+    rows = _usage_rows(conn)
+    sub_row = rows[f"{sub_cid}#step-1"]
+    assert (sub_row["session_id"], sub_row["agent_id"], sub_row["ticket"], sub_row["counted"]) == (
+        parent_cid, sub_cid, "SIMP-D2-272", 1)
+    assert conn.execute("SELECT COUNT(*) FROM sessions WHERE session_id = ?", (sub_cid,)).fetchone()[0] == 0
+    conn.close()
+
+
+def test_antigravity_ingest_health_and_transcript_fallback(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", None)
+    _db(tmp_path, monkeypatch).close()
+
+    cid = "11111111-2222-3333-4444-555555555555"
+    # Fallback to compact transcript.jsonl when transcript_full.jsonl is absent
+    _agy_session(home, cid, [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": "2026-12-16T10:00:00Z", "content": "<USER_REQUEST>\nstale prompt\n</USER_REQUEST>"},
+    ], filename="transcript.jsonl")
+
+    now = conversation_ingest._ts_epoch("2026-12-16T11:00:00Z")
+    health = conversation_ingest.ingest_health(tmp_path / "conv.db", now=now)
+    assert len(health["stale"]) == 1
+    assert health["stale"][0]["file"] == "11111111/transcript.jsonl"
+    assert health["stale"][0]["behind_seconds"] == 3600.0
+
+    conversation_ingest.run_ingestion()
+    health_after = conversation_ingest.ingest_health(tmp_path / "conv.db", now=now)
+    assert health_after["stale"] == []
+

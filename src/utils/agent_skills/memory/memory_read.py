@@ -1,6 +1,6 @@
 """
 Tool: Memory Reader
-Purpose: Load persistent memory at session start (MEMORY.md + recent daily logs)
+Purpose: Dump persistent memory files (MEMORY.md, systems.md, recent daily logs)
 
 Loading pattern:
 - Read MEMORY.md for curated long-term facts/preferences
@@ -50,10 +50,10 @@ LOGS_DIR = MEMORY_DIR / "logs"
 
 # Import memory_db functions
 try:
-    from .memory_db import get_recent, list_entries, get_daily_log, entry_chain
+    from .memory_db import get_recent, list_entries, get_daily_log, entry_chain, entry_state
 except ImportError:
     try:
-        from memory_db import get_recent, list_entries, get_daily_log, entry_chain
+        from memory_db import get_recent, list_entries, get_daily_log, entry_chain, entry_state
     except ImportError:
         # Fallback stubs if neither import works
         def get_recent(hours=24, entry_type=None):
@@ -64,20 +64,27 @@ except ImportError:
             return {"success": False}
         def entry_chain(entry_id):
             return {"success": False, "error": "memory_db not available"}
+        def entry_state(row):
+            return 'active' if row.get('is_active') else 'retired'
+
+
+def _shown_id(e: Dict[str, Any]) -> str:
+    """The text id, plus '(was #471)' for a row that had an id before v7 (SIMP-D1-180)."""
+    return f"{e['id']} (was #{e['old_id']})" if e.get('old_id') is not None else str(e['id'])
 
 
 def _entry_line(e: Dict[str, Any]) -> str:
     when = str(e.get('authored_at') or e.get('created_at') or '')[:10]
-    state = 'active' if e.get('is_active') else 'retired'
-    return (f"#{e['id']} [{e.get('type')}, importance {e.get('importance')}, scope {e.get('scope')}, "
+    state = entry_state(e)          # superseded, retired, expired or active, as search says (F68)
+    return (f"{_shown_id(e)} [{e.get('type')}, importance {e.get('importance')}, scope {e.get('scope')}, "
             f"authored {when}, {state}]\n{e.get('content')}")
 
 
-def describe_entry(entry_id: int) -> str:
+def describe_entry(entry_id) -> str:
     """One entry with its supersede lineage (SIMP-D2-093): the entries it
     replaced (oldest first) and the ones that replaced it (nearest first),
     plus its context line — where 'retired <date>: <reason>' and
-    'supersedes #N' live."""
+    'supersedes <id>' live. entry_id is a text id or an id from before v7."""
     chain = entry_chain(entry_id)
     if not chain.get('success'):
         return f"ERROR {chain.get('error', 'memory entry not found')}"
@@ -86,10 +93,10 @@ def describe_entry(entry_id: int) -> str:
     if e.get('context'):
         parts.append(f"  context: {e['context']}")
     for p in chain.get('predecessors', []):
-        parts.append(f"  supersedes #{p['id']} (authored {str(p.get('authored_at') or p.get('created_at') or '')[:10]}): "
+        parts.append(f"  supersedes {_shown_id(p)} (authored {str(p.get('authored_at') or p.get('created_at') or '')[:10]}): "
                      f"{p.get('content')}")
     for s in chain.get('successors', []):
-        parts.append(f"  superseded by #{s['id']} (authored {str(s.get('authored_at') or s.get('created_at') or '')[:10]}): "
+        parts.append(f"  superseded by {_shown_id(s)} (authored {str(s.get('authored_at') or s.get('created_at') or '')[:10]}): "
                      f"{s.get('content')}")
     return '\n'.join(parts)
 
@@ -252,6 +259,8 @@ def read_db_entries(
     result = get_recent(hours=hours, entry_type=entry_type, project_scope=project_scope)
 
     if result.get('success'):
+        for skipped in result.get('skipped') or []:      # an unreadable store (split layout, SIMP-D1-180)
+            print(f"WARN memory store {skipped['store']} unreadable, left out: {skipped['error']}", file=sys.stderr)
         entries = result.get('entries', [])
         return [e for e in entries if (e.get('importance') or 0) >= min_importance]
 
@@ -387,12 +396,13 @@ def main():
     parser.add_argument('--db-hours', type=int, default=24, help='Hours of DB entries')
     parser.add_argument('--min-importance', type=int, default=5, help='Min importance for DB entries')
     parser.add_argument('--all-projects', action='store_true',
-                       help='Include DB entries from every project scope (default: active project + global)')
+                       help='Include DB entries from every project scope (default: the active project, else simplex_mind, plus you)')
     parser.add_argument('--format', choices=['markdown', 'json', 'summary'], default='markdown',
                        help='Output format')
     parser.add_argument('--quiet', action='store_true', help='Suppress status messages')
-    parser.add_argument('--id', type=int, metavar='ID',
-                       help='Show one memory entry with its supersede chain (SIMP-D2-093) and exit')
+    parser.add_argument('--id', metavar='ID',
+                       help='Show one memory entry with its supersede chain (SIMP-D2-093) and exit: '
+                            'a text id (SIMP-M-D1-012) or an id from before v7 (471, #471)')
 
     args = parser.parse_args()
 

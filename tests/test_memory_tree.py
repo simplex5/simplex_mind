@@ -1,6 +1,6 @@
 """Memory tree store (SIMP-L3-031, epic SIMP-L3-028): paths, terms, nodes,
 links, keywords, nearest nodes and the `simplex memory tree` CLI. Every test
-runs on a temp memory.db with a fake projects.yaml (scopes 'global', 'alpha')
+runs on a temp memory.db with a fake projects.yaml (scopes 'simplex_mind', 'you', 'alpha')
 and a stubbed embedding backend — no model is loaded."""
 import json
 
@@ -67,7 +67,7 @@ def test_terms_of_uses_the_recall_tokenizer_path(tree):
 
 def test_valid_paths_parse(tree):
     assert tree.parse_path("alpha/what-is-made/v2") == (["alpha", "what-is-made", "v2"], None)
-    assert tree.parse_path("global")[1] is None
+    assert tree.parse_path("simplex_mind")[1] is None
     assert tree.parse_path("alpha/a/b/c")[1] is None
 
 
@@ -79,7 +79,7 @@ def test_invalid_slugs_are_refused(tree, path):
 
 def test_unknown_scope_is_refused_naming_the_known_ones(tree):
     _, error = tree.parse_path("beta/x")
-    assert "unknown scope 'beta'" in error and "global, alpha" in error
+    assert "unknown scope 'beta'" in error and "simplex_mind, you, alpha" in error
     assert tree.add_node("beta/x")["success"] is False
 
 
@@ -183,18 +183,18 @@ def test_move_repaths_the_subtree_and_links_follow(tree):
 
 
 def test_move_refusals(tree):
-    for p in ("alpha/x", "alpha/x/a", "alpha/p", "alpha/p/q", "alpha/s", "alpha/s/t", "global/g"):
+    for p in ("alpha/x", "alpha/x/a", "alpha/p", "alpha/p/q", "alpha/s", "alpha/s/t", "simplex_mind/g"):
         assert tree.add_node(p)["success"], p
-    cross = tree.move_node("alpha/x", "global/g")
-    assert cross["success"] is False and "scope alpha" in cross["error"] and "scope global" in cross["error"]
+    cross = tree.move_node("alpha/x", "simplex_mind/g")
+    assert cross["success"] is False and "scope alpha" in cross["error"] and "scope simplex_mind" in cross["error"]
     own = tree.move_node("alpha/x", "alpha/x/a")
     assert own["success"] is False and "own subtree" in own["error"]
     deep = tree.move_node("alpha/s", "alpha/p/q")   # alpha/s/t would land 4 levels down
     assert deep["success"] is False and "alpha/s/t" in deep["error"] and "at most 3" in deep["error"]
-    root = tree.move_node("alpha", "global/g")
+    root = tree.move_node("alpha", "simplex_mind/g")
     assert root["success"] is False
     assert {n["path"] for n in _rows(tree.db, "SELECT path FROM memory_nodes")} == {
-        "alpha", "alpha/x", "alpha/x/a", "alpha/p", "alpha/p/q", "alpha/s", "alpha/s/t", "global", "global/g"}
+        "alpha", "alpha/x", "alpha/x/a", "alpha/p", "alpha/p/q", "alpha/s", "alpha/s/t", "simplex_mind", "simplex_mind/g"}
 
 
 # --- merge ------------------------------------------------------------------
@@ -232,11 +232,11 @@ def test_merge_moves_links_children_and_miss_keywords(tree):
 
 
 def test_merge_refusals(tree):
-    for p in ("alpha/src", "alpha/src/kid", "global/g"):
+    for p in ("alpha/src", "alpha/src/kid", "simplex_mind/g"):
         tree.add_node(p)
     inside = tree.merge_node("alpha/src", "alpha/src/kid")
     assert inside["success"] is False and "inside" in inside["error"]
-    cross = tree.merge_node("alpha/src", "global/g")
+    cross = tree.merge_node("alpha/src", "simplex_mind/g")
     assert cross["success"] is False and "scope" in cross["error"]
     assert _node(tree.db, "alpha/src")["is_active"] == 1
 
@@ -253,15 +253,22 @@ def test_merge_checks_depth_for_moved_children(tree):
 
 def test_link_scope_rule(tree):
     tree.add_node("alpha/fab")
-    tree.add_node("global/tools")
+    tree.add_node("simplex_mind/tools")
     project = _entry(tree.db, "alpha entry about brackets", scope="alpha")
-    shared = _entry(tree.db, "global entry about brackets", scope="global")
+    brain = _entry(tree.db, "brain entry about brackets", scope="simplex_mind")
+    you = _entry(tree.db, "the user entry about brackets", scope="you")
+    tree.add_node("you/habits")
     assert tree.link(project, "alpha/fab")["success"]
-    refused = tree.link(project, "global/tools")
+    refused = tree.link(project, "simplex_mind/tools")
     assert refused["success"] is False
-    assert "scope is alpha" in refused["error"] and "scope global" in refused["error"]
-    assert tree.link(shared, "alpha/fab")["success"]
-    assert tree.link(shared, "global/tools")["success"]
+    assert "scope is alpha" in refused["error"] and "scope simplex_mind" in refused["error"]
+    # no scope links anywhere any more (SIMP-D1-180): the old global exception is gone
+    for entry, path in ((brain, "alpha/fab"), (you, "alpha/fab"), (you, "simplex_mind/tools")):
+        refused = tree.link(entry, path)
+        assert refused["success"] is False
+        assert refused["error"].endswith("a memory links under its own scope's nodes only")
+    assert tree.link(brain, "simplex_mind/tools")["success"]
+    assert tree.link(you, "you/habits")["success"]
 
 
 def test_link_refuses_inactive_and_missing_entries(tree):
@@ -361,20 +368,22 @@ def test_nearest_nodes_by_keyword_share(tree):
         ("alpha/fab", 0.667), ("alpha/jig", 0.667)]
 
 
-def test_nearest_nodes_of_a_project_memory_leave_out_global_nodes(tree):
-    # a project memory may not link under a global node (R8), so none is suggested
+def test_nearest_nodes_of_a_project_memory_leave_out_brain_nodes(tree):
+    # a project memory may not link under a simplex_mind node (R8), so none is suggested
     tree.add_node("alpha/fab", description="bracket tolerances")
-    tree.add_node("global/tools", description="bracket tolerances")
+    tree.add_node("simplex_mind/tools", description="bracket tolerances")
     assert tree.nearest_nodes("bracket tolerances", "alpha") == [("alpha/fab", 1.0)]
 
 
-def test_nearest_nodes_of_a_global_memory_add_the_active_project(tree, on_branch):
+def test_nearest_nodes_of_a_brain_memory_stay_in_its_scope_on_a_project_branch(tree, on_branch):
+    """The old global memory got the active project's nodes too; simplex_mind and you do not (SIMP-D1-180)."""
     tree.add_node("alpha/fab", description="bracket tolerances")
-    tree.add_node("global/tools", description="bracket tolerances")
+    tree.add_node("simplex_mind/tools", description="bracket tolerances")
     on_branch("alpha-branch")
-    assert tree.nearest_nodes("bracket tolerances", "global") == [("alpha/fab", 1.0), ("global/tools", 1.0)]
+    assert tree.nearest_nodes("bracket tolerances", "simplex_mind") == [("simplex_mind/tools", 1.0)]
+    assert tree.nearest_nodes("bracket tolerances", "you") == []
     on_branch("develop")
-    assert tree.nearest_nodes("bracket tolerances", "global") == [("global/tools", 1.0)]
+    assert tree.nearest_nodes("bracket tolerances", "simplex_mind") == [("simplex_mind/tools", 1.0)]
 
 
 def test_nearest_nodes_below_the_floor_are_left_out(tree):
@@ -394,15 +403,16 @@ def test_nearest_nodes_by_cosine_when_embeddings_exist(tree, monkeypatch):
     assert near[0][0] == "alpha/weld" and near[0][1] > 0.9
 
 
-def test_get_tree_defaults_to_current_scope_and_global(tree, on_branch):
+def test_get_tree_defaults_to_current_scope_and_you(tree, on_branch):
     on_branch("alpha-branch")
     tree.add_node("alpha/fab")
-    tree.add_node("global/tools")
+    tree.add_node("simplex_mind/tools")
+    tree.add_node("you/habits")
     result = tree.get_tree()
-    assert [r["path"] for r in result["roots"]] == ["alpha", "global"]
+    assert [r["path"] for r in result["roots"]] == ["alpha", "you"]
     assert result["roots"][0]["children"][0]["path"] == "alpha/fab"
     on_branch("develop")
-    assert [r["path"] for r in tree.get_tree()["roots"]] == ["global"]
+    assert [r["path"] for r in tree.get_tree()["roots"]] == ["simplex_mind", "you"]
 
 
 # --- CLI --------------------------------------------------------------------
@@ -426,19 +436,37 @@ def test_cli_add_link_show_members(tree, capsys):
     assert out.strip() == 'OK node alpha/what-is-made added ("what is made", 5 keywords, embedding unavailable)'
     eid = _entry(tree.db, "The bracket jig for the frame is already welded and painted, see drawing rev C")
     rc, out, _ = _cli(capsys, "link", str(eid), "alpha/what-is-made")
-    assert out.strip() == f"OK memory #{eid} linked under alpha/what-is-made"
+    assert out.strip() == f"OK memory {eid} linked under alpha/what-is-made"
     rc, out, _ = _cli(capsys, "link", str(eid), "alpha/what-is-made")
-    assert out.strip() == f"OK memory #{eid} already under alpha/what-is-made"
+    assert out.strip() == f"OK memory {eid} already under alpha/what-is-made"
     k = len(tree.keywords("alpha/what-is-made")["keywords"])
     rc, out, _ = _cli(capsys, "show", "alpha", "--members")
     assert out.splitlines() == [
         'alpha  "alpha"  0 memories  1 keywords',
         f'  alpha/what-is-made  "what is made"  1 memories  {k} keywords',
-        f"      #{eid} [fact, importance 5] The bracket jig for the frame is already welded and painted, see drawi",
+        f"      {eid} [fact, importance 5] The bracket jig for the frame is already welded and painted, see drawi",
         "2 node(s), 1 memory link(s)",
     ]
     rc, out, _ = _cli(capsys, "unlink", str(eid), "alpha/what-is-made")
-    assert out.strip() == f"OK memory #{eid} unlinked from alpha/what-is-made"
+    assert out.strip() == f"OK memory {eid} unlinked from alpha/what-is-made"
+
+
+def test_cli_link_and_unlink_take_an_id_from_before_v7(tree, capsys):
+    """An old integer id (its #N form too) still names the memory; the output
+    shows the stored text id (SIMP-D1-180)."""
+    tree.add_node("alpha/what-is-made", description="brackets and jigs already built")
+    eid = _entry(tree.db, "The bracket jig for the frame is already welded and painted, see drawing rev C")
+    con = tree.db.get_connection()
+    con.execute("UPDATE memory_entries SET old_id = 471 WHERE id = ?", (eid,))
+    con.commit()
+    con.close()
+    rc, out, _ = _cli(capsys, "link", "471", "alpha/what-is-made")
+    assert rc == 0 and out.strip() == f"OK memory {eid} linked under alpha/what-is-made"
+    assert tree.links_of(471) == ["alpha/what-is-made"]
+    rc, out, _ = _cli(capsys, "unlink", "#471", "alpha/what-is-made")
+    assert rc == 0 and out.strip() == f"OK memory {eid} unlinked from alpha/what-is-made"
+    rc, out, _ = _cli(capsys, "link", "472", "alpha/what-is-made")
+    assert rc == 1 and out.strip() == "ERROR memory entry 472 not found"
 
 
 def test_cli_move_merge_keywords(tree, capsys):
@@ -597,23 +625,148 @@ def test_update_is_active_rebuilds(tree):
 
 
 def test_scope_change_that_breaks_the_scope_rule_is_refused(tree):
-    """F7: a project entry may only sit under its own scope; a global one anywhere."""
+    """F7: an entry may only sit under its own scope's nodes (no global exception since SIMP-D1-180)."""
     tree.add_node("alpha/fab")
-    tree.add_node("global/tools")
+    tree.add_node("simplex_mind/tools")
     project = _entry(tree.db, "anodized bracket tolerances", scope="alpha")
     tree.link(project, "alpha/fab")
     r = tree.db.update_entry(project, scope="beta", importance=9)
     assert r["success"] is False and "alpha/fab" in r["error"]
     row = _rows(tree.db, "SELECT scope, importance FROM memory_entries WHERE id = ?", (project,))[0]
     assert row == {"scope": "alpha", "importance": 5}   # nothing changed
-    shared = _entry(tree.db, "global bench clamp jaws", scope="global")
-    tree.link(shared, "global/tools")
+    shared = _entry(tree.db, "brain bench clamp jaws", scope="simplex_mind")
+    tree.link(shared, "simplex_mind/tools")
     refused = tree.db.update_entry(shared, scope="alpha")
-    assert refused["success"] is False and "global/tools" in refused["error"]
-    assert tree.db.update_entry(project, scope="global")["success"]   # widening is always allowed
-    assert tree.db.update_entry(project, scope="alpha")["success"]    # back: only alpha nodes hold it
+    assert refused["success"] is False and "simplex_mind/tools" in refused["error"]
+    for wider in ("you", "global"):   # no widening exception (SIMP-D1-180); 'global' is stored as simplex_mind
+        refused = tree.db.update_entry(project, scope=wider)
+        assert refused["success"] is False and "alpha/fab" in refused["error"]
+    assert tree.db.update_entry(project, scope="alpha")["success"]    # the same scope: its nodes still hold it
 
 
 def test_scope_change_of_an_unlinked_entry_is_allowed(tree):
     eid = _entry(tree.db, "anodized bracket tolerances", scope="alpha")
     assert tree.db.update_entry(eid, scope="beta")["success"]
+
+
+# --- automatic filing (SIMP-D1-147) -----------------------------------------
+
+def _links(db, entry_id):
+    return _rows(db, "SELECT n.path, l.source FROM memory_node_links l JOIN memory_nodes n ON n.id = l.node_id "
+                     "WHERE l.entry_id = ? ORDER BY n.path", (entry_id,))
+
+
+def test_file_auto_links_under_the_best_node_with_source_write(tree):
+    tree.add_node("alpha/fab", description="bracket tolerances and welding jigs")
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    eid = _entry(tree.db, "bracket tolerances for the frame jig")
+    assert tree.file_auto(eid, "bracket tolerances for the frame jig", "alpha") == {
+        "path": "alpha/fab", "score": 0.75}
+    assert _links(tree.db, eid) == [{"path": "alpha/fab", "source": "write"}]
+
+
+def test_file_auto_below_the_floor_adds_and_reuses_the_unsorted_node(tree):
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    assert _node(tree.db, "alpha/unsorted") is None
+    first = _entry(tree.db, "bracket tolerances for the frame jig")
+    assert tree.file_auto(first, "bracket tolerances for the frame jig", "alpha") == {
+        "path": "alpha/unsorted", "score": None}
+    node = _node(tree.db, "alpha/unsorted")
+    assert node["is_active"] == 1 and node["parent_path"] == "alpha"
+    assert node["description"] == tree.UNSORTED_DESCRIPTION
+    second = _entry(tree.db, "anodized hinge pins")
+    assert tree.file_auto(second, "anodized hinge pins", "alpha") == {"path": "alpha/unsorted", "score": None}
+    assert _node(tree.db, "alpha/unsorted")["id"] == node["id"]
+    assert len(_rows(tree.db, "SELECT id FROM memory_nodes WHERE path = 'alpha/unsorted'")) == 1
+    assert _links(tree.db, first) == _links(tree.db, second) == [{"path": "alpha/unsorted", "source": "write"}]
+
+
+def test_file_auto_on_an_empty_tree_links_nothing(tree):
+    eid = _entry(tree.db, "bracket tolerances")
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") is None
+    conn = tree.db.get_connection()
+    try:
+        tree._ensure_root(conn, "alpha")    # a scope root alone is not a built tree
+        conn.commit()
+    finally:
+        conn.close()
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") is None
+    assert _links(tree.db, eid) == []
+    assert _node(tree.db, "alpha/unsorted") is None
+
+
+def test_file_auto_of_a_project_memory_uses_only_its_own_scope(tree):
+    # simplex_mind/tools would score 1.0, but an alpha memory may not link under it (R8)
+    tree.add_node("simplex_mind/tools", description="bracket tolerances")
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    eid = _entry(tree.db, "bracket tolerances")
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") == {"path": "alpha/unsorted", "score": None}
+    assert _links(tree.db, eid) == [{"path": "alpha/unsorted", "source": "write"}]
+
+
+def test_file_auto_files_a_scope_with_no_node_on_a_built_tree(tree):
+    """SIMP-D1-147: built is machine-wide; a project with no node yet (registered
+    after the first build) gets its root and <scope>/unsorted."""
+    tree.add_node("simplex_mind/tools", description="bracket tolerances")
+    assert _node(tree.db, "alpha") is None
+    eid = _entry(tree.db, "bracket tolerances")
+    assert tree.file_auto(eid, "bracket tolerances", "alpha") == {"path": "alpha/unsorted", "score": None}
+    assert _node(tree.db, "alpha")["parent_path"] is None
+    assert _node(tree.db, "alpha/unsorted")["description"] == tree.UNSORTED_DESCRIPTION
+    assert _links(tree.db, eid) == [{"path": "alpha/unsorted", "source": "write"}]
+
+
+def test_file_auto_of_an_unregistered_scope_files_nothing_quietly(tree, capsys):
+    tree.add_node("simplex_mind/tools", description="bracket tolerances")
+    eid = _entry(tree.db, "bracket tolerances", scope="beta")
+    assert tree.file_auto(eid, "bracket tolerances", "beta") is None
+    assert capsys.readouterr().err == ""
+    assert _links(tree.db, eid) == [] and _node(tree.db, "beta") is None
+
+
+@pytest.mark.parametrize("case", ["missing-entry", "retired-entry", "link-raises", "unsorted-merged"])
+def test_file_auto_returns_none_and_never_raises_when_filing_fails(tree, monkeypatch, capsys, case):
+    tree.add_node("alpha/fab", description="bracket tolerances")
+    eid = _entry(tree.db, "bracket tolerances")
+    text = "bracket tolerances"
+    if case == "missing-entry":
+        eid = 9999
+    elif case == "retired-entry":
+        tree.db.retire_entry(eid, "stale")
+    elif case == "link-raises":
+        def boom(*a, **k):
+            raise RuntimeError("disk gone")
+        monkeypatch.setattr(tree, "link", boom)
+    else:
+        tree.add_node("alpha/unsorted")
+        assert tree.merge_node("alpha/unsorted", "alpha/fab")["success"]
+        text = "anodized hinge pins"
+    assert tree.file_auto(eid, text, "alpha") is None
+    assert f"WARN auto-filing {eid}" in capsys.readouterr().err
+    if case != "missing-entry":
+        assert _links(tree.db, eid) == []
+
+
+def test_file_auto_never_links_under_a_scope_root(tree):
+    # the root's keyword is the scope name: "alpha" scores 1.0 on root 'alpha', ranked first
+    tree.add_node("alpha/paint", description="paint booth humidity")
+    first = _entry(tree.db, "alpha alpha")
+    assert tree.nearest_nodes("alpha", "alpha")[0] == ("alpha", 1.0)   # nearest_nodes itself unchanged
+    assert tree.file_auto(first, "alpha", "alpha") == {"path": "alpha/unsorted", "score": None}
+    tree.add_node("alpha/fab", description="alpha brackets")
+    assert tree.nearest_nodes("alpha", "alpha")[:2] == [("alpha", 1.0), ("alpha/fab", 1.0)]
+    second = _entry(tree.db, "alpha alpha alpha")
+    assert tree.file_auto(second, "alpha", "alpha") == {"path": "alpha/fab", "score": 1.0}
+    assert _links(tree.db, first) == [{"path": "alpha/unsorted", "source": "write"}]
+    assert _links(tree.db, second) == [{"path": "alpha/fab", "source": "write"}]
+
+
+def test_file_auto_of_a_brain_memory_on_a_project_branch_skips_its_root_and_the_project(tree, on_branch):
+    # the old global memory ranked the active project's nodes too; simplex_mind ranks its own (SIMP-D1-180)
+    tree.add_node("simplex_mind/tools", description="alpha brain")
+    tree.add_node("alpha/fab", description="alpha brain")
+    on_branch("alpha-branch")
+    eid = _entry(tree.db, "alpha brain notes", scope="simplex_mind")
+    tree.link(_entry(tree.db, "alpha brain root member", scope="simplex_mind"), "simplex_mind")
+    assert [p for p, _ in tree.nearest_nodes("alpha brain", "simplex_mind")] == ["simplex_mind", "simplex_mind/tools"]
+    assert tree.file_auto(eid, "alpha brain", "simplex_mind") == {"path": "simplex_mind/tools", "score": 1.0}

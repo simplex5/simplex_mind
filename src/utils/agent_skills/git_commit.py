@@ -20,6 +20,13 @@ MEMORY.md / systems.md, any term of the local `private_names` list in
 database/config.json, and an added `[agent]` evidence line in a
 testing/**-manual-tests.md checklist (SIMP-D1-110: agent evidence goes to the
 runner's marks only). There is no override flag.
+
+File gate (SIMP-D2-233): `commit` also refuses a file the commit adds that
+nothing uses (file_sweep's reach: no hook, command, script, import or live doc
+reaches it) and no keep entry covers. When the scan itself fails it prints
+`[file-gate degraded: ...]` and the commit goes on; the repo-wide test in
+tests/test_file_sweep.py still catches the file in CI. The rules for the
+sweep, the keep entries and the archive: docs/rules/640-file-sweep.md.
 """
 
 import argparse
@@ -50,16 +57,22 @@ except ImportError:
 # Directories that are framework source
 FRAMEWORK_DIRS = [
     "src/",
-    "subconscious/",
     "tests/",
     ".github/",
     "scripts/",
     # The agent office page: source, images and the committed bundle (SIMP-D2-161).
     "office/",
-    # Agent/skill definitions are framework content (SIMP-D2-050); the rest of
-    # .claude/ (settings.local.json, scheduled_tasks.lock) stays unlisted.
+    # The browser dashboard (SIMP-D2-241): server, web app with its committed build, launcher,
+    # extension; its own .gitignore keeps data/ (token, marks, captures) and node_modules out.
+    "dashboard/",
+    # Agent/skill definitions are framework content (SIMP-D2-050, SIMP-D2-272); the rest of
+    # .claude/ (settings.local.json, scheduled_tasks.lock) and .agents/model_map.local.json stay unlisted.
     ".claude/agents/",
     ".claude/skills/",
+    ".agents/agents/",
+    ".agents/rules/",
+    ".hermes/skills/",
+    ".hermes/agents/",
     # Manual-test checklists (SIMP-D2-080): committed on develop, stripped
     # from master by `merge-master` — see cmd_merge_master.
     "testing/",
@@ -71,30 +84,34 @@ DEVELOP_ONLY_DIRS = ["testing"]
 # Individual root files that are framework source
 FRAMEWORK_FILES = [
     "CLAUDE.md",
-    "CLAUDE.md.ref",
     "AGENTS.md",
-    "AGENTS.md.ref",
-    "AGENT_PROTOCOL.md",
     "SETUP.md",
     "SETUP-WINDOWS.md",
     "HUMAN_INSTRUCTIONS.md",
     "PRIVACY.md",
     ".gitattributes",
     "requirements.txt",
-    "requirements.base.txt",
     "requirements-dev.txt",
     "pyproject.toml",
     ".claude/settings.json",
+    ".agents/model_map.json",
+    ".agents/skills.json",
+    ".agents/hooks.json",
+    ".hermes/model_map.json",
     ".gitignore",
     "README.md",
     "database/ARCHITECTURE.md",
     "database/memory/MEMORY.md",
     "database/memory/systems.md",
+    # the file sweep's folder rules and keep entries (SIMP-D2-233)
+    "database/file_keep.json",
+    # tracked file-role, consistency-rule, and file-chain config (SIMP-D1-325)
+    "docs/repo_consistency.yaml",
 ]
 
 
 # Files `simplex project use` generates (docs/project-layer-spec.md section 7):
-# git-ignored, never staged by this tool, refused by the commit guard. The five
+# git-ignored, never staged by this tool, refused by the commit guard. The ten
 # .gitignore patterns, with .gitignore's meaning (`.mcp.json` has no slash, so it
 # matches at any depth; `*` never crosses a `/`); _is_generated() matches them.
 # Not as `:(exclude)` pathspecs on `git add`: git rejects those when they name an
@@ -104,7 +121,12 @@ GENERATED_PATTERNS = [
     ".claude/settings.local.json",
     ".mcp.json",
     ".claude/agents/*--*.md",
+    ".agents/agents/*--*.md",
+    ".agents/model_map.local.json",
     ".claude/skills/*--*/",
+    ".hermes/agents/*--*.md",
+    ".hermes/skills/*--*/",
+    ".hermes/model_map.local.json",
     "database/generated.json",
 ]
 
@@ -151,10 +173,12 @@ def _git_add(paths: list[str]) -> None:
     if not paths:
         return
     before = set(_staged_generated())
-    res = _git("add", *paths, check=False)
+    # literal pathspecs: `--paths "notes[1].md"` must never stage a sibling notes1.md
+    specs = [f":(literal){p}" for p in paths]
+    res = _git("add", "--", *specs, check=False)
     if res.returncode != 0 and "index.lock" in (res.stderr or ""):
         time.sleep(ADD_RETRY_DELAY)
-        res = _git("add", *paths, check=False)
+        res = _git("add", "--", *specs, check=False)
     if res.returncode != 0:
         print(f"[git_commit] git add failed (exit {res.returncode}): "
               f"{(res.stderr or res.stdout).strip() or 'no message'}", file=sys.stderr)
@@ -162,6 +186,20 @@ def _git_add(paths: list[str]) -> None:
     swept = [p for p in _staged_generated() if p not in before]
     if swept:
         _unstage(swept)
+
+
+def _removal_staged(path: str) -> bool:
+    """True when `path` is gone from the working tree and from the index and its
+    removal is already staged (a `git rm`, as the archive mover runs): `git add`
+    would fail on it with "pathspec did not match" (SIMP-D2-233). Literal
+    pathspecs: a name holding `[1]` must not match a sibling."""
+    if (_PROJECT_ROOT / path).exists():
+        return False
+    if _git("--literal-pathspecs", "ls-files", "--", path, check=False).stdout.strip():
+        return False
+    res = _git("--literal-pathspecs", "diff", "--cached", "--name-only", "--diff-filter=D", "--", path,
+               check=False)
+    return bool(res.stdout.strip())
 
 
 def _staged_generated() -> list[str]:
@@ -219,20 +257,21 @@ def _collect_framework_paths() -> list[str]:
 
 def _is_generated(path: str) -> bool:
     """True when `path` (repo-relative, file or directory) matches one of the
-    five GENERATED_PATTERNS. Case-insensitive: on Windows and macOS a
+    ten GENERATED_PATTERNS. Case-insensitive: on Windows and macOS a
     differently cased spelling names the same file."""
     p = path.replace("\\", "/").lower()
     while p.startswith("./"):
         p = p[2:]
     p = p.rstrip("/")
     parts = p.split("/")
-    if p in (".claude/settings.local.json", "database/generated.json"):
+    if p in (".claude/settings.local.json", ".agents/model_map.local.json",
+             ".hermes/model_map.local.json", "database/generated.json"):
         return True
     if parts[-1] == ".mcp.json":
         return True
-    if len(parts) == 3 and parts[:2] == [".claude", "agents"]:
+    if len(parts) == 3 and parts[:2] in ([".claude", "agents"], [".agents", "agents"], [".hermes", "agents"]):
         return fnmatchcase(parts[2], "*--*.md")
-    if len(parts) >= 3 and parts[:2] == [".claude", "skills"]:
+    if len(parts) >= 3 and parts[:2] in ([".claude", "skills"], [".hermes", "skills"]):
         return fnmatchcase(parts[2], "*--*")
     return False
 
@@ -347,6 +386,127 @@ def _staged_paths() -> list[str]:
     res = _git("-c", "core.quotePath=false", "diff", "--cached", "--name-only",
                "--diff-filter=ACMRT", "-z", check=False)
     return [p for p in (res.stdout or "").split("\0") if p]
+
+
+def _staged_added() -> list[str]:
+    """Paths the staged change adds. No rename detection: a file moved to a new
+    path is an added path there, and the gate asks about it."""
+    res = _git("-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--no-renames",
+               "--diff-filter=A", "-z", check=False)
+    return [p for p in (res.stdout or "").split("\0") if p]
+
+
+# The file gate's two ways out, printed under its REFUSED lines (SIMP-D2-233).
+FILE_GATE_EXITS = (
+    "A file the commit adds must be used or kept. Either add a keep entry: `simplex files resolve "
+    "<ID> --keep \"<reason>\" --until <date>` after `simplex files sweep`, or an entry with a path, a "
+    "reason and a review_by date in database/file_keep.json; or make something use it: link it from a "
+    "live doc, import it, or name it from a hook, command or script."
+)
+
+
+def _file_gate(added: list[str]) -> list[str]:
+    """The REFUSED lines for the added paths nothing reaches and no keep entry
+    covers (file_sweep.unreached_among); empty = allowed. Only the rules in
+    file_sweep.BLOCKING_RULES refuse (unreached, doc-only, test-only); an expired
+    keep is the weekly sweep's matter, never a refusal. When the scan raises, prints
+    `[file-gate degraded: ...]` and allows: the repo-wide test still catches
+    the file in CI. Staged paths only: an untracked name is never printed."""
+    if not added:
+        return []
+    try:
+        try:
+            from . import file_sweep
+        except ImportError:
+            import file_sweep
+        cands = file_sweep.unreached_among(_PROJECT_ROOT, added)
+    except Exception as e:  # fail open: the gate never blocks on its own failure
+        print(f"[file-gate degraded: {type(e).__name__}: {e}]")
+        return []
+    return [f"REFUSED {c.path}: {c.rule} - {c.why}" for c in cands if c.rule in file_sweep.BLOCKING_RULES]
+
+
+def _consistency_warnings(
+    staged_paths: list[str],
+    added_lines: list[tuple[str, int, str]],
+) -> list[str]:
+    """Non-blocking WARN lines for missed file chains and consistency-rule hits on
+    staged changes (SIMP-D1-325, SIMP-M-D1-408). Never blocks a commit; fails open on error."""
+    if not (_PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return []
+    try:
+        try:
+            from . import repo_consistency
+        except ImportError:
+            import repo_consistency
+        found = repo_consistency.check_staged(_PROJECT_ROOT, staged_paths, added_lines)
+    except Exception as e:  # fail open: warnings never block commits
+        print(f"[git_commit] [consistency-warn degraded: {type(e).__name__}: {e}]")
+        return []
+    lines: list[str] = []
+    for ch in found.get("chains") or []:
+        matched = ", ".join(ch["matched"])
+        missing = ", ".join(ch["missing"])
+        lines.append(f"WARN chain ({ch['id']}): {matched} changed without partner(s): {missing}")
+    for hit in found.get("rule_hits") or []:
+        lines.append(
+            f"WARN consistency ({hit['rule_id']}, {hit['severity']}): "
+            f"{hit['path']}:{hit['line']} - {hit['description']}"
+        )
+    return lines
+
+
+def _file_index_warnings(staged_paths: list[str]) -> list[str]:
+    """Non-blocking WARN tag-audit hints from `database/file_index.db` for staged
+    files sharing critical tags with other tracked files (SIMP-D1-326). Never
+    blocks a commit; fails open on error."""
+    if not staged_paths or not (_PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return []
+    try:
+        try:
+            from . import file_index
+        except ImportError:
+            import file_index
+        related = file_index.related_files_for_paths(_PROJECT_ROOT, staged_paths, max_per_tag=15)
+    except Exception as e:  # fail open: warnings never block commits
+        print(f"[git_commit] [file-index-warn degraded: {type(e).__name__}: {e}]")
+        return []
+    shared_by_tag = (related.get("shared_by_tag") or {}) if isinstance(related, dict) else {}
+    if not shared_by_tag:
+        return []
+    sorted_tags = sorted(
+        ((tag, peers) for tag, peers in shared_by_tag.items() if peers),
+        key=lambda item: (len(item[1]), item[0]),
+    )
+    if not sorted_tags:
+        return []
+    lines: list[str] = []
+    for tag, peers in sorted_tags[:5]:
+        count_str = f"{len(peers)}+" if len(peers) >= 15 else str(len(peers))
+        sample = ", ".join(peers[:3])
+        lines.append(
+            f"WARN tag-audit ({tag}): {count_str} related file(s) (e.g. {sample}) "
+            f"— inspect: simplex files query --tag {tag}"
+        )
+    if len(sorted_tags) > 5:
+        rest = ", ".join(t for t, _ in sorted_tags[5:])
+        lines.append(f"WARN tag-audit: +{len(sorted_tags) - 5} more shared tag(s): {rest}")
+    return lines
+
+
+def _refresh_file_index() -> None:
+    """Post-commit incremental refresh of `database/file_index.db` (SIMP-D1-326).
+    Fails open so a commit that already succeeded never fails."""
+    if not (_PROJECT_ROOT / "docs" / "repo_consistency.yaml").is_file():
+        return
+    try:
+        try:
+            from . import file_index
+        except ImportError:
+            import file_index
+        file_index.sync_index(_PROJECT_ROOT)
+    except Exception as e:  # fail open: commit already succeeded
+        print(f"[git_commit] [file-index-sync degraded: {type(e).__name__}: {e}]")
 
 
 def _staged_added_lines() -> list[tuple[str, int, str]]:
@@ -481,23 +641,29 @@ def cmd_commit(args: argparse.Namespace) -> None:
         print("[git_commit] Error: -m message required", file=sys.stderr)
         sys.exit(1)
 
+    removed = []
     if args.paths:
         # Stage only specified paths; never a generated one (SIMP-D1-120)
         paths = []
         for p in args.paths:
             if _is_generated(p):
                 print(f"[git_commit] Skipping {p}: generated by simplex project use, never committed")
+            elif _removal_staged(p):
+                # git rm already staged it (the archive mover does); git add would fail on it
+                print(f"[git_commit] {p}: removal already staged")
+                removed.append(p)
             else:
                 paths.append(p)
     else:
         # Stage all framework paths
         paths = _collect_framework_paths()
 
-    if not paths:
+    if not paths and not removed:
         print("[git_commit] No files to stage", file=sys.stderr)
         sys.exit(1)
 
-    _git_add(paths)
+    if paths:
+        _git_add(paths)
 
     # Show exactly what is being committed — blanket framework staging has
     # silently swept in unrelated files and silently missed unlisted ones before
@@ -530,19 +696,34 @@ def cmd_commit(args: argparse.Namespace) -> None:
     # staged, so the user can unstage the path or reword the line. With nothing
     # staged there is nothing to guard: git's clean-tree message below stands.
     refused = _commit_guard(args.message) if staged_out else []
-    if refused:
-        for line in refused:
+    # File gate (SIMP-D2-233): only what this commit adds; a removal-only commit is never scanned.
+    unused = _file_gate(_staged_added()) if staged_out else []
+    if refused or unused:
+        for line in refused + unused:
             print(f"[git_commit] {line}", file=sys.stderr)
-        print("[git_commit] Nothing committed; the index is left as staged. Unstage the path "
-              "(git restore --staged <path>) or reword the line, then commit again. "
-              "No flag overrides this guard.", file=sys.stderr)
+        if refused:
+            print("[git_commit] Nothing committed; the index is left as staged. Unstage the path "
+                  "(git restore --staged <path>) or reword the line, then commit again. "
+                  "No flag overrides this guard.", file=sys.stderr)
+        if unused:
+            lead = "" if refused else "Nothing committed; the index is left as staged. "
+            print(f"[git_commit] {lead}{FILE_GATE_EXITS}", file=sys.stderr)
         sys.exit(1)
+
+    # Repo consistency & file-index tag warnings (SIMP-D1-325, SIMP-D1-326): warn only, never block.
+    if staged_out:
+        staged_paths = _staged_paths()
+        for warn_line in _consistency_warnings(staged_paths, _staged_added_lines()):
+            print(f"[git_commit] {warn_line}")
+        for warn_line in _file_index_warnings(staged_paths):
+            print(f"[git_commit] {warn_line}")
 
     result = _git("commit", "-m", args.message, check=False)
     if result.returncode == 0:
         # Extract short summary from git output
         first_line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
         print(f"[git_commit] Committed: {first_line}")
+        _refresh_file_index()
     else:
         msg = result.stdout.strip() or result.stderr.strip()
         if "nothing to commit" in msg or "nothing added to commit" in msg:

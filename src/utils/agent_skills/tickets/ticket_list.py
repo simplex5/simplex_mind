@@ -18,6 +18,8 @@ Usage:
     python src/utils/agent_skills/tickets/ticket_list.py --type consideration --subject placeholder-mobs
     python src/utils/agent_skills/tickets/ticket_list.py --subject mob-combat   # one group ("none" = ungrouped)
     python src/utils/agent_skills/tickets/ticket_list.py --epic PROJ-009        # tied to one epic ("none" = untied)
+    python src/utils/agent_skills/tickets/ticket_list.py --size M               # one size track (SIMP-D1-200)
+    python src/utils/agent_skills/tickets/ticket_list.py --fast --all           # fast builds still unchecked (SIMP-D1-208)
     python src/utils/agent_skills/tickets/ticket_list.py --group-by subject     # or: --group-by epic
     python src/utils/agent_skills/tickets/ticket_list.py --epics                # one row per epic
 
@@ -34,6 +36,8 @@ Output:
     A truncation banner is printed as the FIRST line whenever the limit cut rows off.
     With --query, titles print unclipped and tickets whose match lives only in the
     description get a context line between the table and the count line.
+    The Sz column ends in `/F` (`F` alone when unsized) on a ticket carrying a
+    fast mark: code built fast and never checked (SIMP-D1-208).
     The Find column is open/total findings. A ticket whose status looks closed
     (parked, done, wont_fix, merged) while a finding on it is still open is
     never hidden: its Find cell ends in `!`, and every listing ends with an
@@ -48,7 +52,7 @@ import json
 import sys
 
 from ticket_db import (list_tickets, list_tickets_all, group_tickets, epic_summary,
-                       LIST_STATUSES, VALID_STATUSES, VALID_TYPES, VALID_PRIORITIES)
+                       LIST_STATUSES, VALID_STATUSES, VALID_TYPES, VALID_PRIORITIES, VALID_SIZES)
 
 ORDER_TEXT = "critical > high > medium > low, oldest first"
 # A row under one of these reads as finished or handed over; an open finding there is flagged.
@@ -61,8 +65,8 @@ def format_table(tickets: list, clip_titles: bool = True) -> str:
     if not tickets:
         return "(no tickets)"
 
-    headers = ['ID', 'Type', 'Status', 'Priority', 'Origin', 'UF', 'Find', 'Subject', 'Project',
-               'Title']
+    headers = ['ID', 'Type', 'Status', 'Priority', 'Origin', 'UF', 'Sz', 'Find', 'Subject',
+               'Project', 'Title']
     col_widths = [len(h) for h in headers]
 
     rows = []
@@ -87,6 +91,8 @@ def format_table(tickets: list, clip_titles: bool = True) -> str:
             # legacy rows have NULL.
             t.get('origin') or '',
             '*' if t.get('user_facing') else '',  # user-facing: closes on the user's checklist (SIMP-D2-080)
+            # size track S/M/L (SIMP-D1-200); /F = a fast build, unchecked (SIMP-D1-208)
+            '/'.join(x for x in (t.get('size'), 'F' if t.get('fast_base') else None) if x),
             find,
             t.get('subject') or '',
             t.get('project', ''),
@@ -219,6 +225,11 @@ def main():
                         help='Only tickets in this subject group (slug); "none" = ungrouped')
     parser.add_argument('--epic', default=None,
                         help='Only tickets tied to this epic (ticket ID); "none" = tied to no epic')
+    parser.add_argument('--size', default=None, type=str.upper, choices=VALID_SIZES,
+                        help='Only tickets of this size track (S, M or L; SIMP-D1-200)')
+    parser.add_argument('--fast', action='store_true',
+                        help='Only tickets carrying a fast mark: built fast, never checked '
+                             '(SIMP-D1-208)')
     parser.add_argument('--include-merged', action='store_true', dest='include_merged',
                         help='With --all, also list merged tickets')
     parser.add_argument('--group-by', choices=['subject', 'epic'], default=None, dest='group_by',
@@ -259,7 +270,8 @@ def main():
     if args.next_n is not None:
         limit, ticket_type = args.next_n, args.ticket_type or 'bug'
     filters = dict(ticket_type=ticket_type, project=args.project, priority=args.priority,
-                   query=args.query, subject=args.subject, epic=args.epic)
+                   query=args.query, subject=args.subject, epic=args.epic, size=args.size,
+                   fast=args.fast)
 
     if args.group_by:
         result = group_tickets(args.group_by, status=args.status, show_all=show_all,

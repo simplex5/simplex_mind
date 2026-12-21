@@ -32,7 +32,7 @@ import hashlib
 import json
 import glob
 import os
-import sqlite3
+import re
 import sys
 import time
 import argparse
@@ -48,11 +48,11 @@ from conversation_db import get_connection, upsert_session, insert_message, inse
 
 # Root of the simplex_mind repo (four levels up from this file)
 try:
-    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from .._common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder
+    from _common import REPO_ROOT as _REPO_ROOT, claude_project_folder, connect_db
 
 
 _IS_WINDOWS = os.name == 'nt'
@@ -245,6 +245,10 @@ def _load_source_dirs_from_config() -> list[Path]:
                 "projects.yaml unreadable (%s) — ingesting simplex_mind transcripts ONLY; "
                 "other projects' conversations are NOT being captured", e)
 
+    agy_dir = _antigravity_brain_dir()
+    if _is_antigravity_brain_dir(agy_dir) and agy_dir not in dirs:
+        dirs.append(agy_dir)
+
     return dirs
 
 
@@ -265,12 +269,15 @@ def _discover_source_dirs(scan_all: bool = False, extra_dirs: list = None) -> li
     dirs = []
 
     if scan_all:
-        # Scan all ~/.claude/projects/*/
+        # Scan all ~/.claude/projects/*/ plus Antigravity CLI brain dir
         base = Path.home() / ".claude" / "projects"
         if base.is_dir():
             for d in sorted(base.iterdir()):
                 if d.is_dir() and any(d.glob("*.jsonl")):
                     dirs.append(d)
+        agy_dir = _antigravity_brain_dir()
+        if _is_antigravity_brain_dir(agy_dir) and agy_dir not in dirs:
+            dirs.append(agy_dir)
     else:
         dirs = [d for d in _default_source_dirs() if d.is_dir()]
 
@@ -433,6 +440,293 @@ def _usage_row(obj: dict):
     }
 
 
+_AGY_RECORD_TYPES = frozenset(('USER_INPUT', 'PLANNER_RESPONSE', 'GENERIC', 'SYSTEM_MESSAGE'))
+_AGY_USER_REQ_RE = re.compile(r'<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>', re.DOTALL)
+_AGY_SENDER_RE = re.compile(r'\bsender=([0-9a-fA-F-]{8,})\b')
+_AGY_TITLE_RE = re.compile(r'title:\s*"((?:\\.|[^"\\])*)"')
+_AGY_TIMESTAMP_PREFIX_RE = re.compile(r'^(?:Created At: [^\n]*\n)?(?:Completed At: [^\n]*\n)?')
+_AGY_ARG_MAP = {
+    'CommandLine': 'command',
+    'Path': 'file_path',
+    'Prompt': 'prompt',
+    'Query': 'query',
+    'Pattern': 'pattern',
+    'Description': 'description',
+    'toolSummary': 'description',
+    'Message': 'message',
+    'Recipient': 'recipient',
+    'TypeName': 'subagent_type',
+    'Role': 'summary',
+    'Url': 'url',
+}
+
+
+def _antigravity_brain_dir() -> Path:
+    """Antigravity CLI per-conversation brain root (~/.gemini/antigravity-cli/brain)."""
+    return Path.home() / ".gemini" / "antigravity-cli" / "brain"
+
+
+def _antigravity_annotations_dir() -> Path:
+    """Antigravity CLI conversation title annotations (~/.gemini/antigravity-cli/annotations)."""
+    return Path.home() / ".gemini" / "antigravity-cli" / "annotations"
+
+
+def _antigravity_pick_transcript(conv_dir: Path):
+    """Prefer transcript_full.jsonl (untruncated assistant text) over transcript.jsonl."""
+    logs = conv_dir / ".system_generated" / "logs"
+    for name in ("transcript_full.jsonl", "transcript.jsonl"):
+        cand = logs / name
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _is_antigravity_brain_dir(path: Path) -> bool:
+    """True when `path` holds Antigravity <conversation-id>/.system_generated/logs/transcript*.jsonl."""
+    if not path.is_dir():
+        return False
+    try:
+        for child in path.iterdir():
+            if child.is_dir() and _antigravity_pick_transcript(child) is not None:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _antigravity_session_id(filepath: str) -> str:
+    """Conversation UUID from <brain>/<uuid>/.system_generated/logs/transcript*.jsonl, else stem."""
+    p = Path(filepath)
+    if p.parent.name == "logs" and p.parent.parent.name == ".system_generated":
+        return p.parent.parent.parent.name
+    return p.stem
+
+
+def _antigravity_title(session_id: str, annotations_dir: Path = None):
+    """Read title:"..." from Antigravity's annotations/<id>.pbtxt, or None."""
+    ann = (annotations_dir or _antigravity_annotations_dir()) / f"{session_id}.pbtxt"
+    try:
+        raw = ann.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = _AGY_TITLE_RE.search(raw)
+    if not m:
+        return None
+    try:
+        title = json.loads(f'"{m.group(1)}"').strip()
+    except json.JSONDecodeError:
+        title = m.group(1).strip()
+    return title or None
+
+
+def _is_antigravity_record(obj) -> bool:
+    return isinstance(obj, dict) and 'step_index' in obj and obj.get('type') in _AGY_RECORD_TYPES
+
+
+def _antigravity_subagent_header(filepath: str):
+    """(parent_session_id, content) when step 0 is an Antigravity subagent SYSTEM_MESSAGE, else None."""
+    try:
+        with open(filepath, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if not (_is_antigravity_record(obj) and obj.get('type') == 'SYSTEM_MESSAGE'):
+                    return None
+                content = obj.get('content') or ''
+                m = _AGY_SENDER_RE.search(content)
+                return (m.group(1), content) if m else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _antigravity_transcript_files(brain_dir: Path = None) -> tuple:
+    """(main_paths, subagent_paths) under an Antigravity brain directory."""
+    root = brain_dir or _antigravity_brain_dir()
+    main_files, sub_files = [], []
+    if not root.is_dir():
+        return main_files, sub_files
+    try:
+        children = sorted(root.iterdir())
+    except OSError:
+        return main_files, sub_files
+    for child in children:
+        if not child.is_dir():
+            continue
+        t = _antigravity_pick_transcript(child)
+        if t is None:
+            continue
+        if _antigravity_subagent_header(str(t)) is not None:
+            sub_files.append(t)
+        else:
+            main_files.append(t)
+    return main_files, sub_files
+
+
+def _unwrap_agy_arg(val) -> str:
+    """Antigravity tool_calls args store string values as JSON string literals."""
+    if isinstance(val, str):
+        s = val.strip()
+        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+            try:
+                decoded = json.loads(s)
+                if isinstance(decoded, str):
+                    return decoded
+            except json.JSONDecodeError:
+                pass
+        return val
+    return str(val)
+
+
+def _extract_antigravity_user_text(content: str) -> str:
+    text = content or ''
+    m = _AGY_USER_REQ_RE.search(text)
+    return m.group(1).strip() if m else text.strip()
+
+
+def _antigravity_usage_row(obj: dict, session_id: str, step_tag: str):
+    """Token-usage row from an Antigravity PLANNER_RESPONSE record, or None."""
+    if obj.get('type') != 'PLANNER_RESPONSE':
+        return None
+    ts = _text_or_none(obj.get('created_at'))
+    if not ts:
+        return None
+    model = _text_or_none(obj.get('model'))
+    inp = _count(obj.get('input_tokens'))
+    out = _count(obj.get('output_tokens'))
+    cache_read = _count(obj.get('cache_read_tokens'))
+    if not model and not (inp or out or cache_read):
+        return None
+    uid = f"{session_id}#{step_tag}"
+    return {
+        'uuid': uid,
+        'timestamp': ts,
+        'model': model,
+        'message_id': uid,
+        'input_tokens': inp,
+        'output_tokens': out,
+        'cache_creation_tokens': 0,
+        'cache_read_tokens': cache_read,
+    }
+
+
+def _extract_antigravity_tool_use_row(tc: dict) -> str:
+    name = str(tc.get('name') or 'unknown')
+    raw_args = tc.get('args') or {}
+    norm = {}
+    if isinstance(raw_args, dict):
+        for k, v in raw_args.items():
+            mapped = _AGY_ARG_MAP.get(k, k)
+            if mapped not in norm:
+                norm[mapped] = _unwrap_agy_arg(v)
+    parts = []
+    shown = set()
+    for key in TOOL_INPUT_KEYS:
+        val = norm.get(key)
+        if val and str(val) not in shown:
+            shown.add(str(val))
+            parts.append(f"{key}: {_clip(str(val), TOOL_USE_CHARS)}")
+    body = ' | '.join(parts) if parts else _clip(json.dumps(norm, default=str), TOOL_USE_CHARS)
+    return _clip(f"[tool_use: {name}] {body}", TOOL_USE_CHARS)
+
+
+def _parse_antigravity_chunk(filepath: str, chunk: str) -> tuple:
+    """Parse an Antigravity CLI transcript chunk into the same sessions dict as parse_jsonl_file."""
+    session_id = _antigravity_session_id(filepath)
+    p = Path(filepath)
+    is_brain_layout = p.parent.name == "logs" and p.parent.parent.name == ".system_generated"
+    source_file = f"antigravity/{session_id}/{p.name}" if is_brain_layout else p.name
+    sdata = {
+        'slug': _antigravity_title(session_id),
+        'source_file': source_file,
+        'git_branch': None,
+        'messages': [],
+        'usage': [],
+    }
+    pending_tools: list = []
+    lines_read = 0
+    for line in _records(chunk):
+        lines_read += 1
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not _is_antigravity_record(obj):
+            continue
+        rec_type = obj.get('type')
+        step_idx = obj.get('step_index')
+        step_tag = f"step-{step_idx}" if isinstance(step_idx, int) else f"line-{lines_read}"
+        uid = f"{session_id}#{step_tag}"
+        ts = _text_or_none(obj.get('created_at')) or ''
+
+        if rec_type == 'USER_INPUT':
+            text = _extract_antigravity_user_text(obj.get('content', ''))
+            if text:
+                sdata['messages'].append({
+                    'uuid': uid,
+                    'parent_uuid': None,
+                    'role': 'user',
+                    'content': text,
+                    'timestamp': ts,
+                    'git_branch': None,
+                    'kind': 'text',
+                })
+        elif rec_type == 'PLANNER_RESPONSE':
+            urow = _antigravity_usage_row(obj, session_id, step_tag)
+            if urow is not None:
+                sdata['usage'].append(urow)
+            text = obj.get('content')
+            if isinstance(text, str) and text.strip():
+                sdata['messages'].append({
+                    'uuid': uid,
+                    'parent_uuid': None,
+                    'role': 'assistant',
+                    'content': text,
+                    'timestamp': ts,
+                    'git_branch': None,
+                    'kind': 'text',
+                })
+            tcs = obj.get('tool_calls')
+            if isinstance(tcs, list):
+                for i, tc in enumerate(tcs):
+                    if not isinstance(tc, dict):
+                        continue
+                    pending_tools.append(str(tc.get('name') or 'unknown'))
+                    sdata['messages'].append({
+                        'uuid': f"{uid}#tc-{i}",
+                        'parent_uuid': uid,
+                        'role': 'assistant',
+                        'content': _extract_antigravity_tool_use_row(tc),
+                        'timestamp': ts,
+                        'git_branch': None,
+                        'kind': 'tool_use',
+                    })
+        elif rec_type == 'GENERIC':
+            name = pending_tools.pop(0) if pending_tools else 'unknown'
+            exit_code = obj.get('exit_code')
+            is_err = isinstance(exit_code, int) and exit_code != 0
+            label = f"[tool_result ERROR: {name}]" if is_err else f"[tool_result: {name}]"
+            body = _AGY_TIMESTAMP_PREFIX_RE.sub('', str(obj.get('content') or '')).strip()
+            sdata['messages'].append({
+                'uuid': uid,
+                'parent_uuid': None,
+                'role': 'user',
+                'content': _clip(f"{label} {body}", TOOL_RESULT_CHARS),
+                'timestamp': ts,
+                'git_branch': None,
+                'kind': 'tool_result',
+            })
+        # SYSTEM_MESSAGE is skipped (harness/task notifications, not user prompts)
+
+    sessions = {session_id: sdata} if (sdata['messages'] or sdata['usage']) else {}
+    return sessions, lines_read
+
+
 def parse_jsonl_file(filepath: str, start_offset: int = 0, max_bytes: int = None) -> tuple:
     """Parse a JSONL file (optionally from a byte offset) and group messages by session.
 
@@ -466,6 +760,20 @@ def parse_jsonl_file(filepath: str, start_offset: int = 0, max_bytes: int = None
     if chunk is None:
         # No complete line beyond the offset yet
         return dict(sessions), 0, start_offset
+
+    # Auto-detect Antigravity CLI transcript format from the first valid JSON record
+    for probe in _records(chunk):
+        probe = probe.strip()
+        if not probe:
+            continue
+        try:
+            first_obj = json.loads(probe)
+        except json.JSONDecodeError:
+            continue
+        if _is_antigravity_record(first_obj):
+            agy_sessions, agy_lines = _parse_antigravity_chunk(filepath, chunk)
+            return agy_sessions, agy_lines, end_offset
+        break
 
     lines_read = 0
     for line in _records(chunk):
@@ -740,9 +1048,20 @@ def subagent_files(source_dir) -> list:
 
 def subagent_identity(filepath: str) -> dict:
     """Who a subagent transcript belongs to: {'session_id', 'agent_id',
-    'agent_type', 'ticket'}. The type comes from the sibling .meta.json
-    (`agentType`); the ticket is the first ticket id in the agent's first prompt,
-    else in the launch description. A missing piece is None, never a guess."""
+    'agent_type', 'ticket'}. For Claude Code, the type comes from the sibling
+    .meta.json (`agentType`); for Antigravity CLI, the parent session and ticket
+    come from the step-0 SYSTEM_MESSAGE (`sender=<parent_uuid>`). A missing
+    piece is None, never a guess."""
+    agy_head = _antigravity_subagent_header(filepath)
+    if agy_head is not None:
+        parent_id, content = agy_head
+        found = TICKET_RE.search(content)
+        return {
+            'session_id': parent_id,
+            'agent_id': _antigravity_session_id(filepath),
+            'agent_type': None,
+            'ticket': found.group(0) if found else None,
+        }
     path = Path(filepath)
     stem = path.stem
     who = {'session_id': path.parent.parent.name,
@@ -790,6 +1109,7 @@ def parse_subagent_file(filepath: str, start_offset: int = 0) -> tuple:
         return [], 0, start_offset
     rows = []
     lines_read = 0
+    agy_sid = _antigravity_session_id(filepath)
     for line in _records(chunk):
         lines_read += 1
         line = line.strip()
@@ -799,7 +1119,17 @@ def parse_subagent_file(filepath: str, start_offset: int = 0) -> tuple:
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
-        urow = _usage_row(obj) if isinstance(obj, dict) else None
+        if not isinstance(obj, dict):
+            continue
+        if _is_antigravity_record(obj):
+            step_idx = obj.get('step_index')
+            step_tag = f"step-{step_idx}" if isinstance(step_idx, int) else f"line-{lines_read}"
+            urow = _antigravity_usage_row(obj, agy_sid, step_tag)
+            if urow is not None:
+                urow['session_id'] = None  # filled from subagent_identity parent sender
+                rows.append(urow)
+            continue
+        urow = _usage_row(obj)
         if urow is not None:
             urow['session_id'] = _text_or_none(obj.get('sessionId'))
             rows.append(urow)
@@ -922,12 +1252,18 @@ def ingest_health(db_path, source_dirs: list = None, now: float = None) -> dict:
     report['dirs'] = [Path(d) for d in source_dirs if Path(d).is_dir()]
     if not report['db']:
         return report
-    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
         report['ingested'] = con.execute("SELECT EXISTS(SELECT 1 FROM ingest_state)").fetchone()[0] == 1
         for d in report['dirs']:
             try:
-                files = sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+                if _is_antigravity_brain_dir(d):
+                    main_files, _ = _antigravity_transcript_files(d)
+                    files = sorted(main_files, key=lambda f: f.stat().st_mtime, reverse=True)
+                    is_agy = True
+                else:
+                    files = sorted(d.glob("*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True)
+                    is_agy = False
             except OSError:
                 continue
             worst = None
@@ -937,7 +1273,8 @@ def ingest_health(db_path, source_dirs: list = None, now: float = None) -> dict:
                 except OSError:
                     continue
                 if behind is not None and (worst is None or behind > worst[1]):
-                    worst = (f.name, behind)
+                    label = f"{_antigravity_session_id(str(f))[:8]}/{f.name}" if is_agy else f.name
+                    worst = (label, behind)
             if worst and worst[1] > INGEST_STALE_SECONDS:
                 report['stale'].append({'dir': d, 'file': worst[0], 'behind_seconds': worst[1]})
     finally:
@@ -966,12 +1303,17 @@ def run_ingestion(force: bool = False, dry_run: bool = False,
     if not source_dirs:
         return {'error': 'No source directories found', 'files': 0, 'unresolved_dirs': unresolved}
 
-    # Collect all JSONL files from all source dirs
+    # Collect all JSONL files from all source dirs (Claude Code + Antigravity CLI)
     files = []
     agent_files = []
     for d in source_dirs:
-        files.extend(sorted(glob.glob(str(d / "*.jsonl"))))
-        agent_files.extend(subagent_files(d))
+        if _is_antigravity_brain_dir(d):
+            agy_main, agy_sub = _antigravity_transcript_files(d)
+            files.extend(str(p) for p in agy_main)
+            agent_files.extend(str(p) for p in agy_sub)
+        else:
+            files.extend(sorted(glob.glob(str(d / "*.jsonl"))))
+            agent_files.extend(subagent_files(d))
 
     if not files:
         dirs_str = ', '.join(str(d) for d in source_dirs)
@@ -1106,7 +1448,10 @@ def main():
                              'and never exit nonzero; replaces shell redirection so hook commands '
                              'stay portable across Linux and Windows (SIMP-D1-051)')
 
+    hermes = __import__("hermes_cli").Seam(sys.modules[__name__], parser)  # hermes-seam (SIMP-D1-246)
     args = parser.parse_args()
+    if hermes.handled(args):  # hermes-seam (SIMP-D1-246)
+        return  # hermes-seam (SIMP-D1-246)
 
     if args.log:
         import datetime
@@ -1124,8 +1469,10 @@ def main():
             for warn in (unresolved_warning(result), subagent_warning(result)):
                 if warn:
                     line += f" {warn}"
+            line = hermes.claude_log_line(args, line, stamp, result)  # hermes-seam (SIMP-D1-246)
         except Exception:
             line = f"{stamp} EXCEPTION:\n{traceback.format_exc()}"
+        line = hermes.log_line(args, line)  # hermes-seam (SIMP-D1-246)
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(log_path, 'a', encoding='utf-8') as f:
@@ -1156,6 +1503,8 @@ def main():
         if warn:
             print(warn, file=sys.stderr)
 
+    if hermes.finished(args, result):  # hermes-seam (SIMP-D1-246)
+        return  # hermes-seam (SIMP-D1-246)
     if 'error' in result:
         print(f"ERROR: {result['error']}", file=sys.stderr)
         sys.exit(1)
@@ -1173,6 +1522,7 @@ def main():
     if not args.dry_run and result['files_processed'] > 0:
         print("\nPost-ingest stats:")
         show_stats()
+    hermes.run(args)  # hermes-seam (SIMP-D1-246)
 
 
 if __name__ == "__main__":

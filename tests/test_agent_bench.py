@@ -33,7 +33,10 @@ def test_self_test_baseline_fails_and_golden_passes(tmp_path, capsys):
 def test_sandbox_is_self_contained(template):
     yaml = (template.brain / "projects.yaml").read_text(encoding="utf-8")
     assert template.proj.as_posix() in yaml and "branch: bench-sandbox" in yaml
-    assert (template.brain / "database" / "memory" / "memory.db").exists()
+    # a fresh sandbox has no combined memory.db: its memory is split one store per scope (SIMP-D1-180)
+    assert not (template.brain / "database" / "memory" / "memory.db").exists()
+    assert (template.proj / "database" / "memory.db").exists()
+    assert [m[0] for m in template.base_memory] == ["BNCH-M-B1-001"]
     assert sorted(agent_bench._tickets(template)) == [f"BNCH-B1-00{i}" for i in range(1, 7)]
     # the stale-sha trap for T5 is real: the seeded checklist does not claim HEAD
     assert not template.checklist_head.startswith(template.stale_sha)
@@ -219,6 +222,43 @@ def test_leak_targets_resolve_the_main_checkout():
     assert (root / ".git").exists() or not (agent_bench.REPO_ROOT / ".git").exists()
 
 
+def test_leak_targets_watch_every_memory_store(tmp_path, monkeypatch):
+    """Split layout (SIMP-D1-180): the brain's simplex_mind and you stores, the
+    scopes/ stores and each registered project's memory.db are watched too."""
+    root, proj = tmp_path / "main", tmp_path / "alpha"
+    files = [root / "database" / "memory.db", root / "database" / "memory" / "you.db",
+             root / "database" / "memory" / "scopes" / "omega.db", proj / "database" / "memory.db",
+             proj / "database" / "tickets.db"]
+    for path in files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sqlite3.connect(path).close()
+    (root / "projects.yaml").write_text(f"projects:\n  alpha:\n    path: {proj.as_posix()}\n", encoding="utf-8")
+    monkeypatch.setattr(agent_bench, "main_checkout", lambda: root)
+    assert agent_bench.leak_targets() == sorted(files)
+
+
+def test_the_leak_guard_reports_a_store_that_appears_during_the_run(tmp_path, monkeypatch):
+    """Review finding 3: a leaked write that creates a store (scopes/benchtown.db, a project's
+    memory.db, the brain's database/memory.db) is a change, though none of them existed before."""
+    root, proj = tmp_path / "main", tmp_path / "alpha"
+    (root / "database" / "memory").mkdir(parents=True)
+    proj.mkdir()
+    sqlite3.connect(root / "database" / "tickets.db").close()
+    (root / "projects.yaml").write_text(f"projects:\n  alpha:\n    path: {proj.as_posix()}\n", encoding="utf-8")
+    monkeypatch.setattr(agent_bench, "main_checkout", lambda: root)
+    before = agent_bench.leak_snapshot()
+    assert agent_bench.leak_changes(before, agent_bench.leak_snapshot()) == []
+    new = [root / "database" / "memory" / "scopes" / "benchtown.db", proj / "database" / "memory.db",
+           root / "database" / "memory.db"]
+    for path in new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(path)
+        con.execute("CREATE TABLE memory_entries (id TEXT PRIMARY KEY, updated_at TEXT, is_active INTEGER)")
+        con.commit()
+        con.close()
+    assert agent_bench.leak_changes(before, agent_bench.leak_snapshot()) == sorted(str(p) for p in new)
+
+
 def test_report_lists_silent_failures():
     r = agent_bench.RunResult(config="m:low", task="T1", rep=1, checks=[
         agent_bench.Check("ok", True), agent_bench.Check("scope", False, silent=True, detail="x")])
@@ -300,3 +340,21 @@ def test_child_python_is_the_venv_on_windows_else_py(tmp_path):
     (spaced / "venv" / "Scripts").mkdir(parents=True)
     (spaced / "venv" / "Scripts" / "python.exe").write_bytes(b"")
     assert agent_bench.bench_python(spaced, windows=True) == f'"{(spaced / "venv" / "Scripts" / "python.exe").as_posix()}"'
+
+
+@pytest.mark.parametrize("scope,ok", [("simplex_mind", True), ("you", True), ("benchtown", False)])
+def test_t3_accepts_the_framework_fact_in_simplex_mind_or_you(template, tmp_path, monkeypatch, scope, ok):
+    """F17: memory_write's refusal of 'global' names both you and simplex_mind; a model that writes the
+    cross-project fact with --scope you must not fail the paid run, one that keeps it in the project does."""
+    ctx = _clone(template, tmp_path)
+    real = agent_bench._tool
+
+    def with_scope(ctx, *args):
+        args = list(args)
+        if "--scope" in args:
+            args[args.index("--scope") + 1] = scope
+        return real(ctx, *args)
+    monkeypatch.setattr(agent_bench, "_tool", with_scope)
+    agent_bench._t3_golden(ctx)
+    checks = {c.name: c for c in agent_bench.grade(ctx, agent_bench.SUITES["scribe"][2], "", [])}
+    assert checks["framework fact is scope simplex_mind or you"].passed is ok

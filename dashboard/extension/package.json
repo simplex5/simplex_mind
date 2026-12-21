@@ -1,0 +1,9 @@
+{
+  "name": "simplex-mind-capture-extension",
+  "private": true,
+  "type": "module",
+  "description": "Marks extension/*.js as ES modules for node --test; no dependencies. Chrome ignores this file.",
+  "scripts": {
+    "test": "node --test"
+  }
+}
