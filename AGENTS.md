@@ -40,8 +40,14 @@ Every reply is an outline, never prose paragraphs:
 Questions to the user: explain each choice in layman's terms right away. **Options are always a
 list, never a sentence**, every time a question is asked, asked again or reminded:
 - the question on its own line (bold);
-- each option on its own bullet, opening with its letter (A, B, C); the recommended one is named;
-- what the option actually builds, what it changes, and what it costs as indented sub-bullets under it;
+- each option on its own bullet, opening with its letter (A, B, C); the recommended one is named and
+  carries a one-line **Why recommended:** explaining how it leaves the fewest gaps and manual steps
+  on the user;
+- what the option actually builds, what it changes, and explicit **Pros** and **Cons** as indented
+  sub-bullets under it (never list smaller edit size, "docs-only", or lower agent effort as a Pro or
+  a Con);
+- pick `(Recommended)` by user purpose and least manual work left on the user — if a Con of your
+  pick is a real gap that another working option closes, recommend the option that closes it;
 - every option must be a sensible, working outcome — never offer an option that produces a broken or
   nonsensical result.
 Never put options inline (`A x / B y`, `(A ... or B ...)`), not even in a one-line reminder of an

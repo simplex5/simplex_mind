@@ -787,7 +787,9 @@ READING_STEP = (
     "exists, build it and say in one line what you decided. If two or more sensible readings exist, or "
     "a wrong guess would waste a build/review, change a standing rule/hook, or alter a mating spec or "
     "user workflow (reversible in git does not make it cheap; the user's mood never decides), ask first"
-    " with clear, working options stating what each builds and leads to. Never hand over a result "
+    " with clear, working options stating what each builds, leads to, and its explicit Pros and Cons;"
+    " never recommend an option for smaller edit size/effort or when another option closes a gap it"
+    " leaves on the user. Never hand over a result "
     "nobody would want. The reply's footer carries the same reading line. A message that asks for no "
     "change needs none of this. </reading-step>"
 )
