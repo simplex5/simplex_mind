@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `03-2026-12-18_file-index-db-manual-tests_reviewed.md`. Ticket SIMP-D1-326 closes only on your marks.
 
-**Verified against:** 3ac70a808a12f7c81fedcaf0f9e4cb6fcbf3c2c9
+**Verified against:** 8d05df034784a206eba49900f36da9eceb1cf710
 **Covers:** src/utils/agent_skills/file_index.py, src/utils/agent_skills/repo_consistency.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/rule_guard.py, src/simplex_cli/cli.py, docs/repo_consistency.yaml
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

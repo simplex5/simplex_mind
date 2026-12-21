@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-12-18_repo-consistency-manual-tests_reviewed.md`. Ticket SIMP-D1-325 closes only on your marks.
 
-**Verified against:** 21d70afba3309a06bde58f64f9ca8b4aef2935b4
+**Verified against:** 422ea0b7ff39480ea2fe5643c36c57ee5594af36
 **Covers:** docs/repo_consistency.yaml, src/utils/agent_skills/repo_consistency.py, src/simplex_cli/cli.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/file_sweep.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

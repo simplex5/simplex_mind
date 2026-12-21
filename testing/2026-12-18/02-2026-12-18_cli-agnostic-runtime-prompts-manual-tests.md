@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `02-2026-12-18_cli-agnostic-runtime-prompts-manual-tests_reviewed.md`. Ticket SIMP-D1-330 closes only on your marks.
 
-**Verified against:** f9a5173f7877f2756ee17d6517b88ca8a04ed1bc
+**Verified against:** 409eb89c0bd0b2418a769b2ac9bb50a8afd99ae9
 **Covers:** scripts/bootstrap.sh, src/simplex_cli/cli.py, src/utils/agent_skills/doctor.py, src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/memory/session_digest.py, src/utils/agent_skills/memory/protocol_gate.py, src/utils/agent_skills/project_relay/generator.py, docs/repo_consistency.yaml
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

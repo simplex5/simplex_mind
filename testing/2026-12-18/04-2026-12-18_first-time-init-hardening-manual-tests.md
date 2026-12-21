@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `04-2026-12-18_first-time-init-hardening-manual-tests_reviewed.md`. Ticket SIMP-D2-287 closes only on your marks.
 
-**Verified against:** 928580b5e2b2b764e06429118251e9ebb6257df4
+**Verified against:** 2e793eeb36dfe278710d5b24e4c5fddd1984b384
 **Covers:** .agents/hooks.json,src/utils/agent_skills/local_ci.py,.github/workflows/ci.yml,src/utils/agent_skills/doctor.py,database/ARCHITECTURE.md
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

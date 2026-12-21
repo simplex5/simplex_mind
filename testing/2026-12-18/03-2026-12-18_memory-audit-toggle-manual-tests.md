@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `03-2026-12-18_memory-audit-toggle-manual-tests_reviewed.md`. Ticket SIMP-D2-285 closes only on your marks.
 
-**Verified against:** 56772e863c9f1230e446422923f20b19f32db57a
+**Verified against:** 36a26d0cb40c2379aec3348a4f2036d2718f1355
 **Covers:** src/utils/agent_skills/memory/hook_state.py,src/utils/agent_skills/memory/memory_db.py,src/utils/agent_skills/memory/memory_set_importance.py,src/utils/agent_skills/memory/memory_audit.py,src/utils/agent_skills/memory/protocol_gate.py,src/utils/agent_skills/memory/memory_recall.py,src/utils/agent_skills/memory/recall_miss.py,src/utils/agent_skills/hermes_bridge/bridge.py,src/simplex_cli/cli.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-06_windows-ingest-cwd-window-manual-tests_reviewed.md`. Ticket SIMP-L3-016 closes only on your marks.
 
-**Verified against:** 4f9477b (fix commit; the checklist re-stamp follows it); steps A1, B1 corrected on 2026-10-19 against 0b1b8e2 for later code (SIMP-L3-047); PRE3, A0, A1 corrected on 2026-11-17 against cdc2b95, the fix being on D2 since (SIMP-D2-214)
+**Verified against:** dd2a6e7 (fix commit; the checklist re-stamp follows it); steps A1, B1 corrected on 2026-10-19 against 2a03c17 for later code (SIMP-L3-047); PRE3, A0, A1 corrected on 2026-11-17 against aef5180, the fix being on D2 since (SIMP-D2-214)
 **Covers:** src/utils/agent_skills/conversation/conversation_ingest.py, tests/test_conversation_ingest.py
 **Branch under test:** develop. This check is only valid on a checkout that carries the code
 (a different branch runs different code, so verify after the pull, not before).

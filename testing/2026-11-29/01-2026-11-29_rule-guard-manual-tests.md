@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-29_rule-guard-manual-tests_reviewed.md`. Ticket SIMP-D2-223 closes only on your marks.
 
-**Verified against:** 5a4598d50c696195aa268730054974cb8f507112
+**Verified against:** 79be7a369eb963f9c896da708ad24c0077f75f8b
 **Covers:** src/utils/agent_skills/rule_guard.py, src/utils/agent_skills/agent_guard.py, src/utils/agent_skills/evidence_capture.py, src/utils/agent_skills/doctor.py, CLAUDE.md, docs/rules
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

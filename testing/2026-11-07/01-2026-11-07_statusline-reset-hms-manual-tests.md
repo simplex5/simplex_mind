@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-11-07_statusline-reset-hms-manual-tests_reviewed.md`. Ticket SIMP-D4-007 closes only on your marks.
 
-**Verified against:** 52479fb
+**Verified against:** aadf8e5
 **Covers:** scripts/statusline.sh (`fmt_reset_hours`), live copy ~/.claude/statusline.sh
 **Branch under test:** develop (simplex_mind) — this check is only valid on a checkout that carries the code.
 

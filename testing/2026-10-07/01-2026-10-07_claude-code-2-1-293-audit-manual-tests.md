@@ -3,7 +3,7 @@
 Mark each box `[x]` when the step passed, or paste what you saw under it. Send the file
 back as `01-2026-10-07_claude-code-2-1-293-audit-manual-tests_reviewed.md`. Ticket SIMP-L3-023 closes only on your marks.
 
-**Verified against:** bacc963
+**Verified against:** 11e7c44
 **Covers:** src/utils/agent_skills/_common.py, src/utils/agent_skills/doctor.py
 **Branch under test:** develop — this check is only valid on a checkout that carries the
 code (a different branch runs different code; verify after the merge, not before).

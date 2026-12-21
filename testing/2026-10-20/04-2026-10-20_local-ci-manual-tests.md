@@ -8,7 +8,7 @@ back as `04-2026-10-20_local-ci-manual-tests_reviewed.md`. Ticket SIMP-L3-059 cl
 `local-ci/macos` from L3 (Mac), `local-ci/linux` from D1 (Linux) and `local-ci/windows` from D2 (Windows).
 `merge-master` now refuses unless all three are green on develop's commit.
 
-**Verified against:** a005a7d (the code, with docs-only mark inheritance; later commits touch only docs and this checklist)
+**Verified against:** 2ae67ed (the code, with docs-only mark inheritance; later commits touch only docs and this checklist)
 **Covers:** src/utils/agent_skills/local_ci.py, src/utils/agent_skills/git_commit.py, src/utils/agent_skills/doctor.py, src/simplex_cli/cli.py, .github/workflows/ci.yml
 **Branch under test:** develop. This check is only valid on a checkout that carries the code (a different branch
 runs different code).
