@@ -105,7 +105,7 @@ the model's context window:
 
 | System | What it gives you out of the box | Where `simplex_mind` wins (pros) | Where the other system wins (cons of `simplex_mind`) |
 |---|---|---|---|
-| **Hermes Agent** (native) | Built-in `memory` (tight char-budgeted `MEMORY`/`USER` prompt stores), self-authoring `skills` + `curator`, `state.db` + `session_search`, `delegate_task`, `cronjob`, shell hooks, TUI/web/desktop apps, messaging gateways, 20+ providers | **Shared brain across CLIs:** keeps the same tickets, memories, and history across Antigravity CLI, Claude Code, Hermes Agent, and other CLIs (Hermes's built-in stores stay inside Hermes). **Larger, structured memory:** holds thousands of per-project and `you` entries with supersede/retire history, duplicate checks, and 4-entry per-prompt recall instead of a small always-loaded character budget. **QA and safety locks:** tool-enforced user confirmation on bugs, blocking findings, Careful review/checklist rounds, pre-tool guards (`push`, `pip`, `private_data`, `rule`), and optional per-project `commit_db` git sync. | **Setup and runtime limits:** requires wiring user-global `~/.hermes/config.yaml` via `scripts/hermes_setup.py --apply` and accepting runtime differences in [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md) (25 s relay timeout, no hook-to-shell env so sessions track projects in `hooks.db`, subagents inherit all tools, and `simplex cost` reports Hermes usage per session/model rather than per delegated subagent). **Broader agent platform:** Hermes's native self-improving skills + `curator`, autonomous cron/kanban dispatch, and chat gateways (Telegram/Discord/Slack) are capabilities `simplex_mind` does not replace. **Less friction:** native Hermes has no ticket-before-edit gate or weekly cleanup reviews. |
+| **Hermes Agent** (native) | Built-in `memory` (tight char-budgeted `MEMORY`/`USER` prompt stores), self-authoring `skills` + `curator`, `state.db` + `session_search`, `delegate_task`, `cronjob`, shell hooks, TUI/web/desktop apps, messaging gateways, 20+ providers | **Shared brain across CLIs:** keeps the same tickets, memories, and history across Antigravity CLI, Claude Code, Hermes Agent, and other CLIs (Hermes's built-in stores stay inside Hermes). **Larger, structured memory:** holds thousands of per-project and `you` entries with supersede/retire history, duplicate checks, and 4-entry per-prompt recall instead of a small always-loaded character budget. **QA and safety locks:** tool-enforced user confirmation on bugs, blocking findings, Careful review/checklist rounds, pre-tool guards (`push`, `pip`, `private_data`, `rule`), and optional per-project `commit_db` git sync. | **Setup and runtime limits:** requires wiring user-global `~/.hermes/config.yaml` (automated by `scripts/bootstrap.sh` when run from Hermes or with `--hermes`, or standalone `scripts/hermes_setup.py --apply`) and accepting runtime differences in [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md) (25 s relay timeout, no hook-to-shell env so sessions track projects in `hooks.db`, subagents inherit all tools, and `simplex cost` reports Hermes usage per session/model rather than per delegated subagent). **Broader agent platform:** Hermes's native self-improving skills + `curator`, autonomous cron/kanban dispatch, and chat gateways (Telegram/Discord/Slack) are capabilities `simplex_mind` does not replace. **Less friction:** native Hermes has no ticket-before-edit gate or weekly cleanup reviews. |
 | **Built-in CLI memory & instructions** (Claude Code `CLAUDE.md` + auto-memory, Antigravity, Codex, OpenCode, Cursor rules) | Zero-setup repo instructions and (in some CLIs) automatic session notes | **Portable external state** that keeps project repos clean and follows you between tools. **Code-enforced invariants** in hooks and CLI guards instead of prose rules a model can forget. **Bounded retrieval** (digest + tree recall + on-demand `docs/rules/`) instead of growing single-file prompts. **Built-in tickets, findings, modes, and checklists.** | **Much lighter setup:** no separate brain repo, Python venv, SQLite databases, hook stack, or scheduled jobs to maintain. **Faster for one-off tasks.** **Uniform native UX:** hookless CLIs (Codex, Cursor, Windsurf, Copilot Workspace) get `AGENTS.md` and tool-level guards, not automatic hooks or transcript ingest. |
 | **Workflow plugins, memory MCPs & external trackers** (prompt-plugin workflows, memory MCP servers, GitHub Issues / Jira) | Drop-in agent workflows, pluggable vector/graph stores, or team issue boards | **Single local source of truth:** decisions and findings land directly in local SQLite wired into session digests, recall, and closure locks (not throwaway markdown files or disconnected boards). **Offline and private by default:** transcripts, token spend, and memories stay on disk with explicit backup and purge commands. | **Team collaboration:** `simplex_mind` is built for one developer across personal machines (`L1`, `D1`, `D2`), not multi-user teams, permissions, or cloud PR boards. **Drop-in simplicity:** a standalone plugin or MCP server installs in seconds without managing a brain repo or hook stack. |
 
@@ -117,7 +117,7 @@ the model's context window:
 │   ├── AGENTS.md / CLAUDE.md     ← binding agent instructions (CLI-agnostic / Claude Code)
 │   ├── docs/rules/               ← rule files with the detail, read before the work each one covers
 │   ├── projects.yaml             ← maps project names to paths (local, gitignored)
-│   ├── .agents/                  ← Antigravity CLI wiring: hooks.json, skills.json, model_map.json, synced agents/ and rules/agents-overflow.md
+│   ├── .agents/                  ← Antigravity CLI wiring: hooks.json, skills.json, model_map.json, synced agents/ and rules/agents-overflow-*.md
 │   ├── .claude/                  ← shared role sources (agents/), skills (skills/), and Claude Code hook registrations (settings.json)
 │   ├── .hermes/                  ← Hermes Agent wiring: model_map.json, synced agents/, and Hermes-tailored skills/
 │   ├── dashboard/                ← the browser dashboard (`simplex-dashboard`): server, built web app, capture extension
@@ -147,9 +147,9 @@ touches the brain.
 
 | Agent | Instruction file | Hooks & subagents |
 |---|---|---|
-| Antigravity CLI (`agy`) | `AGENTS.md` + `.agents/rules/agents-overflow.md` | all 14 hooks via `.agents/hooks.json` (`antigravity_hooks.py`); skills via `.agents/skills.json`; subagents synced to `.agents/agents/` (`simplex agents sync`) |
+| Antigravity CLI (`agy`) | `AGENTS.md` + `.agents/rules/agents-overflow-*.md` | all 14 hooks via `.agents/hooks.json` (`antigravity_hooks.py`); skills via `.agents/skills.json`; subagents synced to `.agents/agents/` (`simplex agents sync`) |
 | Claude Code (`claude`) | `CLAUDE.md` | all hooks via `.claude/settings.json`; subagents in `.claude/agents/` |
-| Hermes Agent (`hermes`) | `AGENTS.md` | optional one-command wiring (`scripts/hermes_setup.py --apply`, see [docs/hermes-setup.md](docs/hermes-setup.md)): hooks in `~/.hermes/config.yaml` (`hermes_bridge/`), skills in `.hermes/skills/`, subagents synced to `.hermes/agents/` (`simplex agents sync`), TUI statusline widget `tui_widgets/simplex.mjs` |
+| Hermes Agent (`hermes`) | `AGENTS.md` | auto-wired by `scripts/bootstrap.sh` when initialized from Hermes or with `--hermes` (or standalone `scripts/hermes_setup.py --apply`, see [docs/hermes-setup.md](docs/hermes-setup.md)): hooks in `~/.hermes/config.yaml` (`hermes_bridge/`), skills in `.hermes/skills/`, subagents synced to `.hermes/agents/` (`simplex agents sync`), TUI statusline widget `tui_widgets/simplex.mjs` |
 | Codex, Cursor, Windsurf, Copilot Workspace | `AGENTS.md` | none: the agent runs the `simplex` tools itself |
 
 ## How work runs: four modes
@@ -209,7 +209,7 @@ files that are not its own scratch. `AGENTS.md` (and `CLAUDE.md`), section Modes
 - **Delegated work** (Careful mode): tickets sized S, M or L pick the implementer and reviewer
   variants; briefs, reports and diffs are files in `<repo>/.work/<TICKET-ID>/`;
   `simplex review-package` writes the diff for a review; `simplex agents sync` keeps Antigravity
-  `.agents/agents/`, `.agents/rules/agents-overflow.md`, and Hermes `.hermes/agents/` in sync;
+  `.agents/agents/`, `.agents/rules/agents-overflow-*.md`, and Hermes `.hermes/agents/` in sync;
   `simplex agents` lists every launch.
 - **Checklists** (Careful mode): `simplex checklist new` scaffolds a manual-test checklist, the
   agent runs every step it can and puts its marks in the dashboard runner
@@ -226,8 +226,10 @@ files that are not its own scratch. `AGENTS.md` (and `CLAUDE.md`), section Modes
   one-time install per machine; `simplex doctor` prints the lines while it is missing.
 - **Doctor and local CI**: `simplex doctor` runs read-only health checks with a fix for each;
   a Stop hook prints `[doctor: healthy, N warnings]` or `[doctor: DEGRADED - ...]` after brain
-  work. `simplex ci` tests HEAD in a fresh clone on this machine's OS and posts the result to
-  GitHub; merging to `master` needs it green on macOS, Linux and Windows.
+  work. `simplex ci` replaces GitHub Actions CI by running the full lint, pytest, bare-clone
+  onboarding, and (with `--bootstrap`) installer + readiness checks locally on your own machine
+  at zero GitHub Actions cost, then posting a free `local-ci/<os>` commit status via `gh` (see
+  [Development](#development) for the full breakdown vs GitHub Actions).
 - **Agent office**: `simplex office up --open` opens a local page where every running subagent
   is a pixel-art character at a desk with its current step. A patched copy of
   [W17ant/Claude-Office](https://github.com/W17ant/Claude-Office) (MIT), committed ready-built
@@ -245,7 +247,7 @@ files that are not its own scratch. `AGENTS.md` (and `CLAUDE.md`), section Modes
 ## Hooks
 
 Registered for Antigravity CLI in `.agents/hooks.json` (via `src/utils/agent_skills/antigravity_hooks.py`),
-for Claude Code in `.claude/settings.json`, and (when wired with `scripts/hermes_setup.py --apply`)
+for Claude Code in `.claude/settings.json`, and (when wired by `scripts/bootstrap.sh` or `scripts/hermes_setup.py --apply`)
 for Hermes Agent in `~/.hermes/config.yaml` (via `src/utils/agent_skills/hermes_bridge/`); nothing
 to run by hand. See [docs/hermes-setup.md](docs/hermes-setup.md) for the Hermes event mapping.
 
@@ -271,35 +273,38 @@ to run by hand. See [docs/hermes-setup.md](docs/hermes-setup.md) for the Hermes 
 
 Full procedure and troubleshooting: [SETUP.md](SETUP.md). Native Windows: [SETUP-WINDOWS.md](SETUP-WINDOWS.md).
 
-Clone, open your AI CLI (`agy`, `claude`, or `hermes` — see [docs/hermes-setup.md](docs/hermes-setup.md)
-for the one-command Hermes wiring step) in the repo, and type `initialize` (on Windows: in Git Bash,
-after the SETUP-WINDOWS.md prerequisites):
+Clone, open your AI CLI (`agy`, `claude`, or `hermes`) in the repo, and type `initialize` (on
+Windows: in Git Bash, after the SETUP-WINDOWS.md prerequisites):
 
 ```bash
 git clone <repo-url> ~/projects/simplex_mind
 cd ~/projects/simplex_mind
-agy               # or your AI CLI — then type: initialize
+agy               # or claude / hermes — then type: initialize
 ```
-
-If you use Hermes Agent, run `venv/bin/python scripts/hermes_setup.py --apply` after `bootstrap.sh`
-creates `venv/` (or wire it first if another CLI already initialized the brain), then start `hermes`
-inside `~/projects/simplex_mind`.
 
 The agent asks two questions (machine id, scheduled jobs), runs `scripts/bootstrap.sh`, and asks you
-to restart your CLI session. Without an agent, run the installer yourself (pick one line):
+to restart your CLI session. When started inside Hermes (`HERMES_SESSION_ID` set), `bootstrap.sh`
+wires Hermes hooks, the delegation plugin, and the TUI statusline widget automatically in the same
+run (`--no-hermes` skips it; see [docs/hermes-setup.md](docs/hermes-setup.md)). Without an agent,
+run the installer yourself (pick one line):
 
 ```bash
-scripts/bootstrap.sh --machine L1                  # with cron jobs
-scripts/bootstrap.sh --machine L1 --no-cron        # without
+scripts/bootstrap.sh --machine L1                  # with scheduled jobs
+scripts/bootstrap.sh --machine L1 --no-cron        # without scheduled jobs
+scripts/bootstrap.sh --machine L1 --hermes         # also wire Hermes from a plain terminal
 ```
 
-It is idempotent (a re-run repairs a half-finished setup). It switches the clone from `master`
-to `develop`, finds a Python 3.10 or newer, builds `venv/` with the requirements and the
-`simplex` command, writes `projects.yaml` (`machine: L1`, no projects), sets a repo-local git
-identity if none exists, creates the databases, loads the embedding model once, installs the
-scheduled jobs (`scripts/setup_cron.sh`, or `scripts/setup_windows_tasks.ps1` on Windows),
-marks onboarding complete and runs the doctor. It ends with
-`simplex_mind is initialized on machine L1`.
+If another CLI already initialized the checkout, wire Hermes later with one command:
+`venv/bin/python scripts/hermes_setup.py --apply` (Windows Git Bash:
+`venv/Scripts/python.exe scripts/hermes_setup.py --apply`).
+
+It is idempotent (a re-run repairs a half-finished setup). It switches a fresh clone to `develop`,
+finds a Python 3.10 or newer, builds `venv/` with the requirements and the `simplex` command,
+writes `projects.yaml` (`machine: L1`, no projects), sets a repo-local git identity if none
+exists, creates the databases, loads the embedding model once, installs the scheduled jobs
+(`scripts/setup_cron.sh`, or `scripts/setup_windows_tasks.ps1` on Windows), wires Hermes when
+inside a Hermes session or `--hermes` is passed, marks onboarding complete, runs memory-tree
+upkeep, and runs the doctor. It ends with `simplex_mind is initialized on machine L1`.
 
 **Scheduled jobs**: `scripts/setup_cron.sh` installs one managed block in your crontab and
 leaves every other line alone: transcript ingest every 5 minutes and the weekly memory sweep, which also runs the file sweep
@@ -461,8 +466,45 @@ merges develop into master once local CI is green on all three OSes. Project rep
 ```bash
 venv/bin/python -m pytest          # hermetic: temp databases; a test that creates a *.db under database/ fails the run
 venv/bin/ruff check .
-simplex ci                         # the CI that counts: a fresh clone of HEAD on this machine's OS
+simplex ci                         # local CI: fresh clone of HEAD on this machine's OS (zero GitHub Actions minutes)
+simplex ci --bootstrap             # also runs bootstrap.sh twice + hook/sync/readiness checks in a second fresh clone
+simplex ci status                  # check local-ci/{linux,macos,windows} statuses recorded for a commit
 ```
 
-The cloud workflow (`.github/workflows/ci.yml`: Linux, macOS and Windows on Python 3.10 and 3.12)
-runs only from its manual button, because the repo is private and Actions minutes are billed.
+### Why `simplex ci` exists (local CI vs GitHub Actions)
+
+`simplex ci` (`src/utils/agent_skills/local_ci.py`) was built specifically so you do **not** have
+to run CI on GitHub Actions. Because this repo is private, automatic GitHub Actions runs burn
+billed Actions minutes (macOS runners bill at 10× and Windows at 2× — roughly 130 billed minutes
+per push). Instead, each machine runs the same verification suite locally for free and optionally
+posts a single free commit status (`local-ci/linux`, `local-ci/macos`, or `local-ci/windows`) via
+`gh` so your other machines can see the pass/fail mark.
+
+**What `simplex ci` actually runs locally** (against a clean detached clone of `HEAD` in a temp
+folder, with live session env vars and `HERMES_HOME` stripped so local config or databases never
+leak into the run):
+
+1. **`ruff check .`** — lints the fresh clone.
+2. **`pytest`** — runs the full test suite (parallel via `pytest-xdist` `-n auto` when installed)
+   against the clone's `src/` via `PYTHONPATH` without reinstalling packages.
+3. **Bare-clone onboarding check** — invokes both the Claude Code `session_digest.py --hook` and
+   the real `.agents/hooks.json` Antigravity `SessionStart` command on the uninitialized clone,
+   verifying that empty hook-created DBs emit `ONBOARDING INCOMPLETE` (never "lost config") and
+   that `simplex doctor` exits non-zero classifying it as a `fresh clone`.
+4. **`--bootstrap` (opt-in)** — mirrors the cloud `bootstrap` job in a second fresh clone: runs
+   `scripts/bootstrap.sh --machine C1 --no-cron --stay-on-branch` twice (proving idempotency),
+   verifies `doctor.py` is healthy, confirms both `.claude/settings.json` and `.agents/hooks.json`
+   resolve the venv interpreter, checks `simplex agents sync --check`, tests
+   `scripts/setup_cron.sh --print` on macOS/Linux, and runs `scripts/readiness_check.sh` (adding,
+   switching on, clearing, and cleaning a fixture project).
+5. **Local record + free status post** — saves the run log under `database/ci/` and posts
+   `local-ci/<os>` to GitHub via the free commit-status API (`simplex ci report` reposts a saved
+   record; if `gh` is missing or offline, it prints a `WARN` and never fails the local run).
+
+| | `simplex ci` (local — default) | `.github/workflows/ci.yml` (GitHub Actions) |
+|---|---|---|
+| **Where it runs** | Locally on your own machine (fresh temp clone) | GitHub-hosted cloud runners (`ubuntu`, `macos`, `windows`) |
+| **Trigger** | Run on demand (`simplex ci` / `simplex ci --bootstrap`), e.g. before pushing | Manual button only (`workflow_dispatch`, never runs on push) |
+| **Cost** | **Free** (0 Actions minutes; status post uses GitHub's free commit-status API) | **Billed** on private repos (~130 billed min/run across macOS 10× + Windows 2×) |
+| **Checks run** | `ruff`, `pytest`, bare-clone hook + doctor check; `--bootstrap` adds double `bootstrap.sh`, venv hook probe, `agents sync --check`, and `readiness_check.sh` | Same `test` + `bootstrap` jobs across Linux, macOS, and Windows on Python 3.10 and 3.12 |
+| **When to use** | Everyday brain development and pre-push verification | Occasional manual check of an OS or the Python 3.10 floor you don't have locally |
