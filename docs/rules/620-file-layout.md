@@ -23,7 +23,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 ├── .agents/
 │   ├── hooks.json                     ← Antigravity CLI hook registrations (routes all 5 events through `antigravity_hooks.py`)
 │   ├── skills.json                    ← Antigravity CLI skill discovery (points entries at `.claude/skills/`)
-│   ├── rules/agents-overflow-*.md     ← generated continuation parts of `AGENTS.md` (<24,000 B each; `simplex agents sync`)
+│   ├── rules/agents-overflow-*.md     ← generated continuation chunks of `AGENTS.md` (<24,000 B each; `simplex agents sync`)
 │   ├── model_map.json                 ← Antigravity CLI tier/tool map for `.agents/agents/` (`simplex agents sync`; optional git-ignored `model_map.local.json` for local `<project>--` overrides)
 │   └── agents/                        ← generated Antigravity CLI subagent definitions (`subagent: true`, `mainAgent: false`, native tools, tier `inherit`/`flash`/`flash_lite`); `<project>--<name>.md` emitted by `simplex project use` (git-ignored)
 ├── .claude/
