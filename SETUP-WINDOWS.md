@@ -4,8 +4,10 @@ Windows companion to [SETUP.md](SETUP.md). Windows uses the same installer as ma
 Linux, `scripts/bootstrap.sh`, run in **Git Bash** (installed with Git for Windows): install
 the prerequisites below, then follow SETUP.md → *Initialize*. Antigravity CLI runs its hooks
 natively on Windows via `cmd /c` + `venv/Scripts/python.exe` (`.agents/hooks.json`); Claude Code
-uses Git Bash for its hooks (`.claude/settings.json`); Hermes Agent (optional) wires its hooks,
-delegation plugin junction, and TUI widget under `$HERMES_HOME` (`%LOCALAPPDATA%\hermes`) via
+uses Git Bash for its hooks (`.claude/settings.json`); Hermes Agent (optional) is wired
+automatically into `$HERMES_HOME` (`%LOCALAPPDATA%\hermes`) by `scripts/bootstrap.sh` when you
+run `initialize` inside `hermes` (`HERMES_SESSION_ID` set) or pass `--hermes` (`--no-hermes`
+skips it), and on an already-initialized checkout via
 `venv/Scripts/python.exe scripts/hermes_setup.py --apply` in Git Bash (see
 [docs/hermes-setup.md](docs/hermes-setup.md)).
 
@@ -61,14 +63,15 @@ In Git Bash, clone the repo and start your AI CLI in it:
 
 ```bash
 cd ~/projects            # Git Bash maps ~ to C:\Users\<you>
-git clone <remote> simplex_mind    # clones master (stable)
+git clone <remote> simplex_mind
 cd simplex_mind
-agy                      # or your AI CLI (e.g. claude) — then type: initialize
+agy                      # or your AI CLI (e.g. hermes, claude) — then type: initialize
 ```
 
 Then SETUP.md's [Initialize](SETUP.md#initialize-macos-linux-windows) runs as on any machine:
 the agent asks its two questions and runs `scripts/bootstrap.sh --machine <ID>` (for example
-`--machine D2` for a second desktop). Without an agent, run that line yourself in Git Bash.
+`--machine D2` for a second desktop). Without an agent, run that line yourself in Git Bash (add
+`--hermes` to wire Hermes Agent from a plain terminal).
 
 What differs on Windows:
 
@@ -87,6 +90,9 @@ What differs on Windows:
   step; run the same `powershell` line later. Skipping it is
   acceptable: ingest still works via the Stop hook; the sweep then runs only by
   hand (`venv/Scripts/python.exe src/utils/agent_skills/memory/memory_sweep.py`).
+- **Hermes Agent wiring (optional):** Step 9 runs `venv/Scripts/python.exe scripts/hermes_setup.py --apply`
+  automatically when `HERMES_SESSION_ID` is set or `--hermes` is passed (`--no-hermes` skips it;
+  warns and continues if `%LOCALAPPDATA%\hermes\config.yaml` does not exist yet).
 - **Hooks, agent guard, scratch folder:** the same as on macOS/Linux (SETUP.md, "What the repo's hook and agent settings change"). The scratch folder is `.work\<TICKET-ID>\` inside the repository the ticket belongs to.
 
 Then the projects: a new one with SETUP.md [Add a project](SETUP.md#add-a-project), one already
@@ -133,7 +139,7 @@ After updating a checkout from before 2026-10-13, run `venv/Scripts/python.exe s
 
 - **Antigravity CLI (`agy`)**: in Git Bash, `cp scripts/agy_statusline.sh ~/.gemini/antigravity-cli/statusline.sh`, then add `"statusLine": {"command": "bash ~/.gemini/antigravity-cli/statusline.sh"}` to `~/.gemini/antigravity-cli/settings.json`. Uses `py` (no `jq` needed), makes no network call, and keeps its state/cache files in `%LOCALAPPDATA%\Temp`.
 - **Claude Code (optional)**: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`.
-- **Hermes Agent (optional)**: in Git Bash, `venv/Scripts/python.exe scripts/hermes_setup.py --apply` installs `simplex.mjs` into `%LOCALAPPDATA%\hermes\tui-widgets\` (see [docs/hermes-setup.md](docs/hermes-setup.md)).
+- **Hermes Agent (optional)**: installed automatically by `scripts/bootstrap.sh` when run inside Hermes or with `--hermes`; otherwise in Git Bash, `venv/Scripts/python.exe scripts/hermes_setup.py --apply` installs `simplex.mjs` into `%LOCALAPPDATA%\hermes\tui-widgets\` (see [docs/hermes-setup.md](docs/hermes-setup.md)).
 After pulling a change to the Antigravity or Claude script, copy it again (`simplex doctor` checks sync); for Hermes, restart the TUI.
 
 ### Dashboard (optional)

@@ -14,7 +14,7 @@ structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
 > - The installer (`scripts/bootstrap.sh`) and bash commands in these docs use bash syntax (`source venv/Scripts/activate` has no cmd or PowerShell equivalent), so **every** CLI needs Git for Windows installed.
 > - **Antigravity CLI (`agy`)** runs its `.agents/hooks.json` hooks natively on Windows via `cmd /c` + `venv/Scripts/python.exe` (and falls back to `sh -c` on macOS/Linux).
 > - **Claude Code**, if you use it, requires Git Bash for its `.claude/settings.json` hooks; without Git Bash those hooks silently fail to fire.
-> - **Hermes Agent**, if you use it, wires hooks into `$HERMES_HOME` (`%LOCALAPPDATA%\hermes` on Windows) with `venv/Scripts/python.exe scripts/hermes_setup.py --apply` in Git Bash (see [docs/hermes-setup.md](docs/hermes-setup.md)).
+> - **Hermes Agent**, if you use it, is wired automatically into `$HERMES_HOME` (`%LOCALAPPDATA%\hermes` on Windows) when you run `initialize` inside `hermes` or pass `--hermes` to `scripts/bootstrap.sh`; on an already-initialized checkout, run `venv/Scripts/python.exe scripts/hermes_setup.py --apply` in Git Bash (see [docs/hermes-setup.md](docs/hermes-setup.md)).
 >
 > Install the [SETUP-WINDOWS.md](SETUP-WINDOWS.md) prerequisites (Git for Windows, Python from
 > python.org with the py launcher), then follow the steps below in Git Bash: the installer is the
@@ -54,28 +54,20 @@ cd ~/projects/simplex_mind
 agy               # or claude / hermes — then type: initialize
 ```
 
-**Using Hermes Agent?** Wire Hermes into `~/projects/simplex_mind` in one command right after
-`bootstrap.sh` builds `venv/` (or first, if another CLI already initialized the brain):
-
-```bash
-cd ~/projects/simplex_mind
-venv/bin/python scripts/hermes_setup.py --apply
-```
-
-Everything stays on the same `develop` branch — no second branch or worktree is needed. See
-[docs/hermes-setup.md](docs/hermes-setup.md) for what `--apply` wires and how to check or undo it.
-
 The agent asks two questions — your machine ID (`L1` = laptop 1, `D1` = desktop 1; unique
 per computer) and whether to install the scheduled jobs (recommended; cron, or Task Scheduler on
 Windows) — then runs `scripts/bootstrap.sh`. That one script switches
-the fresh clone from `master` to `develop`, builds the `venv/` (requirements + the `simplex`
+the fresh clone to `develop`, builds the `venv/` (requirements + the `simplex`
 CLI), writes `projects.yaml`, creates the databases, downloads the embedding model, installs the
-scheduled jobs and runs the health check. Success ends with `RESULT: HEALTHY with N warning(s)` (Step 5 lists the warnings a new machine shows)
+scheduled jobs, wires Hermes automatically when run from inside `hermes` (`HERMES_SESSION_ID`
+detected; `--no-hermes` skips it), and runs the health check. Everything stays on the same
+`develop` branch — no second branch or worktree is needed. Success ends with
+`RESULT: HEALTHY with N warning(s)` (Step 5 lists the warnings a new machine shows)
 and `simplex_mind is initialized on machine L1`.
 
 **Then restart your AI CLI in the repo.** The hooks and the session
 digest must start from the new state; after the restart the digest no longer says
-`ONBOARDING INCOMPLETE`.
+`ONBOARDING INCOMPLETE` (and in `hermes --tui`, the `simplex` statusline widget and hooks are active).
 
 **Hookless CLIs (Codex / Cursor / Windsurf), or manual install:** run the installer yourself (pick one line; in Git Bash
 on Windows) — it is idempotent, so re-running it repairs a half-finished setup:
@@ -84,6 +76,18 @@ on Windows) — it is idempotent, so re-running it repairs a half-finished setup
 cd ~/projects/simplex_mind
 scripts/bootstrap.sh --machine L1                  # cron: yes
 scripts/bootstrap.sh --machine L1 --no-cron        # skip cron
+scripts/bootstrap.sh --machine L1 --hermes         # also wire Hermes from a plain terminal
+```
+
+**Adding Hermes to an already-initialized checkout:** if another CLI already initialized
+`simplex_mind`, wire Hermes once without re-running bootstrap (see
+[docs/hermes-setup.md](docs/hermes-setup.md)):
+
+```bash
+# macOS / Linux:
+venv/bin/python scripts/hermes_setup.py --apply
+# Windows (Git Bash):
+venv/Scripts/python.exe scripts/hermes_setup.py --apply
 ```
 
 If it stops with `bootstrap: FAILED — …`, the line names the fix; see
@@ -223,7 +227,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   `venv/Scripts/python.exe src/...` (see [SETUP-WINDOWS.md](SETUP-WINDOWS.md))
 - simplex_mind is a **sibling** of your project repos — it does not go inside them
 - `AGENTS.md` and `CLAUDE.md` coexist: the same tooling and rules, read by whichever CLI you use
-  (Antigravity CLI also loads `.agents/rules/agents-overflow.md` automatically so `AGENTS.md` is
+  (Antigravity CLI also loads `.agents/rules/agents-overflow-*.md` automatically so `AGENTS.md` is
   never truncated).
 - Hermes Agent setup, TUI widget, and runtime differences: [docs/hermes-setup.md](docs/hermes-setup.md)
   and [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md).

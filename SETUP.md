@@ -50,9 +50,12 @@ cd ~/projects/simplex_mind
 agy               # or your AI CLI (e.g. claude, hermes) — then type: initialize
 ```
 
-If you use Hermes Agent, run `venv/bin/python scripts/hermes_setup.py --apply` after `bootstrap.sh`
-builds `venv/` (or first if another CLI already initialized the brain), then restart `hermes` in
-`~/projects/simplex_mind`. See [docs/hermes-setup.md](docs/hermes-setup.md).
+If you start `hermes` in `~/projects/simplex_mind` and type `initialize`, `scripts/bootstrap.sh`
+wires Hermes automatically (`HERMES_SESSION_ID` is detected; `--no-hermes` skips it) — then
+restart `hermes`. If another CLI already initialized the brain, wire Hermes once with
+`venv/bin/python scripts/hermes_setup.py --apply` (Windows Git Bash:
+`venv/Scripts/python.exe scripts/hermes_setup.py --apply`). See
+[docs/hermes-setup.md](docs/hermes-setup.md).
 
 ### What the agent does when the user says "initialize"
 
@@ -82,11 +85,14 @@ git --version && uname -s
 ```bash
 scripts/bootstrap.sh --machine L1                  # scheduled jobs: yes
 scripts/bootstrap.sh --machine L1 --no-cron        # scheduled jobs: no
+scripts/bootstrap.sh --machine L1 --hermes         # also wire Hermes outside a Hermes session
 ```
 
-On Windows the agent runs the same line in Git Bash (or via `bash` from PowerShell).
+On Windows the agent runs the same line in Git Bash (or via `bash` from PowerShell). Inside a
+Hermes session (`HERMES_SESSION_ID` set), `bootstrap.sh` runs `scripts/hermes_setup.py --apply`
+automatically in step 9 (`--no-hermes` skips it).
 
-It prints nine numbered steps:
+It prints ten numbered steps:
 
 | # | Step | What it does |
 |---|---|---|
@@ -98,7 +104,8 @@ It prints nine numbered steps:
 | 6 | databases | `init.py`: `database/memory.db` (simplex_mind's memory store), `tickets.db`, `conversation_history.db`, `logs/` |
 | 7 | embedding model | loads the memory system's embedding model once through `memory/embed_memory.py`, so the first run downloads it (about 130 MB, needs internet) here rather than in the first memory-recall hook; a failure is a `WARN` and setup continues |
 | 8 | scheduled jobs | `scripts/setup_cron.sh`: one managed block in the user's crontab; other entries untouched. On Windows `scripts/setup_windows_tasks.ps1` registers per-user Task Scheduler tasks |
-| 9 | verify | marks onboarding complete, then runs `doctor.py` |
+| 9 | Hermes wiring | optional: runs `scripts/hermes_setup.py --apply` automatically when `HERMES_SESSION_ID` is set or `--hermes` is passed (`--no-hermes` skips; no-op outside Hermes sessions; warns and continues if Hermes `config.yaml` is missing) |
+| 10 | verify | marks onboarding complete, runs memory tree upkeep, then runs `doctor.py` |
 
 **Success:** the output ends with `RESULT: HEALTHY with N warning(s)`, then `simplex_mind is initialized on machine L1.` and a `Next:` line with two continuation lines, exit code 0. One warning (`memory sweep: never run`) is expected on a new machine. `local ci: gh not found / not logged in` appears until `gh auth login` has run (only `simplex ci` needs it). Each is a warning, not a failure.
 **Failure:** a `bootstrap: FAILED — …` line naming the fix; see
@@ -127,6 +134,7 @@ git config --local user.name simplex5 && git config --local user.email dev@simpl
 venv/bin/python src/utils/agent_skills/init.py
 venv/bin/python src/utils/agent_skills/memory/embed_memory.py --content warm-up   # downloads the embedding model once
 scripts/setup_cron.sh                                    # or skip cron
+venv/bin/python scripts/hermes_setup.py --apply          # optional: Hermes Agent only (auto-run when HERMES_SESSION_ID is set or --hermes is passed)
 venv/bin/python src/utils/agent_skills/init.py --mark-onboarded
 venv/bin/python src/utils/agent_skills/doctor.py
 ```
@@ -160,10 +168,14 @@ this repo, on every platform:
   macOS/Linux). `.agents/skills.json` exposes `.claude/skills/` directly with zero duplication.
   `simplex agents sync` generates `.agents/agents/*.md` from `.claude/agents/*.md` +
   `.agents/model_map.json` (with local per-machine overrides in gitignored
-  `.agents/model_map.local.json`) and generates `.agents/rules/agents-overflow.md` (<24,000 B) so
+  `.agents/model_map.local.json`) and generates `.agents/rules/agents-overflow-*.md` (<24,000 B) so
   `AGENTS.md` is never silently truncated.
-- **Hermes Agent (optional, `.hermes/` + `~/.hermes/`).** Running
-  `venv/bin/python scripts/hermes_setup.py --apply` wires `~/.hermes/config.yaml` hooks (through
+- **Hermes Agent (optional, `.hermes/` + `~/.hermes/`).** `scripts/bootstrap.sh` runs
+  `scripts/hermes_setup.py --apply` automatically when started inside Hermes (`HERMES_SESSION_ID`)
+  or with `--hermes` (`--no-hermes` skips it); on an already-initialized checkout, run
+  `venv/bin/python scripts/hermes_setup.py --apply` (Windows:
+  `venv/Scripts/python.exe scripts/hermes_setup.py --apply`). That wires `~/.hermes/config.yaml`
+  hooks (through
   `src/utils/agent_skills/hermes_bridge/` adapters), links the `simplex` delegation plugin
   (`~/.hermes/plugins/simplex`), and links the TUI statusline widget
   (`~/.hermes/tui-widgets/simplex.mjs`). `simplex agents sync` also keeps `.hermes/agents/*.md` in
@@ -221,7 +233,7 @@ Remove the cron jobs: `scripts/setup_cron.sh --remove`. Show what would be insta
 Statusline (optional, not installed by `bootstrap.sh`):
 - **Antigravity CLI (`agy`)**: `cp scripts/agy_statusline.sh ~/.gemini/antigravity-cli/statusline.sh`, then add `"statusLine": {"command": "bash ~/.gemini/antigravity-cli/statusline.sh"}` to `~/.gemini/antigravity-cli/settings.json`. Makes no network call.
 - **Claude Code (optional)**: `cp scripts/statusline.sh ~/.claude/statusline.sh`, then add `"statusLine": {"type": "command", "command": "bash ~/.claude/statusline.sh"}` to `~/.claude/settings.json`.
-- **Hermes Agent (optional)**: `venv/bin/python scripts/hermes_setup.py --apply` links `src/utils/agent_skills/hermes_bridge/tui_widgets/simplex.mjs` into `~/.hermes/tui-widgets/` for `hermes --tui` (`/simplex` toggles it).
+- **Hermes Agent (optional)**: wired automatically by `bootstrap.sh` inside Hermes (or with `--hermes`); otherwise `venv/bin/python scripts/hermes_setup.py --apply` (Windows: `venv/Scripts/python.exe scripts/hermes_setup.py --apply`) links `src/utils/agent_skills/hermes_bridge/tui_widgets/simplex.mjs` into `~/.hermes/tui-widgets/` for `hermes --tui` (`/simplex` toggles it).
 After pulling a change to the Antigravity or Claude script, copy it again (`simplex doctor` flags drift); for Hermes, restart `hermes --tui`. PRIVACY.md says what each reads and stores.
 
 Dashboard (optional, not installed by `bootstrap.sh`): `dashboard/bin/install` once, then `simplex-dashboard` starts the local browser dashboard over the brain's tickets, memory, checklists and history (`127.0.0.1:4317`, Ctrl-C stops it). It runs on the venv `bootstrap.sh` made and installs nothing into it. [dashboard/README.md](dashboard/README.md) has the steps and settings; PRIVACY.md says what it keeps.
@@ -354,7 +366,7 @@ Windows (Git Bash): the same lines with `py -3.12 -m venv venv` and `venv/Script
 ## Instruction files
 
 [`AGENTS.md`](AGENTS.md) (CLI-agnostic: Antigravity CLI, Codex, Cursor, Windsurf, Hermes — with
-generated `.agents/rules/agents-overflow.md` for Antigravity) and [`CLAUDE.md`](CLAUDE.md) (Claude
+generated `.agents/rules/agents-overflow-*.md` for Antigravity) and [`CLAUDE.md`](CLAUDE.md) (Claude
 Code) are the instruction files; the rule files in `docs/rules/` hold their detail. To use them
 elsewhere, copy the files whole. Do not paste sections of them into another document: a pasted copy
 drifts.
