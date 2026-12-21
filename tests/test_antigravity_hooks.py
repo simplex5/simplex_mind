@@ -77,6 +77,30 @@ def test_translate_tool_call_invoke_subagent_model_handling():
     assert args["model"] == "flash"
 
 
+@pytest.mark.parametrize("builtin_type", ["browser", "image-generator"])
+def test_invoke_subagent_antigravity_builtins_reach_agent_guard(builtin_type):
+    import agent_guard
+
+    for model_args in ({}, {"Model": "inherit"}):
+        tool_name, tool_input = agy_hooks.translate_tool_call({
+            "name": "invoke_subagent",
+            "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", **model_args},
+        })
+        assert tool_name == "Agent"
+        decision = agent_guard.decide_launch(tool_input, {}, lambda _: None)
+        assert (decision["kind"], decision["reason"], decision["agent_type"]) == (
+            "allow", "allow-list", builtin_type
+        )
+
+    tool_name, tool_input = agy_hooks.translate_tool_call({
+        "name": "invoke_subagent",
+        "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", "Model": "flash"},
+    })
+    assert tool_name == "Agent"
+    decision = agent_guard.decide_launch(tool_input, {}, lambda _: None)
+    assert (decision["kind"], decision["reason"]) == ("deny", "own-model")
+
+
 def test_translate_tool_call_mcp_and_unknown_passthrough():
     assert agy_hooks.translate_tool_call({
         "name": "call_mcp_tool",

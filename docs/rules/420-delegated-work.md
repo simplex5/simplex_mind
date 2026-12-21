@@ -31,8 +31,8 @@ tickets.db and memory.db are the only record, each line written when it happens,
 
 - Model and effort are set only in the agent definition files (`.agents/agents/*.md`, synced from
   `.claude/agents/*.md` + `.agents/model_map.json`); a launch never passes its own. A hook refuses a
-  launch that does, and a launch of an agent type with no definition file (`Explore`, `Plan` and
-  `claude-code-guide` excepted). A launch that names no type counts as `general-purpose`.
+  launch that does, and a launch of an agent type with no definition file (`Explore`, `Plan`,
+  `claude-code-guide`, `browser` and `image-generator` excepted). A launch that names no type counts as `general-purpose`.
 - Effort, every model: never `xhigh` or `max`. Haiku never below `high`, except the `price-checker` agent
   at `low`. A headless CLI run names both model and effort (e.g. `claude -p --model opus --effort low`,
   `agy -p --model ... --effort low`, or `hermes chat --query-file - --oneshot -Q --reasoning low`);

@@ -70,8 +70,9 @@ Seventeen checks per prompt, read-only on every protocol database:
    per PREF_THROTTLE prompts; the matched phrase is the hooks.db reason.
    Replay over 635 user-authored prompts on 2026-09-06: 2.8% fire rate.
 10. Delegation (SIMP-D1-079) — 3+ agents launched in this session (hooks.db
-   agent_launches, written by agent_guard.py; the allow-list types Explore,
-   Plan and claude-code-guide left out) later than the newest write to the
+   agent_launches, written by agent_guard.py; the allow-list types
+   `agent_guard.ALLOW_WITHOUT_FILE` (`Explore`, `Plan`, `claude-code-guide`,
+   `browser`, `image-generator`) left out) later than the newest write to the
    routed tickets.db or to the DB of a ticket a launch names -> demand a
    dispatch note on each work ticket. Repeats at most every
    DELEGATION_NAG_EVERY prompts while it holds.

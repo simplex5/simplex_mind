@@ -146,7 +146,7 @@ except ImportError:
 
 GATED_TOOLS = ("Agent", "Write", "Skill")  # must equal the settings.json matcher
 PROJECT_SEP = "--"                         # generator: `<project>--<role>`, `<project>--<procedure>`
-ALLOW_WITHOUT_FILE = ("Explore", "Plan", "claude-code-guide")   # user decision 2026-10-13
+ALLOW_WITHOUT_FILE = ("Explore", "Plan", "claude-code-guide", "browser", "image-generator")   # user decisions 2026-10-13, 2026-12-20 (SIMP-D2-302)
 DEFAULT_TYPE = "general-purpose"          # what an Agent call with no subagent_type runs
 OWN_SETTINGS = ("model", "effort")
 # Same pattern as conversation_db.TICKET_RE (a test holds the two equal).
