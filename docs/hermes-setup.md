@@ -10,29 +10,47 @@ Agent and Claude Code, see [HERMES-GAPS.md](HERMES-GAPS.md).
 You run Hermes directly from your main `simplex_mind` folder on `develop` — no second branch or
 linked worktree is needed.
 
-1. **Have `simplex_mind` initialized** (next to your project folders, not inside one):
+### Fresh clone (one step)
+
+On Windows, install the [SETUP-WINDOWS.md](../SETUP-WINDOWS.md) prerequisites first and run bash
+commands in **Git Bash** (using `venv/Scripts/python.exe` wherever examples below say
+`venv/bin/python`).
+
+1. **Clone `simplex_mind` beside your project folders and open Hermes in it:**
    ```bash
    git clone <repo-url> ~/projects/simplex_mind
    cd ~/projects/simplex_mind
-   scripts/bootstrap.sh --machine L1    # skip if venv/ and databases already exist
+   hermes --tui    # or: hermes — then type: initialize
    ```
-   (On Windows, run this in Git Bash after installing the [SETUP-WINDOWS.md](../SETUP-WINDOWS.md)
-   prerequisites; use `venv/Scripts/python.exe` wherever examples below say `venv/bin/python`.)
-2. **Wire Hermes in one command** from `~/projects/simplex_mind`:
+   When you type `initialize` inside Hermes, `scripts/bootstrap.sh` detects `HERMES_SESSION_ID`
+   and runs `scripts/hermes_setup.py --apply` automatically in step 9 (`--no-hermes` skips it).
+   From a plain terminal instead of inside Hermes, pass `--hermes`:
    ```bash
-   venv/bin/python scripts/hermes_setup.py --apply
+   scripts/bootstrap.sh --machine L1 --hermes
    ```
-3. **Open Hermes inside `~/projects/simplex_mind`** (not inside a project folder):
+2. **Restart Hermes inside `~/projects/simplex_mind`** (not inside a project folder):
    ```bash
    cd ~/projects/simplex_mind
    hermes --tui    # or: hermes
    ```
-4. **Verify it is healthy:**
+3. **Verify it is healthy:**
    ```bash
-   venv/bin/simplex doctor
+   venv/bin/simplex doctor            # Windows: venv/Scripts/simplex.exe doctor
    ```
    You should see `hermes hooks`, `hermes relay`, `hermes settings`, `hermes plugin`, and
    `hermes widget` all print `OK`.
+
+### Already-initialized checkout
+
+If another CLI already initialized `~/projects/simplex_mind` (`venv/` and databases already exist),
+wire Hermes in one command and then open `hermes --tui` inside `~/projects/simplex_mind`:
+
+```bash
+# macOS / Linux:
+venv/bin/python scripts/hermes_setup.py --apply
+# Windows (Git Bash):
+venv/Scripts/python.exe scripts/hermes_setup.py --apply
+```
 
 ## Wire it (one command)
 
