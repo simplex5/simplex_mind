@@ -879,13 +879,14 @@ def test_one_failing_subagent_file_does_not_stop_the_others(tmp_path, monkeypatc
 
 # ── SIMP-D2-275: Antigravity CLI transcript & subagent token ingestion ───────
 
-def _agy_session(home, cid, lines, title=None, filename="transcript_full.jsonl"):
-    logs = home / ".gemini" / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs"
+def _agy_session(home, cid, lines, title=None, filename="transcript_full.jsonl",
+                 product="antigravity-cli"):
+    logs = home / ".gemini" / product / "brain" / cid / ".system_generated" / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     path = logs / filename
     path.write_text("\n".join(json.dumps(r) for r in lines) + "\n", encoding="utf-8")
     if title is not None:
-        ann = home / ".gemini" / "antigravity-cli" / "annotations"
+        ann = home / ".gemini" / product / "annotations"
         ann.mkdir(parents=True, exist_ok=True)
         (ann / f"{cid}.pbtxt").write_text(f'title:"{title}"\n', encoding="utf-8")
     return path
@@ -1037,4 +1038,101 @@ def test_antigravity_ingest_health_and_transcript_fallback(tmp_path, monkeypatch
     conversation_ingest.run_ingestion()
     health_after = conversation_ingest.ingest_health(tmp_path / "conv.db", now=now)
     assert health_after["stale"] == []
+
+
+def test_antigravity_multi_product_dirs_and_hooked_subagent(tmp_path, monkeypatch):
+    """SIMP-D4-016: discover ~/.gemini/antigravity (2.0), antigravity-cli, and
+    antigravity-ide with per-product annotations, dedupe symlinks, and still file
+    subagent usage under the parent when SessionStart/PreInvocation SYSTEM_SDK
+    hooks precede the dispatch SYSTEM_MESSAGE."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    monkeypatch.setattr(conversation_ingest, "_DIR_CWD_CACHE", None)
+    monkeypatch.setattr(conversation_ingest, "_DEFAULT_SOURCE_DIRS", None)
+    _db(tmp_path, monkeypatch).close()
+
+    cli_cid = "aaaaaaaa-1111-2222-3333-444444444444"
+    app_cid = "bbbbbbbb-1111-2222-3333-444444444444"
+    ide_cid = "cccccccc-1111-2222-3333-444444444444"
+    sub_cid = "dddddddd-1111-2222-3333-444444444444"
+
+    _agy_session(home, cli_cid, [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": "2026-12-22T20:00:00Z", "content": "<USER_REQUEST>\nCLI prompt\n</USER_REQUEST>"},
+    ], title="CLI Session", product="antigravity-cli")
+
+    _agy_session(home, app_cid, [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": "2026-12-22T22:07:35Z", "content": "<USER_REQUEST>\nApp 2.0 prompt SIMP-D4-016\n</USER_REQUEST>"},
+        {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": "2026-12-22T22:07:37Z", "model": "gemini-4-neon-xhigh",
+         "input_tokens": 1000, "cache_read_tokens": 0, "output_tokens": 100, "content": "Working."},
+    ], title="Antigravity 2.0 Session", product="antigravity")
+
+    _agy_session(home, ide_cid, [
+        {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "created_at": "2026-12-22T22:09:00Z", "content": "<USER_REQUEST>\nIDE prompt\n</USER_REQUEST>"},
+    ], title="Antigravity IDE Session", product="antigravity-ide")
+
+    # Hooked Antigravity 2.0 subagent: SessionStart (with decoy sender= in digest) and
+    # PreInvocation SYSTEM_SDK messages precede the real SYSTEM dispatch message at step 2.
+    _agy_session(home, sub_cid, [
+        {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "created_at": "2026-12-22T22:20:08Z",
+         "content": "SessionStart digest mentioning decoy sender=deadbeef-0000-0000-0000-000000000000"},
+        {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "created_at": "2026-12-22T22:20:10Z", "content": "<reading-step>...</reading-step>"},
+        {"step_index": 2, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "created_at": "2026-12-22T22:20:10Z",
+         "content": f"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-22T22:20:07Z sender={app_cid} content=Build SIMP-D4-016"},
+        {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "created_at": "2026-12-22T22:20:15Z", "model": "gemini-4-neon-high",
+         "input_tokens": 5000, "cache_read_tokens": 500, "output_tokens": 200},
+    ], product="antigravity")
+
+    # Health check and scan_all discovery see all three Antigravity product roots
+    now = conversation_ingest._ts_epoch("2026-12-22T23:00:00Z")
+    health_before = conversation_ingest.ingest_health(tmp_path / "conv.db", now=now)
+    assert len(health_before["dirs"]) == 3
+    assert len(health_before["stale"]) == 3
+    assert len(conversation_ingest._discover_source_dirs(scan_all=True)) == 3
+
+    res = conversation_ingest.run_ingestion()
+    assert (res["files_processed"], res["subagent_files_processed"]) == (3, 1)
+    assert (res["usage_new"], res["subagent_usage_new"]) == (2, 1)
+
+    conn = conversation_db.get_connection()
+    slugs = {r[0]: r[1] for r in conn.execute("SELECT session_id, slug FROM sessions").fetchall()}
+    assert slugs == {
+        cli_cid: "CLI Session",
+        app_cid: "Antigravity 2.0 Session",
+        ide_cid: "Antigravity IDE Session",
+    }
+    assert sub_cid not in slugs
+    rows = _usage_rows(conn)
+    sub_row = rows[f"{sub_cid}#step-3"]
+    assert (sub_row["session_id"], sub_row["agent_id"], sub_row["ticket"], sub_row["counted"]) == (
+        app_cid, sub_cid, "SIMP-D4-016", 1)
+    conn.close()
+
+    health_after = conversation_ingest.ingest_health(tmp_path / "conv.db", now=now)
+    assert health_after["stale"] == []
+
+
+def test_antigravity_brain_dirs_dedupes_symlinks(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    real_dir = home / ".gemini" / "antigravity"
+    (real_dir / "brain").mkdir(parents=True)
+    link_dir = home / ".gemini" / "antigravity-cli"
+    try:
+        link_dir.symlink_to(real_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setattr("pathlib.Path.home", lambda: home)
+    dirs = conversation_ingest._antigravity_brain_dirs()
+    resolved = [str(d.resolve()) for d in dirs]
+    assert len(resolved) == len(set(resolved))
+    assert len(dirs) == 2  # antigravity-cli (symlink -> antigravity) deduped + antigravity-ide
+
 
