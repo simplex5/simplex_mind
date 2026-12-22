@@ -339,6 +339,14 @@ def test_terminal_test_run_records_pass_from_exit_code(hermes, exit_code, passed
     assert _evidence(hermes.tmp) == [("test", "Bash", passed)]
 
 
+def test_terminal_prefixed_npm_test_records_pass(hermes):
+    result = json.dumps({"output": "ℹ tests 3\nℹ pass 3\nℹ fail 0", "exit_code": 0, "error": None})
+    call = _tool_call("terminal", {"command": "npm --prefix /tmp/sample-app test"}, event="post_tool_call",
+                      result=result, status="ok", duration_ms=10)
+    assert hermes.run(evidence_capture_adapter, call) == (0, None)
+    assert _evidence(hermes.tmp) == [("test", "Bash", 1)]
+
+
 def test_evidence_result_that_is_not_json_stays_text(hermes):
     call = _tool_call("terminal", {"command": "pytest"}, event="post_tool_call", result="3 passed in 0.1s")
     hermes.run(evidence_capture_adapter, call)

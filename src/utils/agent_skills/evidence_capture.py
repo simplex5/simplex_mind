@@ -108,15 +108,20 @@ DOC_SUFFIXES = {".md", ".txt", ".rst", ".adoc"}
 
 # (kind, pattern) — first match wins; keep test above build so `make test`
 # is a test run, and the doctor is a build-class check.
+_NPM_PATH = r'(?:"(?:\\.|[^"\\])*"|\'[^\']*\'|\S+)'
+_NPM_PREFIX = rf'(?:\s+(?:--prefix(?:={_NPM_PATH}|\s+{_NPM_PATH})|-C\s+{_NPM_PATH}))*'
 CLASSIFIERS = [
     ("test", re.compile(
-        r"\bpytest\b|\bpython[0-9.]*(?:\.exe)?\s+-m\s+pytest\b|\bnpm\s+(?:run\s+)?test\b|\bvitest\b|"
+        rf"\bpytest\b|\bpython[0-9.]*(?:\.exe)?\s+-m\s+pytest\b|"
+        rf"\bnpm(?:\.(?:cmd|exe))?{_NPM_PREFIX}\s+(?:run\s+)?test\b|"
+        rf"\bnode(?:\.exe)?(?:\s+-\S+)*\s+--test\b|\bvitest\b|"
         r"\bjest\b|\bdotnet\s+test\b|\bgo\s+test\b|\bcargo\s+test\b|\bmake\s+test\b|"
         r"\bunity\b.*\b(?:run_tests|test)\b|\brun_tests\b", re.I)),
     ("lint", re.compile(
         r"\bruff(?:\.exe)?\b|\beslint\b|\bflake8\b|\bmypy\b|\bpylint\b|\bcargo\s+clippy\b", re.I)),
     ("build", re.compile(
-        r"\bnpm\s+run\s+build\b|\bdotnet\s+build\b|\bcargo\s+build\b|\bmsbuild\b|\bmake\b|"
+        rf"\bnpm(?:\.(?:cmd|exe))?{_NPM_PREFIX}\s+run\s+build\b|"
+        r"\bdotnet\s+build\b|\bcargo\s+build\b|\bmsbuild\b|\bmake\b|"
         r"\bsimplex\s+doctor\b|\bdoctor\.py\b", re.I)),
 ]
 
@@ -211,10 +216,13 @@ def passed_from_response(kind: str, resp):
     low = text.lower()
     if kind == "test":
         if re.search(r"\b\d+ failed\b|\berror(?:s)?\b.*collecting|\bfailures?:\s*[1-9]|"
-                     r"^(?:failed|error) ", low, re.M):
+                     r"^(?:failed|error) |^\s*[\u2139#]\s*(?:fail|cancelled)\s+[1-9]\d*\b", low, re.M):
             return 0
-        if re.search(r"\b\d+ passed\b|\ball tests passed\b|tests? (?:run|passed).*\b0 failed|"
-                     r"\[100%\]", low):
+        if (re.search(r"\b\d+ passed\b|\ball tests passed\b|tests? (?:run|passed).*\b0 failed|"
+                      r"\[100%\]", low)
+                or (re.search(r"^\s*[\u2139#]\s*tests\s+\d+\b", low, re.M)
+                    and re.search(r"^\s*[\u2139#]\s*pass\s+\d+\b", low, re.M)
+                    and re.search(r"^\s*[\u2139#]\s*fail\s+0\b", low, re.M))):
             return 1  # pytest -q prints only the progress line when everything passes
     elif kind == "lint":
         if "all checks passed" in low or "no issues found" in low:
