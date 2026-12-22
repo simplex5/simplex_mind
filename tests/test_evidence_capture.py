@@ -45,6 +45,18 @@ def env(tmp_path, monkeypatch):
     ("venv/Scripts/python.exe -m pytest -q tests/", "test"),
     ("pytest", "test"),
     ("npm test", "test"),
+    ("npm run test", "test"),
+    ("npm --prefix /tmp/app test", "test"),
+    ("npm --prefix /tmp/app run test", "test"),
+    ("npm --prefix=/tmp/app test", "test"),
+    ("npm -C /tmp/app test", "test"),
+    ('npm --prefix "C:/work tree/app" test', "test"),
+    ('npm -C "C:/work tree/app" run test', "test"),
+    ("npm --prefix ./build test", "test"),
+    ("npm --prefix ./contest test", "test"),
+    ("node --test", "test"),
+    ("node --test tests/a.test.js tests/b.test.js", "test"),
+    ("node.exe --test tests/a.test.js", "test"),
     ("dotnet test Foo.csproj", "test"),
     ("unity command run_tests --mode EditMode", "test"),
     ("make test", "test"),
@@ -54,6 +66,14 @@ def env(tmp_path, monkeypatch):
     ("simplex doctor", "build"),
     ("py src/utils/agent_skills/doctor.py", "build"),
     ("npm run build", "build"),
+    ("npm --prefix /tmp/app run build", "build"),
+    ("npm --prefix=/tmp/app run build", "build"),
+    ("npm -C /tmp/app run build", "build"),
+    ('npm -C "C:/work tree/app" run build', "build"),
+    ('npm --prefix "C:/work tree/app" run build', "build"),
+    ("npm --prefix ./test run build", "build"),
+    ("npm --prefix ./build run build", "build"),
+    ("node app.js", None),
     ("git status", None),
     ("ls -la", None),
     ("echo pytest is great", "test"),  # accepted false positive: word-level classifier
@@ -73,6 +93,11 @@ def test_passed_from_exit_status_keys_and_text():
     assert evidence_capture.passed_from_response("lint", "Found 3 errors.") == 0
     assert evidence_capture.passed_from_response("build", {"stdout": "doctor: HEALTHY"}) == 1
     assert evidence_capture.passed_from_response("test", {"stdout": "nothing conclusive"}) is None
+    assert evidence_capture.passed_from_response("test", {"stdout": "this pass through prose is not a runner summary"}) is None
+    assert evidence_capture.passed_from_response("test", {"stdout": "ℹ tests 3\nℹ pass 3\nℹ fail 0"}) == 1
+    assert evidence_capture.passed_from_response("test", {"stdout": "ℹ tests 3\nℹ pass 2\nℹ fail 1"}) == 0
+    assert evidence_capture.passed_from_response("test", {"stdout": "# tests 4\n# pass 4\n# fail 0"}) == 1
+    assert evidence_capture.passed_from_response("test", {"stdout": "# tests 4\n# pass 3\n# fail 1"}) == 0
     # measured harness shape: no exit code, pytest -q leaves only the progress line
     assert evidence_capture.passed_from_response(
         "test", {"interrupted": False, "isImage": False, "noOutputExpected": False,

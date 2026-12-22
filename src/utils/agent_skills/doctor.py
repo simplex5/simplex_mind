@@ -689,13 +689,14 @@ def check_hooks(root: Path) -> dict:
     required = ["session_digest.py", "protocol_gate.py",
                 "conversation_ingest.py", "pretooluse_gate.py", "push_guard.py", "pip_guard.py",
                 "rm_guard.py", "memory_recall.py", "evidence_capture.py", "verification_stop.py",
-                "agent_guard.py", "doctor_stop.py", "private_data_guard.py", "rule_guard.py"]
+                "agent_guard.py", "doctor_stop.py", "private_data_guard.py", "rule_guard.py",
+                "quick_loop_guard.py"]
     missing = [name for name in required if name not in blob]
     if missing:
         return _result("hooks", FAIL, f"not registered: {', '.join(missing)}", "restore .claude/settings.json from git")
     return _result("hooks", OK, "digest, gate, memory-recall, ingest, ticket-gate, push-guard, "
                                 "pip-guard, rm-guard, evidence-capture, verify-gate, agent-guard, "
-                                "doctor-stop, private-data-guard, rule-guard registered")
+                                "doctor-stop, private-data-guard, rule-guard, quick-loop-guard registered")
 
 
 _RULE_PATH_RE = re.compile(r"`(docs/rules/[\w.-]+\.md)`")

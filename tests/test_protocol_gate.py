@@ -591,7 +591,7 @@ def test_a_ticket_write_after_the_launches_keeps_the_gate_quiet(gate_env):
 def test_searches_plans_refusals_and_other_sessions_are_not_dispatches(gate_env):
     _full_tickets(gate_env.tickets_db, [("ALPH-T9-001", "in_progress", OLD, OLD, None)])
     _launch(2)                                   # two dispatches: under the threshold
-    for allowed in ("Explore", "Plan", "claude-code-guide"):
+    for allowed in protocol_gate._allow_without_file():
         _launch(2, agent_type=allowed, ticket=None)
     _launch(3, agent_type="general-purpose", outcome="refused")
     _launch(3, session="another")

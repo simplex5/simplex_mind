@@ -338,7 +338,7 @@ def test_a_script_that_is_gone_under_a_live_interpreter_fails(tmp_path, cfg):
     assert (f"session_digest_adapter.py on pre_llm_call runs {gone / 'session_digest_adapter.py'}, which does not "
             "exist: the interpreter exits 2 and the hook does nothing") in res["detail"]
     pre_tool = sum(1 for h in wiring.HOOKS if h.event == "pre_tool_call")
-    assert pre_tool == 7
+    assert pre_tool == 8
     blocking = problems(res)[:pre_tool]                                   # every blocking one leads the line
     assert all(b.split(" on ", 1)[1].startswith("pre_tool_call ") for b in blocking), blocking
     assert all("so Hermes blocks every" in b for b in blocking), blocking

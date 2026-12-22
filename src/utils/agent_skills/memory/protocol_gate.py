@@ -70,8 +70,9 @@ Seventeen checks per prompt, read-only on every protocol database:
    per PREF_THROTTLE prompts; the matched phrase is the hooks.db reason.
    Replay over 635 user-authored prompts on 2026-09-06: 2.8% fire rate.
 10. Delegation (SIMP-D1-079) — 3+ agents launched in this session (hooks.db
-   agent_launches, written by agent_guard.py; the allow-list types Explore,
-   Plan and claude-code-guide left out) later than the newest write to the
+   agent_launches, written by agent_guard.py; the allow-list types
+   `agent_guard.ALLOW_WITHOUT_FILE` (`Explore`, `Plan`, `claude-code-guide`,
+   `browser`, `image-generator`) left out) later than the newest write to the
    routed tickets.db or to the DB of a ticket a launch names -> demand a
    dispatch note on each work ticket. Repeats at most every
    DELEGATION_NAG_EVERY prompts while it holds.
@@ -1115,9 +1116,9 @@ def main() -> int:
     # session. Its project is its record, which a switch changes mid-session,
     # so "this session's project" below is the resolver's answer, not the stamp.
     hermes = project_resolver._hermes_session() is not None
-    prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
-    if prompt.startswith("/"):
-        prompt = ""  # slash commands are not the user's words
+    raw_prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
+    is_slash = raw_prompt.startswith("/")
+    prompt = "" if is_slash else raw_prompt
 
     # Not the user's turn (SIMP-D2-148). Measured 2026-10-06: one session's
     # state read prompts=30 for 2 human prompts, and 18 of 86 demands in 30 days
@@ -1136,6 +1137,19 @@ def main() -> int:
     if isinstance(loaded, dict):
         state.update(loaded)
     state["prompts"] = int(state.get("prompts", 0)) + 1
+    # User-turn boundary for quick_loop_guard (SIMP-D2-304): any non-empty real
+    # user prompt (never task-notification, harness-prompt, or slash command)
+    # resets Quick-mode same-check failure streaks via latest_evidence_id.
+    if raw_prompt and not is_slash:
+        hook_state.set_state(
+            hook_state.TURN_HOOK,
+            session_id,
+            {
+                "turn": state["prompts"],
+                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                "evidence_id": hook_state.latest_evidence_id(session_id),
+            },
+        )
     # The SessionStart stamp is the session start (SIMP-D2-108); the first
     # prompt stamps it only for sessions that predate that hook. The reframe
     # and ref-drift checks scope "this session" with it (SIMP-D2-063).

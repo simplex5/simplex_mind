@@ -207,6 +207,8 @@ def _pretooluse_scripts(tool_name: str) -> List[str]:
         scripts.append("private_data_guard.py")
     if tool_name in ("Edit", "Write") or tool_name.startswith("mcp__"):
         scripts.append("tickets/pretooluse_gate.py")
+    if tool_name in ("Edit", "Write", "Bash") or tool_name.startswith("mcp__"):
+        scripts.append("quick_loop_guard.py")
     if tool_name == "Bash":
         scripts.extend(["push_guard.py", "pip_guard.py", "rm_guard.py"])
     if tool_name in ("Agent", "Write"):

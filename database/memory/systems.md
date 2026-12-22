@@ -350,6 +350,14 @@ compaction, every time until it is read, printing `[rule-guard: read <file> firs
 table is the only list of triggers; `evidence_capture.py` records the reads in hooks.db. A
 subagent's call is never refused, a missing rule file is skipped, and a crash lets the call
 through with `[rule-guard degraded: ...]`. `simplex doctor` has a `rule index` check.
+Extended 2026-12-22 (SIMP-D2-303, SIMP-D2-304): `evidence_capture.py` now classifies `npm --prefix`/`-C`
+and `node --test` commands and parses Node's built-in test runner summary when no exit code is
+present. `quick_loop_guard.py` (PreToolUse, wired across Claude Code, Antigravity CLI, and Hermes via
+`quick_loop_guard_adapter.py`) adds a Quick-mode same-check circuit breaker: after 3 consecutive
+failures of the same `(kind, command)` in one real user turn (`hook_state.TURN_HOOK`, stamped by
+`protocol_gate.py`; configurable via `quick_failure_threshold`), it blocks further code mutations and
+test/lint/build runs while keeping reads/inspection and ticket/memory bookkeeping open, logs every
+trigger in hooks.db, and prompts the agent to ask the user (`debug:`, `careful:`, or a redirect).
 
 **Conversation views + memory distiller** (SIMP-D2-041/043/046, 2026-09-05, user-shaped):
 conversation_history migration 4 keys `ingest_state` by transcript directory with a tail-hash
@@ -563,7 +571,7 @@ of it are adapted from Superpowers 6.4.1 (MIT), and that plugin is switched off 
 `<repo>/.work/<TICKET-ID>/` of the ticket's own checkout, ignored by git (SIMP-D1-088, 2026-10-15; config key `work_dir` moves every folder under one root), never cleaned automatically;
 `simplex review-package` writes the diff for a review there. `agent_guard.py` (PreToolUse on
 `Agent|Write|Skill`) refuses a launch that sets its own model or effort and an agent type with no
-definition file (`Explore`, `Plan` and `claude-code-guide` excepted; since SIMP-D1-234, 2026-11-09, `.claude/agents/Explore.md` and `Plan.md` override the built-ins at opus medium, tested in a fresh session), since SIMP-D1-202 a sized agent that names no ticket or whose ticket has no size or one its variant does not serve, since SIMP-D1-196 (2026-11-09) a launch whose prompt or brief file (a named `.md` under a scratch root with `brief` in its name) names a report file Claude Code refuses (a `.md` name starting with report, summary, findings or analysis) and a subagent Write of such a file, with the safe name `out-<name>`, and since C12a (SIMP-D1-131) a
+definition file (`Explore`, `Plan`, `claude-code-guide`, `browser` and `image-generator` excepted; since SIMP-D1-234, 2026-11-09, `.claude/agents/Explore.md` and `Plan.md` override the built-ins at opus medium, tested in a fresh session), since SIMP-D1-202 a sized agent that names no ticket or whose ticket has no size or one its variant does not serve, since SIMP-D1-196 (2026-11-09) a launch whose prompt or brief file (a named `.md` under a scratch root with `brief` in its name) names a report file Claude Code refuses (a `.md` name starting with report, summary, findings or analysis) and a subagent Write of such a file, with the safe name `out-<name>`, and since C12a (SIMP-D1-131) a
 generated `<project>--` agent or skill of a project other than the session's own (every one in a
 branch-mode session), logs every launch to hooks.db `agent_launches` (`simplex agents` shows the log)
 and every Skill call to `hook_events`, and keeps the Write-tool calls of report-only agents

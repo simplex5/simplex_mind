@@ -129,15 +129,17 @@ def test_allow_list_types_launch_without_a_file(env, agent_type):
     assert (row["outcome"], row["reason"], row["model"]) == ("launched", "allow-list", None)
 
 
-def test_allow_list_is_the_three_the_user_chose():
-    assert agent_guard.ALLOW_WITHOUT_FILE == ("Explore", "Plan", "claude-code-guide")
+def test_allow_list_is_the_five_the_user_chose():
+    assert agent_guard.ALLOW_WITHOUT_FILE == (
+        "Explore", "Plan", "claude-code-guide", "browser", "image-generator"
+    )
 
 
 @pytest.mark.parametrize("extra, word", [
     ({"model": "opus"}, "model"), ({"effort": "low"}, "effort"),
     ({"model": "haiku", "effort": "high"}, "model or effort"),
 ])
-@pytest.mark.parametrize("agent_type", ["scribe", "Explore"])
+@pytest.mark.parametrize("agent_type", ["scribe", "Explore", "browser", "image-generator"])
 def test_launch_with_its_own_model_or_effort_is_refused(env, extra, word, agent_type):
     _, out = env.run(tool_input={"subagent_type": agent_type, "prompt": "x", **extra})
     assert _is_deny(out) and f"must not set its own {word}" in _reason(out)

@@ -2,7 +2,8 @@
 # conftest.py marks each one an expected failure on Windows only. One test id per line, from server/tests/ on.
 # strict: fails on every run; a listed test that passes fails the run, so take it off this list when it is fixed.
 # flaky: fails on some runs only; allowed to pass or fail. Never move a strict test here to quiet a run.
-# Measured on D2 (Windows 10, Node 18.16, pytest -n auto), three full runs.
+# Measured on D2 (Windows 10, pytest -n auto); originally Node 18.16 (three full runs),
+# updated 2026-12-22 after D2 moved to Node v26.15.1 (test_checklist_write.py now passes).
 
 [strict]
 server/tests/test_brain_check.py::test_an_attribute_the_server_only_assigns_is_neither_required_nor_drift
@@ -21,36 +22,6 @@ server/tests/test_captures.py::test_settings_answers_the_default_folder_before_a
 server/tests/test_captures.py::test_the_shared_sticky_trash_of_the_disk_is_tried_first
 server/tests/test_captures.py::test_the_shared_trash_folder_of_this_user_is_used_when_it_exists
 server/tests/test_captures.py::test_the_trashinfo_holds_the_percent_encoded_path_and_the_local_deletion_date
-server/tests/test_checklist_write.py::test_a_completed_checklist_is_403
-server/tests/test_checklist_write.py::test_a_foreign_origin_cannot_write_marks_or_send_back
-server/tests/test_checklist_write.py::test_a_send_back_with_a_stale_hash_gets_409_and_writes_nothing
-server/tests/test_checklist_write.py::test_an_existing_twin_is_409_without_overwrite_and_replaced_with_it
-server/tests/test_checklist_write.py::test_it_rejects_a_broken_or_doubled_seen_block
-server/tests/test_checklist_write.py::test_it_rejects_a_changed_word
-server/tests/test_checklist_write.py::test_it_rejects_a_seen_block_in_the_middle_of_a_step
-server/tests/test_checklist_write.py::test_it_rejects_a_tick_on_a_line_the_original_had_not_as_a_box
-server/tests/test_checklist_write.py::test_it_rejects_an_added_line_outside_a_seen_block
-server/tests/test_checklist_write.py::test_send_back_keeps_crlf_and_a_missing_final_newline[90-2026-10-16_synthetic-crlf-manual-tests.md]
-server/tests/test_checklist_write.py::test_send_back_keeps_crlf_and_a_missing_final_newline[91-2026-10-16_synthetic-no-final-newline-manual-tests.md]
-server/tests/test_checklist_write.py::test_send_back_writes_the_twin_exactly_and_answers_the_line_for_claude
-server/tests/test_checklist_write.py::test_text_that_is_not_the_checklist_with_marks_is_422_and_writes_nothing
-server/tests/test_checklist_write.py::test_the_file_route_and_send_back_name_the_path_as_the_list_does_through_a_symlinked_project[project-and-testing-link]
-server/tests/test_checklist_write.py::test_the_file_route_and_send_back_name_the_path_as_the_list_does_through_a_symlinked_project[project-link]
-server/tests/test_checklist_write.py::test_the_server_finds_the_step_ends_the_web_parser_finds
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[01-2026-10-15_scratch-folder-in-repo-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[01-2026-10-16_recall-battery-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[02-2026-09-05_backlog-sweep-round2-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[02-2026-09-30_statusline-active-branch-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[02-2026-10-07_ticket-findings-groups-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[02-2026-10-15_recall-measure-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[02-2026-10-15_recall-measure-manual-tests_reviewed.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[04-2026-10-13_statusline-live-copy-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[90-2026-10-16_synthetic-crlf-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_a_real_export[91-2026-10-16_synthetic-no-final-newline-manual-tests.md]
-server/tests/test_checklist_write.py::test_the_shape_check_accepts_an_unmarked_steps_evidence_block_and_nothing_else
-server/tests/test_checklist_write.py::test_the_write_is_atomic_when_the_replace_fails
-server/tests/test_checklist_write.py::test_there_are_ten_fixtures_and_node_reads_them_with_their_line_endings
-server/tests/test_checklist_write.py::test_two_send_backs_racing_for_a_new_twin_the_second_gets_409
 server/tests/test_docs.py::test_launch_exit_0_and_a_child_still_running_are_success
 server/tests/test_docs.py::test_launch_reports_an_early_failure_with_xdg_opens_words
 server/tests/test_goals.py::test_a_goal_file_that_cannot_be_looked_at_is_reported_on_any_python

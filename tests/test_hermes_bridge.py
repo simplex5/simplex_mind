@@ -57,6 +57,7 @@ import pip_guard_adapter  # noqa: E402
 import protocol_gate_adapter  # noqa: E402
 import private_data_guard_adapter  # noqa: E402
 import push_guard_adapter  # noqa: E402
+import quick_loop_guard_adapter  # noqa: E402
 import rule_guard_adapter  # noqa: E402
 import session_digest_adapter  # noqa: E402
 import ticket_gate_adapter  # noqa: E402
@@ -64,8 +65,8 @@ import verify_gate_adapter  # noqa: E402
 from memory import hook_state  # noqa: E402
 
 ADAPTERS = (doctor_stop_adapter, evidence_capture_adapter, memory_recall_adapter, pip_guard_adapter, protocol_gate_adapter,
-            private_data_guard_adapter, push_guard_adapter, rule_guard_adapter, session_digest_adapter, ticket_gate_adapter,
-            verify_gate_adapter)
+            private_data_guard_adapter, push_guard_adapter, quick_loop_guard_adapter, rule_guard_adapter, session_digest_adapter,
+            ticket_gate_adapter, verify_gate_adapter)
 # The brain scripts these tests run for real, in this process (so conftest's temp
 # hooks.db holds): script path -> module name.
 REAL_SCRIPTS = {
@@ -77,6 +78,7 @@ REAL_SCRIPTS = {
     "doctor_stop.py": "doctor_stop",
     "rule_guard.py": "rule_guard",
     "private_data_guard.py": "private_data_guard",
+    "quick_loop_guard.py": "quick_loop_guard",
 }
 REAL_RUN_SCRIPT = bridge.run_script   # the unpatched one: the hermes fixture replaces it per test
 
@@ -337,6 +339,33 @@ def test_terminal_test_run_records_pass_from_exit_code(hermes, exit_code, passed
                       result=result, status="ok", duration_ms=10)
     assert hermes.run(evidence_capture_adapter, call) == (0, None)
     assert _evidence(hermes.tmp) == [("test", "Bash", passed)]
+
+
+def test_terminal_prefixed_npm_test_records_pass(hermes):
+    result = json.dumps({"output": "ℹ tests 3\nℹ pass 3\nℹ fail 0", "exit_code": 0, "error": None})
+    call = _tool_call("terminal", {"command": "npm --prefix /tmp/sample-app test"}, event="post_tool_call",
+                      result=result, status="ok", duration_ms=10)
+    assert hermes.run(evidence_capture_adapter, call) == (0, None)
+    assert _evidence(hermes.tmp) == [("test", "Bash", 1)]
+
+
+def test_quick_loop_guard_adapter_blocks_mutations_and_checks_after_three_failures(hermes):
+    for _ in range(3):
+        hook_state.log_evidence("hs1", "test", "Bash", 0, "npm --prefix /tmp/app test")
+    rc, out = hermes.run(quick_loop_guard_adapter, _tool_call("patch", {"path": "/p/a.js"}))
+    assert rc == 0 and out["action"] == "block"
+    assert "[quick-loop-guard: test failed 3x in one turn" in out["message"]
+    rc, out = hermes.run(quick_loop_guard_adapter, _tool_call("execute_code", {"code": "print(1)"}))
+    assert rc == 0 and out["action"] == "block"
+    rc, out = hermes.run(quick_loop_guard_adapter, _tool_call("terminal", {"command": "npm --prefix /tmp/app test"}))
+    assert rc == 0 and out["action"] == "block"
+    # Inspection and bookkeeping stay open
+    assert hermes.run(quick_loop_guard_adapter, _tool_call("read_file", {"path": "/p/a.js"})) == (0, None)
+    assert hermes.run(quick_loop_guard_adapter, _tool_call("terminal", {"command": "git status"})) == (0, None)
+    assert hermes.run(
+        quick_loop_guard_adapter,
+        _tool_call("terminal", {"command": 'simplex ticket update --id SIMP-D2-304 --note "npm test failed"'}),
+    ) == (0, None)
 
 
 def test_evidence_result_that_is_not_json_stays_text(hermes):
@@ -1620,6 +1649,7 @@ def test_a_session_that_has_a_record_keeps_it(hermes):
     (push_guard_adapter, lambda s: _tool_call("terminal", {"command": "ls"}, session=s)),
     (pip_guard_adapter, lambda s: _tool_call("terminal", {"command": "ls"}, session=s)),
     (rule_guard_adapter, lambda s: _tool_call("terminal", {"command": "ls"}, session=s)),
+    (quick_loop_guard_adapter, lambda s: _tool_call("terminal", {"command": "ls"}, session=s)),
     (delegate_adapter, lambda s: _tool_call("delegate_task", {"goal": "look"}, session=s)),
     (evidence_capture_adapter, lambda s: _tool_call("read_file", {"path": "/tmp/x.txt"}, event="post_tool_call",
                                                     session=s, result=json.dumps({"error": "nope"}))),
