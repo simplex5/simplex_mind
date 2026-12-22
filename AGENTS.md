@@ -365,9 +365,9 @@ decisions, preferences learned and systems changed.
   <name>` overrides. Read and update commands find the project from the id.
 - **Hard rule: a ticket exists before any work that edits files.** Create it, or
   update the one you work under, in this session before the first edit. Talk mode is the only
-  exemption. Hook-enabled runtimes run `pretooluse_gate.py` (note: Antigravity CLI's PreToolUse
-  adapter currently drops advisory non-deny warnings), and hookless runtimes have no hook — keep the
-  rule yourself in all cases.
+  exemption. Hook-enabled runtimes run `pretooluse_gate.py` (Antigravity CLI surfaces its advisory
+  warning on the next `PreInvocation`), and hookless runtimes have no hook — keep the rule yourself
+  in all cases.
 - **Hard rule: the user asks about tickets without naming a project: ask which project.** With a
   project active, every ticket query is scoped to it; `--all-projects` only with no project active.
 - **The type is inferred** from the request: bug, feature, task, improvement, documentation, consideration.

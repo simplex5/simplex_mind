@@ -17,6 +17,7 @@ Guarantees:
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +29,12 @@ except ImportError:
     from _common import REPO_ROOT
 
 VALID_EVENTS = ("SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop")
+# Antigravity built-in subagents whose harness prompt requires a specific non-inherit
+# default Model (never pro/XHigh); treated like "inherit" rather than a user override
+# (SIMP-D4-015). Any other model (e.g. "pro") still passes through to agent_guard.
+BUILTIN_DEFAULT_MODELS: Dict[str, str] = {"browser": "flash"}
+TRANSCRIPT_TAIL_BYTES = 256 * 1024
+TRANSCRIPT_MAX_OUTPUT_CHARS = 16_000
 
 
 def default_output(event: str) -> Dict[str, Any]:
@@ -70,7 +77,22 @@ def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
         return ("Write", {"file_path": path if path is not None else ""})
     if name == "read_file":
         path = args.get("Path")
-        return ("Read", {"file_path": path if path is not None else ""})
+        read_input: Dict[str, Any] = {"file_path": path if path is not None else ""}
+        start = args.get("StartLine")
+        end = args.get("EndLine")
+        byte_offset = args.get("ByteOffset")
+        if start is not None:
+            read_input["offset"] = start
+        elif isinstance(byte_offset, int) and not isinstance(byte_offset, bool) and byte_offset > 0:
+            # Mid-file continuation read: mark offset > 1 so evidence_capture._whole_read() is False.
+            read_input["offset"] = max(2, byte_offset)
+        if end is not None:
+            try:
+                start_i = int(start) if start is not None else 1
+                read_input["limit"] = max(1, int(end) - start_i + 1)
+            except (TypeError, ValueError):
+                read_input["limit"] = end
+        return ("Read", read_input)
     if name == "invoke_subagent":
         subagent_type = args.get("TypeName")
         description = args.get("Role")
@@ -81,7 +103,8 @@ def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
             "prompt": prompt if prompt is not None else "",
         }
         model = args.get("Model")
-        if isinstance(model, str) and model and model != "inherit":
+        default_model = BUILTIN_DEFAULT_MODELS.get(str(subagent_type or ""))
+        if isinstance(model, str) and model and model not in ("inherit", default_model):
             tool_input["model"] = model
         return ("Agent", tool_input)
     if name == "call_mcp_tool":
@@ -100,11 +123,119 @@ def _common_fields(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
     session_id = payload.get("conversationId") or payload.get("session_id") or "unknown"
     cwd = payload.get("cwd") or str(repo_root)
     transcript_path = payload.get("transcriptPath") or payload.get("transcript_path") or ""
-    return {
+    fields: Dict[str, Any] = {
         "session_id": str(session_id),
         "cwd": str(cwd),
         "transcript_path": str(transcript_path),
     }
+    agent_type = payload.get("agentType") or payload.get("agent_type")
+    if isinstance(agent_type, str) and agent_type.strip():
+        fields["agent_type"] = agent_type.strip()
+    return fields
+
+
+def _advisory_path(repo_root: Path, session_id: str) -> Path:
+    clean = re.sub(r"[^A-Za-z0-9_-]", "_", str(session_id or "unknown"))[:64] or "unknown"
+    return Path(repo_root) / "database" / "relay-state" / "agy-advisory" / f"{clean}.json"
+
+
+def _queue_advisory(repo_root: Path, session_id: str, messages: List[str]) -> None:
+    """Persist non-blocking PreToolUse advisory notices so the next PreInvocation
+    can surface them via injectSteps (Antigravity PreToolUse has no injectSteps;
+    SIMP-D4-015). Fail-open: any I/O error is silently ignored."""
+    cleaned = [m.strip() for m in messages if isinstance(m, str) and m.strip()]
+    if not cleaned:
+        return
+    try:
+        path = _advisory_path(repo_root, session_id)
+        existing: List[str] = []
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    existing = [m for m in loaded if isinstance(m, str) and m.strip()]
+            except Exception:
+                existing = []
+        for msg in cleaned:
+            if msg not in existing:
+                existing.append(msg)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(existing), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _pop_advisories(repo_root: Path, session_id: str) -> List[str]:
+    """Drain and clear queued PreToolUse advisories for `session_id` (fail-open)."""
+    try:
+        path = _advisory_path(repo_root, session_id)
+        if not path.is_file():
+            return []
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        finally:
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        if isinstance(loaded, list):
+            return [m.strip() for m in loaded if isinstance(m, str) and m.strip()]
+        return []
+    except Exception:
+        return []
+
+
+def _transcript_step_response(transcript_path: str, step_idx: Any) -> Optional[Dict[str, Any]]:
+    """Read the real exit_code and bounded command output for `step_idx` from
+    Antigravity's transcript.jsonl tail (SIMP-D4-015). Antigravity PostToolUse
+    omits tool stdout and may leave `error` empty when run_command exits non-zero
+    with status DONE, so evidence_capture needs the transcript record for both
+    commit detection and test-failure tracking. Fail-open: returns None if absent."""
+    if not transcript_path or not isinstance(step_idx, int) or isinstance(step_idx, bool):
+        return None
+    path = Path(transcript_path).expanduser()
+    try:
+        if not path.is_file():
+            return None
+        size = path.stat().st_size
+        start = max(0, size - TRANSCRIPT_TAIL_BYTES)
+        with open(path, "rb") as f:
+            f.seek(start)
+            chunk = f.read()
+        if start > 0:
+            nl = chunk.find(b"\n")
+            if nl >= 0:
+                chunk = chunk[nl + 1:]
+    except OSError:
+        return None
+
+    for raw_line in reversed(chunk.splitlines()):
+        if not raw_line.strip():
+            continue
+        try:
+            rec = json.loads(raw_line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        rec_idx = rec.get("step_index")
+        if rec_idx is None:
+            rec_idx = rec.get("stepIdx")
+        if rec_idx != step_idx:
+            continue
+        resp: Dict[str, Any] = {}
+        ec = rec.get("exit_code")
+        if isinstance(ec, int) and not isinstance(ec, bool):
+            resp["exit_code"] = ec
+        content = rec.get("content")
+        if isinstance(content, str) and content:
+            if len(content) > TRANSCRIPT_MAX_OUTPUT_CHARS:
+                content = content[:4000] + "\n...\n" + content[-(TRANSCRIPT_MAX_OUTPUT_CHARS - 4005):]
+            resp["stdout"] = content
+        return resp if resp else None
+    return None
 
 
 def _child_env(repo_root: Path) -> Dict[str, str]:
@@ -182,18 +313,20 @@ def _handle_session_start(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
 
 
 def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    common = _common_fields(payload, repo_root)
+    advisories = _pop_advisories(repo_root, common["session_id"])
     inv_num = payload.get("invocationNum")
     if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num != 0:
-        return {}
+        return _inject_response("\n\n".join(advisories))
     prompt = payload.get("lastUserInput")
     if prompt is None:
         prompt = payload.get("prompt")
     hook_input = {
         "hook_event_name": "UserPromptSubmit",
         "prompt": str(prompt) if prompt is not None else "",
-        **_common_fields(payload, repo_root),
+        **common,
     }
-    blocks: List[str] = []
+    blocks: List[str] = list(advisories)
     for script, timeout in (("memory/protocol_gate.py", 20), ("memory/memory_recall.py", 12)):
         ctx = _extract_context(_run_script(script, hook_input, timeout=timeout, repo_root=repo_root))
         if ctx:
@@ -231,15 +364,14 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
         hook_input["tool_use_id"] = str(tool_call["id"])
 
     ask_reason: Optional[str] = None
+    advisories: List[str] = []
     for script in _pretooluse_scripts(tool_name):
         res = _run_script(script, hook_input, timeout=15, repo_root=repo_root)
         if not isinstance(res, dict):
             continue
         hso = res.get("hookSpecificOutput")
-        if not isinstance(hso, dict):
-            continue
-        decision = hso.get("permissionDecision")
-        reason = hso.get("permissionDecisionReason") or res.get("systemMessage")
+        decision = hso.get("permissionDecision") if isinstance(hso, dict) else None
+        reason = (hso.get("permissionDecisionReason") if isinstance(hso, dict) else None) or res.get("systemMessage")
         if decision == "deny":
             return {
                 "decision": "deny",
@@ -247,6 +379,13 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
             }
         if decision == "ask" and ask_reason is None:
             ask_reason = str(reason) if reason else "Confirmation required by simplex_mind guard"
+            continue
+        if decision is None:
+            ctx = _extract_context(res)
+            if ctx:
+                advisories.append(ctx)
+    if advisories:
+        _queue_advisory(repo_root, hook_input["session_id"], advisories)
     if ask_reason is not None:
         return {"decision": "ask", "reason": ask_reason}
     return {"decision": "allow"}
@@ -255,18 +394,28 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
 def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     tool_name, tool_input = translate_tool_call(tool_call)
+    common = _common_fields(payload, repo_root)
     err = payload.get("error")
-    tool_response: Dict[str, Any] = (
-        {"exit_code": 1, "is_error": True, "stderr": str(err)}
-        if err
-        else {"exit_code": 0}
+    transcript_resp = (
+        _transcript_step_response(common["transcript_path"], payload.get("stepIdx"))
+        if tool_name == "Bash"
+        else None
     )
+    if err:
+        tool_response: Dict[str, Any] = {"exit_code": 1, "is_error": True, "stderr": str(err)}
+        if transcript_resp and "stdout" in transcript_resp:
+            tool_response["stdout"] = transcript_resp["stdout"]
+    elif transcript_resp is not None:
+        tool_response = dict(transcript_resp)
+        tool_response.setdefault("exit_code", 0)
+    else:
+        tool_response = {"exit_code": 0}
     hook_input: Dict[str, Any] = {
         "hook_event_name": "PostToolUse",
         "tool_name": tool_name,
         "tool_input": tool_input,
         "tool_response": tool_response,
-        **_common_fields(payload, repo_root),
+        **common,
     }
     if tool_call.get("id") is not None:
         hook_input["tool_use_id"] = str(tool_call["id"])

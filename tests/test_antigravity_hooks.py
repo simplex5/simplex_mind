@@ -38,6 +38,22 @@ def test_translate_tool_call_core_tools():
         "args": {"Path": "docs/rules/640-file-sweep.md"},
     }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md"})
 
+    # Partial read_file translates StartLine/EndLine/ByteOffset so evidence_capture knows it is not whole (SIMP-D4-015)
+    assert agy_hooks.translate_tool_call({
+        "name": "read_file",
+        "args": {"Path": "docs/rules/640-file-sweep.md", "StartLine": 1, "EndLine": 50},
+    }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md", "offset": 1, "limit": 50})
+
+    assert agy_hooks.translate_tool_call({
+        "name": "read_file",
+        "args": {"Path": "docs/rules/640-file-sweep.md", "StartLine": 25},
+    }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md", "offset": 25})
+
+    assert agy_hooks.translate_tool_call({
+        "name": "read_file",
+        "args": {"Path": "docs/rules/640-file-sweep.md", "ByteOffset": 46080},
+    }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md", "offset": 46080})
+
     # Legacy fallback when "args" is absent and "arguments" is supplied
     assert agy_hooks.translate_tool_call({
         "name": "edit_file",
@@ -81,7 +97,11 @@ def test_translate_tool_call_invoke_subagent_model_handling():
 def test_invoke_subagent_antigravity_builtins_reach_agent_guard(builtin_type):
     import agent_guard
 
-    for model_args in ({}, {"Model": "inherit"}):
+    allowed_models = [{}, {"Model": "inherit"}]
+    if builtin_type == "browser":
+        # Antigravity's built-in browser prompt defaults to Model="flash" (SIMP-D4-015)
+        allowed_models.append({"Model": "flash"})
+    for model_args in allowed_models:
         tool_name, tool_input = agy_hooks.translate_tool_call({
             "name": "invoke_subagent",
             "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", **model_args},
@@ -92,13 +112,29 @@ def test_invoke_subagent_antigravity_builtins_reach_agent_guard(builtin_type):
             "allow", "allow-list", builtin_type
         )
 
+    denied_model = "pro" if builtin_type == "browser" else "flash"
     tool_name, tool_input = agy_hooks.translate_tool_call({
         "name": "invoke_subagent",
-        "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", "Model": "flash"},
+        "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", "Model": denied_model},
     })
     assert tool_name == "Agent"
     decision = agent_guard.decide_launch(tool_input, {}, lambda _: None)
     assert (decision["kind"], decision["reason"]) == ("deny", "own-model")
+
+
+def test_read_file_partial_ranges_rejected_by_evidence_capture_whole_read():
+    import evidence_capture
+
+    _, whole = agy_hooks.translate_tool_call({"name": "read_file", "args": {"Path": "docs/rules/310-memory-tools.md"}})
+    assert evidence_capture._whole_read(whole) is True
+
+    for partial_args in (
+        {"Path": "docs/rules/310-memory-tools.md", "StartLine": 1, "EndLine": 40},
+        {"Path": "docs/rules/310-memory-tools.md", "StartLine": 10},
+        {"Path": "docs/rules/310-memory-tools.md", "ByteOffset": 46080},
+    ):
+        _, partial = agy_hooks.translate_tool_call({"name": "read_file", "args": partial_args})
+        assert evidence_capture._whole_read(partial) is False, partial_args
 
 
 def test_translate_tool_call_mcp_and_unknown_passthrough():
@@ -303,6 +339,7 @@ def test_pre_tool_use_precedence_advisory_and_env(tmp_path, monkeypatch):
     all_guards = [
         "private_data_guard.py",
         "tickets/pretooluse_gate.py",
+        "quick_loop_guard.py",
         "push_guard.py",
         "pip_guard.py",
         "rm_guard.py",
@@ -320,7 +357,8 @@ def test_pre_tool_use_precedence_advisory_and_env(tmp_path, monkeypatch):
             return SimpleNamespace(returncode=0, stdout=json.dumps(resp).encode("utf-8") if resp else b"")
         return fake_run
 
-    # Advisory-only pretooluse_gate -> {"decision": "allow"} with no leaked keys
+    # Advisory-only pretooluse_gate -> {"decision": "allow"} with no leaked keys,
+    # and queued for delivery on the next PreInvocation (SIMP-D4-015)
     seen.clear()
     monkeypatch.setattr(subprocess, "run", make_runner({
         "pretooluse_gate.py": {
@@ -334,9 +372,26 @@ def test_pre_tool_use_precedence_advisory_and_env(tmp_path, monkeypatch):
         repo_root=root,
     )
     assert out == {"decision": "allow"}
-    assert [s[0] for s in seen] == ["private_data_guard.py", "pretooluse_gate.py", "rule_guard.py"]
+    assert [s[0] for s in seen] == [
+        "private_data_guard.py", "pretooluse_gate.py", "quick_loop_guard.py", "rule_guard.py"
+    ]
     assert seen[0][2]["CLAUDE_PROJECT_DIR"] == str(root)
     assert seen[0][1]["tool_use_id"] == "tc1"
+
+    # Next PreInvocation (even invocationNum > 0) drains the queued advisory once
+    seen.clear()
+    out_adv = agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "c1", "invocationNum": 1, "lastUserInput": "edit"},
+        repo_root=root,
+    )
+    assert out_adv == {"injectSteps": [{"systemMessage": {"systemMessage": "<ticket-gate/>"}}]}
+    assert seen == []  # did not invoke protocol_gate or memory_recall on invocationNum > 0
+    assert agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "c1", "invocationNum": 2, "lastUserInput": "edit"},
+        repo_root=root,
+    ) == {}
 
     # ask maps to {"decision": "ask", "reason": ...}
     seen.clear()
@@ -423,6 +478,72 @@ def test_post_tool_use_passes_exit_status_and_returns_empty(tmp_path, monkeypatc
         repo_root=root,
     )
     assert len(payloads) == count_before + 1
+
+
+def test_post_tool_use_reads_exit_code_and_stdout_from_transcript(tmp_path, monkeypatch):
+    """SIMP-D4-015: run_command steps in Antigravity transcript.jsonl carry the real
+    exit_code and stdout even when PostToolUse `error` is absent, enabling accurate
+    commit capture and failed-test capture."""
+    import evidence_capture
+
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        "\n".join([
+            json.dumps({
+                "step_index": 12,
+                "status": "DONE",
+                "exit_code": 1,
+                "content": "Command exited with code 1.\n\nCommand output:\n1 failed, 2 passed\n",
+            }),
+            json.dumps({
+                "step_index": 14,
+                "status": "DONE",
+                "exit_code": 0,
+                "content": "Command exited with code 0.\n\nCommand output:\n[git_commit] Committed: [develop abc1234] fix: x\n",
+            }),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    payloads = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (payloads.append(json.loads(input.decode("utf-8"))), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+
+    # Non-zero exit_code in transcript with no top-level `error` -> passed=0
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "stepIdx": 12,
+            "transcriptPath": str(transcript),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest tests/test_a.py"}},
+        },
+        repo_root=root,
+    )
+    resp_fail = payloads[-1]["tool_response"]
+    assert resp_fail["exit_code"] == 1
+    assert "1 failed" in resp_fail["stdout"]
+    assert evidence_capture.passed_from_response("test", resp_fail) == 0
+
+    # Commit command -> transcript stdout lets evidence_capture recognize passed=1
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "stepIdx": 14,
+            "transcriptPath": str(transcript),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'git_commit.py commit -m "fix: x"'}},
+        },
+        repo_root=root,
+    )
+    resp_commit = payloads[-1]["tool_response"]
+    assert resp_commit["exit_code"] == 0
+    assert "[develop abc1234]" in resp_commit["stdout"]
+    assert evidence_capture.passed_from_response("commit", resp_commit) == 1
 
 
 # ── Stop ──────────────────────────────────────────────────────────────────────
