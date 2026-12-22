@@ -249,3 +249,104 @@ def test_malformed_stdin_and_internal_error_fail_open(env, monkeypatch):
     # Second failure in same session stays silent (once-per-session degraded marker)
     rc2, out2 = env.run("Edit", {"file_path": "a.py"})
     assert rc2 == 0 and out2 is None
+
+
+def test_long_distinct_commands_via_evidence_capture_do_not_collapse(env, monkeypatch):
+    """SIMP-D4-013: three different failing test files under a >120-char (and >512-char)
+    prefix must not trip the breaker; three failures of the SAME long command still do."""
+    import evidence_capture
+
+    def capture_fail(cmd):
+        payload = json.dumps({
+            "session_id": "s1",
+            "tool_name": "Bash",
+            "tool_input": {"command": cmd},
+            "tool_response": {"exit_code": 1},
+        }).encode("utf-8")
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload)))
+        assert evidence_capture.main() == 0
+
+    prefix = "cd /home/developer/projects/very-long-repo-folder-name/sub/nested/workspace/dir && venv/bin/python -m pytest tests/integration/long_suite/"
+    assert len(prefix) > 120
+    capture_fail(prefix + "test_one.py")
+    capture_fail(prefix + "test_two.py")
+    capture_fail(prefix + "test_three.py")
+    assert env.run("Edit", {"file_path": "a.py"}) == (0, None)
+
+    huge_prefix = "pytest " + ("--ignore=very/long/ignored/directory/path/segment " * 15)
+    assert len(huge_prefix) > evidence_capture.SHELL_SCOPE_MAX_CHARS
+    capture_fail(huge_prefix + "tests/test_a.py")
+    capture_fail(huge_prefix + "tests/test_b.py")
+    capture_fail(huge_prefix + "tests/test_c.py")
+    assert env.run("Edit", {"file_path": "a.py"}) == (0, None)
+
+    # Repeating the exact same huge failing command 3x trips the breaker.
+    capture_fail(huge_prefix + "tests/test_a.py")
+    capture_fail(huge_prefix + "tests/test_a.py")
+    _, out = env.run("Edit", {"file_path": "a.py"})
+    assert out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_doc_and_work_scratch_edits_stay_open_when_tripped(env):
+    """SIMP-D4-013: doc/note files and .work/ scratch writes remain allowed while tripped."""
+    for _ in range(3):
+        env.fail("pytest tests/test_x.py")
+
+    for tool, inp in [
+        ("Edit", {"file_path": "docs/notes.md"}),
+        ("Write", {"file_path": "notes.txt"}),
+        ("Edit", {"file_path": ".work/SIMP-D4-013/handover.md"}),
+        ("Write", {"file_path": "/repo/.work/SIMP-D4-013/scratch.py"}),
+        ("Write", {"file_path": r"C:\repo\.work\SIMP-D4-013\out-report.md"}),
+    ]:
+        assert env.run(tool, inp) == (0, None), f"should allow {tool}: {inp}"
+
+    _, out = env.run("Edit", {"file_path": "src/app.py"})
+    assert out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "resets on the user's next real prompt" in reason
+    assert "or a passing run of this check) resets" not in reason
+
+
+def test_agent_raised_careful_sized_ticket_is_not_blocked_unless_user_typed_quick(env):
+    """SIMP-D4-013: when MODE_HOOK is absent, a sized active ticket touched this session
+    means the agent raised the task to Careful; switching to a newer unsized ticket returns
+    to Quick, and user-typed `quick:` always overrules."""
+    db_dir = env.tmp / "database"
+    db_dir.mkdir(parents=True, exist_ok=True)
+    db_path = db_dir / "tickets.db"
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "CREATE TABLE tickets (id TEXT PRIMARY KEY, status TEXT, size TEXT, "
+        "created_at TEXT, updated_at TEXT)"
+    )
+    con.execute(
+        "INSERT INTO tickets VALUES ('SIMP-T9-001', 'in_progress', 'M', "
+        "'2026-12-22 10:05:00', '2026-12-22 10:05:00')"
+    )
+    con.commit()
+    con.close()
+
+    hook_state.set_state(hook_state.SESSION_HOOK, "s1", {"session_start": "2026-12-22 10:00:00"})
+    for _ in range(3):
+        env.fail("pytest tests/test_a.py")
+
+    # Agent-raised Careful (no MODE_HOOK, newest active ticket is sized 'M') -> allowed
+    assert env.run("Edit", {"file_path": "src/a.py"}) == (0, None)
+
+    # User explicitly typed `quick:` -> overrules agent-raised Careful -> denied
+    hook_state.set_state(hook_state.MODE_HOOK, "s1", {"mode": "quick", "set_at": "2026-12-22 10:06:00"})
+    _, out = env.run("Edit", {"file_path": "src/a.py"})
+    assert out is not None and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    # Clear MODE_HOOK, touch a newer unsized Quick ticket -> back to Quick -> denied
+    hook_state.set_state(hook_state.MODE_HOOK, "s1", {})
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "INSERT INTO tickets VALUES ('SIMP-T9-002', 'in_progress', NULL, "
+        "'2026-12-22 10:10:00', '2026-12-22 10:10:00')"
+    )
+    con.commit()
+    con.close()
+    _, out2 = env.run("Edit", {"file_path": "src/a.py"})
+    assert out2 is not None and out2["hookSpecificOutput"]["permissionDecision"] == "deny"

@@ -55,6 +55,7 @@ anyway); writes only to hooks.db; fail-open with a `[evidence-capture
 degraded: …]` marker once per session.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -105,6 +106,7 @@ EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 READ_TOOL = "Read"
 SHELL_TOOLS = {"Bash", "PowerShell"}
 DOC_SUFFIXES = {".md", ".txt", ".rst", ".adoc"}
+SHELL_SCOPE_MAX_CHARS = 512
 
 # (kind, pattern) — first match wins; keep test above build so `make test`
 # is a test run, and the doctor is a build-class check.
@@ -241,6 +243,18 @@ def _edit_scope(tool_input: dict) -> str:
     raw = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     suffix = Path(raw).suffix.lower() if raw else ""
     return f"docs:{suffix}" if suffix in DOC_SUFFIXES else (suffix or "(no-suffix)")
+
+
+def _shell_scope(command: str) -> str:
+    """Canonical bounded scope string for a classified shell command (SIMP-D4-013).
+    Commands up to SHELL_SCOPE_MAX_CHARS are stored whitespace-normalized verbatim;
+    longer commands append a 12-hex SHA-256 suffix of the full normalized command
+    so distinct failing test files under long prefixes never collapse into one key."""
+    norm = " ".join((command or "").strip().split())
+    if len(norm) <= SHELL_SCOPE_MAX_CHARS:
+        return norm
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
+    return f"{norm[:SHELL_SCOPE_MAX_CHARS - 16]} [#{digest}]"
 
 
 def _mcp_edit_scope(tool: str, tool_input: dict) -> str:
@@ -387,9 +401,10 @@ def main() -> int:
                 return _done("skipped", "unclassified-command")
             resp = data.get("tool_response")
             captured = []
+            scope = _shell_scope(command)
             for kind in kinds:
                 passed = passed_from_response(kind, resp)
-                hook_state.log_evidence(session_id, kind, tool, passed, command[:120])
+                hook_state.log_evidence(session_id, kind, tool, passed, scope)
                 captured.append(f"{kind} passed={passed}")
             keys = sorted(resp.keys()) if isinstance(resp, dict) else type(resp).__name__
             return _done("captured", f"{' + '.join(captured)} keys={keys}")

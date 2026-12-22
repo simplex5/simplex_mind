@@ -206,9 +206,10 @@ line. Never ask which mode to use; the footer names it.
   the cases the first moment names. Run focused checks while working and the full suite once at the
   end. If the same test/lint/build check fails 3 consecutive times in one user turn (configurable
   via `quick_failure_threshold`), `quick_loop_guard` blocks further code mutations and check runs
-  while keeping reads/inspection and ticket/memory tools open — report the repeated failure and ask
-  the user how to proceed (`debug:` when the cause is unproven, `careful:` when clear and needing
-  review, or a new instruction); a pass of that check or the next real user prompt resets it.
+  while keeping reads/inspection, doc/scratch notes (`.md`/`.work/`), and ticket/memory tools open —
+  report the repeated failure and ask the user how to proceed (`debug:` when the cause is unproven,
+  `careful:` when clear and needing review, or a new instruction); before it trips, a pass of that
+  check clears its streak, and once tripped the next real user prompt resets it.
 - **Debug:** edit nothing until the user has seen the cause. The fix then runs as Quick or Careful;
   say which.
 - **Talk:** no edit, no ticket, no commit. A decision the user makes still goes to memory.db.

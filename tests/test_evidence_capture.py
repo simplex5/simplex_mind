@@ -548,3 +548,24 @@ def test_a_rule_file_read_leaves_the_ref_file_owed(env, rules_root):
     _ref_owed(env)
     env.run("Read", {"file_path": str(rules_root.path)})
     assert list(_rule_reads()) == [rules_root.rel] and _read_at() is None
+
+
+def test_long_shell_commands_do_not_collide_at_120_or_512_chars(env):
+    """SIMP-D4-013: commands sharing a long prefix must keep distinct scopes."""
+    prefix_140 = "cd /home/developer/projects/some-very-long-workspace-folder-name/sub/dir && venv/bin/python -m pytest tests/integration/suite_long_name/"
+    assert len(prefix_140) > 120
+    for tail in ("test_alpha.py", "test_beta.py"):
+        env.run("Bash", {"command": prefix_140 + tail}, {"exit_code": 1})
+
+    huge_prefix = "pytest " + ("--ignore=very/long/ignored/directory/path/segment " * 15)
+    assert len(huge_prefix) > evidence_capture.SHELL_SCOPE_MAX_CHARS
+    for tail in ("tests/test_one.py", "tests/test_two.py"):
+        env.run("Bash", {"command": huge_prefix + tail}, {"exit_code": 1})
+
+    scopes = [r[3] for r in env.rows()]
+    assert len(scopes) == 4
+    assert scopes[0].endswith("test_alpha.py") and scopes[1].endswith("test_beta.py")
+    assert scopes[0] != scopes[1]
+    assert len(scopes[2]) <= evidence_capture.SHELL_SCOPE_MAX_CHARS
+    assert len(scopes[3]) <= evidence_capture.SHELL_SCOPE_MAX_CHARS
+    assert scopes[2] != scopes[3] and "[#" in scopes[2] and "[#" in scopes[3]
