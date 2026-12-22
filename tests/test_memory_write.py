@@ -644,7 +644,8 @@ def test_path_with_sync_or_update_memory_is_refused(tree_env, monkeypatch, capsy
 @pytest.mark.parametrize("case", ["retired", "other-project"])
 def test_path_on_a_retired_or_foreign_identical_entry_links_nothing(tree_env, monkeypatch, capsys, case):
     """F9: the identical entry found is retired, or in another project: nothing is
-    filed, each path says why, and the exit code is as before (0)."""
+    filed. Another project's active entry: each path says why, exit 0. A retired one:
+    the write is refused (exit 1) with the restore command (SIMP-D4-008)."""
     tree_env.tree.add_node("simplex_mind/tools")
     tree_env.tree.add_node("alpha/fab")
     if case == "retired":
@@ -657,11 +658,18 @@ def test_path_on_a_retired_or_foreign_identical_entry_links_nothing(tree_env, mo
     argv = ["--scope", "simplex_mind" if case == "retired" else "alpha", "--content", "bench clamp soft jaw"]
     for p in paths:
         argv += ["--path", p]
-    _main(monkeypatch, *argv)   # no SystemExit: exit code unchanged
-    out, err = capsys.readouterr()
-    assert f"NOT linked under {paths[0]}: identical memory {old} {expect}" in out
-    restore = f'restore it with: simplex memory restore {old} --reason "..."'
-    assert (restore in out) == (case == "retired")
+    if case == "retired":
+        with pytest.raises(SystemExit) as exc:
+            _main(monkeypatch, *argv)
+        assert exc.value.code == 1
+        out, err = capsys.readouterr()
+        assert f'simplex memory restore {old} --reason "..."' in out
+        assert "OK" not in out.split()
+    else:
+        _main(monkeypatch, *argv)   # no SystemExit: the identical fact is on file, active
+        out, err = capsys.readouterr()
+        assert f"NOT linked under {paths[0]}: identical memory {old} {expect}" in out
+        assert f"already on file as {old} (active, scope beta)" in out
     assert "WARN link of existing" not in err
     assert _rows_links(tree_env) == []
 
@@ -835,3 +843,52 @@ def test_cli_notes_a_group_waiting_in_unsorted_and_stays_quiet_on_a_mixed_pile(t
     _main(monkeypatch, "--scope", "simplex_mind", "--content", "the surface gauge lives in drawer four",
           "--path", "simplex_mind/unsorted")
     assert capsys.readouterr().err == ""               # the note never breaks a write
+
+
+# --- exact duplicates (SIMP-D4-008) ---
+
+def test_identical_text_of_an_active_entry_says_already_on_file(write_env):
+    eid = write_env.add_entry("the port is 8080", scope="simplex_mind")["entry"]["id"]
+    r = memory_write.write_to_memory("the port is 8080", entry_type="fact", scope="simplex_mind",
+                                     log_to_file=False, allow_duplicate=True)
+    assert r["success"], r
+    assert r["duplicate_existing"] == eid
+    assert f"already on file as {eid}" in r["message"]
+
+
+def test_identical_text_of_a_retired_entry_is_refused_with_restore(write_env):
+    eid = write_env.add_entry("the port is 8080", scope="simplex_mind")["entry"]["id"]
+    write_env.retire_entry(eid, "wrong")
+    r = memory_write.write_to_memory("the port is 8080", entry_type="fact", scope="simplex_mind",
+                                     log_to_file=False, allow_duplicate=True)
+    assert r["success"] is False
+    assert f"simplex memory restore {eid}" in r["error"]
+
+
+def test_identical_text_of_a_superseded_entry_names_retire_then_restore(write_env):
+    old = write_env.add_entry("the port is 8080", scope="simplex_mind")["entry"]["id"]
+    new = write_env.supersede_entry(old, content="the port is 9090", scope="simplex_mind")["entry"]["id"]
+    r = memory_write.write_to_memory("the port is 8080", entry_type="fact", scope="simplex_mind",
+                                     log_to_file=False, allow_duplicate=True)
+    assert r["success"] is False
+    assert f"simplex memory retire {new}" in r["error"]
+    assert f"simplex memory restore {old}" in r["error"]
+
+
+def test_ticket_repro_write_supersede_retire_write_again(write_env, monkeypatch, capsys):
+    """The ticket's repro: X written with --supersedes A (wrong id), X retired, X written again."""
+    a = write_env.add_entry("A: the fact that was wrongly superseded", scope="simplex_mind")["entry"]["id"]
+    x = write_env.supersede_entry(a, content="X: the new fact", scope="simplex_mind")["entry"]["id"]
+    write_env.retire_entry(x, "superseded the wrong entry")
+    notes = []
+    monkeypatch.setattr(memory_write, "_append_note", lambda *a, **k: notes.append(a) or {"success": True})
+    monkeypatch.setattr("sys.argv", ["memory_write.py", "--content", "X: the new fact", "--type", "fact",
+                                     "--importance", "5", "--scope", "simplex_mind", "--allow-duplicate",
+                                     "--ticket", "SIMP-D4-008", "--db-only"])
+    with pytest.raises(SystemExit) as exit_:
+        memory_write.main()
+    out = capsys.readouterr().out
+    assert exit_.value.code == 1
+    assert "Memory written successfully" not in out
+    assert f"simplex memory restore {x}" in out
+    assert notes == []

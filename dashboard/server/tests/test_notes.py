@@ -381,7 +381,7 @@ def test_a_refusal_names_only_the_entry_refused_over_not_an_id_its_text_cites(wo
         assert got["error"].startswith(f"Refused: near-duplicate of {existing}")
         assert "#384" in got["error"]   # the text does quote it: the ids above did not take it from there
     else:
-        assert got["error"].startswith(f"Refused: this text is already in memory as {existing}")
+        assert got["error"].startswith(f"Refused: identical text is already on file as {existing} (retired)")
     assert [r["id"] for r in memory_rows(world.mdb)] == [existing]
 
 
