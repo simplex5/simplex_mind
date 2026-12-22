@@ -350,6 +350,14 @@ compaction, every time until it is read, printing `[rule-guard: read <file> firs
 table is the only list of triggers; `evidence_capture.py` records the reads in hooks.db. A
 subagent's call is never refused, a missing rule file is skipped, and a crash lets the call
 through with `[rule-guard degraded: ...]`. `simplex doctor` has a `rule index` check.
+Extended 2026-12-22 (SIMP-D2-303, SIMP-D2-304): `evidence_capture.py` now classifies `npm --prefix`/`-C`
+and `node --test` commands and parses Node's built-in test runner summary when no exit code is
+present. `quick_loop_guard.py` (PreToolUse, wired across Claude Code, Antigravity CLI, and Hermes via
+`quick_loop_guard_adapter.py`) adds a Quick-mode same-check circuit breaker: after 3 consecutive
+failures of the same `(kind, command)` in one real user turn (`hook_state.TURN_HOOK`, stamped by
+`protocol_gate.py`; configurable via `quick_failure_threshold`), it blocks further code mutations and
+test/lint/build runs while keeping reads/inspection and ticket/memory bookkeeping open, logs every
+trigger in hooks.db, and prompts the agent to ask the user (`debug:`, `careful:`, or a redirect).
 
 **Conversation views + memory distiller** (SIMP-D2-041/043/046, 2026-09-05, user-shaped):
 conversation_history migration 4 keys `ingest_state` by transcript directory with a tail-hash

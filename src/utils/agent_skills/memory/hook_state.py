@@ -353,9 +353,14 @@ SESSION_HOOK = "session"   # the shared per-session row (SIMP-D2-108)
 REF_FILE_HOOK = "ref_file"
 # The session's typed mode (SIMP-D2-207): {"mode": "careful|debug|talk|quick",
 # "set_at": "<UTC>"}. Written by protocol_gate when a message starts with a mode
-# word as a command, read by tickets/pretooluse_gate. No row = no mode word was
-# typed this session (Quick by default); a typed quick is stored as "quick".
+# word as a command, read by tickets/pretooluse_gate and quick_loop_guard. No row =
+# no mode word was typed this session (Quick by default); a typed quick is stored as "quick".
 MODE_HOOK = "mode"
+# The session's latest real user turn boundary (SIMP-D2-304):
+# {"turn": <int>, "started_at": "<UTC>", "evidence_id": <int>}. Written by
+# protocol_gate on every real user prompt (never task-notification, harness-prompt,
+# or slash commands); read by quick_loop_guard so a new user prompt resets streaks.
+TURN_HOOK = "user_turn"
 # A brain file was edited since this session's last doctor run (SIMP-D2-207):
 # {"edited_at": "<UTC>"}, {} once doctor ran. Written by tickets/pretooluse_gate,
 # read and cleared by doctor_stop. Its own row: set_state replaces a whole blob,
@@ -809,6 +814,28 @@ def log_evidence(session_id: str, kind: str, tool: str = None, passed=None,
         return True
     except Exception:
         return False
+
+
+def latest_evidence_id(session_id: str) -> int:
+    """Newest evidence.id for `session_id`, or 0 when none/unreadable (read-only,
+    fail-open; SIMP-D2-304). Used by protocol_gate to stamp user-turn boundaries."""
+    try:
+        sid = _clean_session(session_id or "")
+        if not sid:
+            return 0
+        conn = _open_read_only()
+        if conn is None:
+            return 0
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM evidence WHERE session_id = ?",
+                (sid,),
+            ).fetchone()
+        finally:
+            conn.close()
+        return int(row[0]) if row and row[0] is not None else 0
+    except Exception:
+        return 0
 
 
 def log_launch(session_id: str, agent_type: str, outcome: str, reason: str = "",

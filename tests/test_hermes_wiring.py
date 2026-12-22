@@ -113,6 +113,13 @@ def test_matchers_only_on_tool_events_and_fail_closed_only_for_push_and_pip():
     ("rule_guard_adapter.py", "patch", True),
     ("rule_guard_adapter.py", "delegate_task", False),        # delegate_adapter asks for a launch
     ("rule_guard_adapter.py", "read_file", False),            # the way out
+    ("quick_loop_guard_adapter.py", "terminal", True),
+    ("quick_loop_guard_adapter.py", "write_file", True),
+    ("quick_loop_guard_adapter.py", "patch", True),
+    ("quick_loop_guard_adapter.py", "execute_code", True),
+    ("quick_loop_guard_adapter.py", "mcp__srv__save", True),
+    ("quick_loop_guard_adapter.py", "read_file", False),
+    ("quick_loop_guard_adapter.py", "search_files", False),
     ("private_data_guard_adapter.py", "search_files", True),
     ("private_data_guard_adapter.py", "web_search", False),
     ("delegate_adapter.py", "terminal", False),
@@ -137,6 +144,7 @@ def test_every_timeout_lies_above_its_adapters_budget_and_under_hermess_cap():
         "project_relay_adapter.py": project_relay_adapter.RELAY_BUDGET_S,
         "ticket_gate_adapter.py": bridge.GUARD_BUDGET_S, "push_guard_adapter.py": bridge.GUARD_BUDGET_S,
         "rule_guard_adapter.py": bridge.GUARD_BUDGET_S, "private_data_guard_adapter.py": bridge.GUARD_BUDGET_S,
+        "quick_loop_guard_adapter.py": bridge.GUARD_BUDGET_S,
         "pip_guard_adapter.py": bridge.GUARD_BUDGET_S, "delegate_adapter.py": bridge.GUARD_BUDGET_S,
         "ingest_adapter.py": ingest_adapter.INGEST_TIMEOUT,
         "doctor_stop_adapter.py": doctor_stop_adapter.DOCTOR_TIMEOUT,

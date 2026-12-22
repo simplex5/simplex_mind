@@ -184,7 +184,7 @@ line. Never ask which mode to use; the footer names it.
 | Starts when | every task | the user types `careful`, or you raise it | the user types `debug` | the user types `talk` |
 | Ticket | yes | yes, with a size S/M/L | yes, a bug | none |
 | Who builds | you, directly | an implementer agent from a brief | nobody until the user has seen the cause | nobody |
-| Tests | the ones touching the change | focused, then the whole suite | a reproduction of the symptom | none |
+| Tests | focused checks while working, full suite once at the end | focused, then the whole suite | a reproduction of the symptom | none |
 | Review, fix rounds | none | yes | none | none |
 | Checklist | none | yes, when the user would see the change | none | none |
 | Commit | after each change | after each reviewed piece | after the fix | none |
@@ -203,7 +203,12 @@ line. Never ask which mode to use; the footer names it.
   its marks in the runner.
 - **Quick:** no size, not `--user-facing`, no implementer, no reviewer. "Review this" on a Quick
   ticket sizes it and runs the Careful review on its commits. Before a build it asks first only in
-  the cases the first moment names.
+  the cases the first moment names. Run focused checks while working and the full suite once at the
+  end. If the same test/lint/build check fails 3 consecutive times in one user turn (configurable
+  via `quick_failure_threshold`), `quick_loop_guard` blocks further code mutations and check runs
+  while keeping reads/inspection and ticket/memory tools open — report the repeated failure and ask
+  the user how to proceed (`debug:` when the cause is unproven, `careful:` when clear and needing
+  review, or a new instruction); a pass of that check or the next real user prompt resets it.
 - **Debug:** edit nothing until the user has seen the cause. The fix then runs as Quick or Careful;
   say which.
 - **Talk:** no edit, no ticket, no commit. A decision the user makes still goes to memory.db.

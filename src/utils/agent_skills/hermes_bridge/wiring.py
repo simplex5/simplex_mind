@@ -53,6 +53,7 @@ Setting = namedtuple("Setting", "key value merge")
 
 EDIT_TOOLS = "write_file|patch|execute_code|mcp__.*"   # the ticket gate: file edits; the gate decides which MCP tools edit
 TERMINAL = "terminal"
+QUICK_LOOP_TOOLS = "terminal|write_file|patch|execute_code|mcp__.*"   # mutations + check runs; read_file/search_files stay open
 # every Hermes tool that can name a local path (private_data_guard_adapter.CLAUDE_CALLS)
 PRIVATE_TOOLS = ("terminal|process_manage|execute_code|browser_exec|browser_cdp|read_file|write_file|patch|search_files|"
                  "vision_analyze|video_analyze|image_generate|video_generate|delegate_task|text_to_speech|"
@@ -65,6 +66,7 @@ HOOKS = (
     Hook("pre_llm_call", "project_relay_adapter.py", None, 27, False),
     Hook("pre_tool_call", "private_data_guard_adapter.py", PRIVATE_TOOLS, 25, False),   # first (SIMP-D1-271)
     Hook("pre_tool_call", "ticket_gate_adapter.py", EDIT_TOOLS, 25, False),
+    Hook("pre_tool_call", "quick_loop_guard_adapter.py", QUICK_LOOP_TOOLS, 25, False),
     Hook("pre_tool_call", "push_guard_adapter.py", TERMINAL, 25, True),
     Hook("pre_tool_call", "pip_guard_adapter.py", TERMINAL, 25, True),
     Hook("pre_tool_call", "delegate_adapter.py", "delegate_task", 25, False),
@@ -110,6 +112,7 @@ DEVELOP_HOOKS = {
     "src/utils/agent_skills/rule_guard.py": (
         "rule_guard_adapter.py", "a launch is judged by delegate_adapter.py"),
     "src/utils/agent_skills/private_data_guard.py": ("private_data_guard_adapter.py", ""),
+    "src/utils/agent_skills/quick_loop_guard.py": ("quick_loop_guard_adapter.py", ""),
     "src/utils/agent_skills/evidence_capture.py": ("evidence_capture_adapter.py", ""),
     "src/utils/agent_skills/verification_stop.py": ("verify_gate_adapter.py", ""),
     "src/utils/agent_skills/conversation/conversation_ingest.py": ("ingest_adapter.py", ""),
