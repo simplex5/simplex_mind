@@ -59,10 +59,13 @@ the history; the standing line is what reaches the next task.
 user says "wrap up", "done for now", or before an end-of-session push), write one of the key
 decisions, preferences learned and systems changed.
 
-**No hook does this for you:**
-- Nothing injects memories. Run `hybrid_search.py` whenever a request may depend on a recorded
-  decision, preference or fact.
-- Keep the cadence above yourself.
+**Hooks (and hookless fallback):**
+- On hook-enabled runtimes (Antigravity CLI, Hermes), `protocol_gate.py` demands are non-optional
+  and `<memory-recall>` injects recorded background (verify anything time-sensitive, and still search
+  when the request may depend on past decisions).
+- On hookless runtimes (Codex, Cursor, Windsurf), nothing injects memories or tracks cadence: run
+  `hybrid_search.py` whenever a request may depend on a recorded decision, preference or fact, and
+  keep the 5-ticket cadence yourself.
 - Pending memory candidates and retire candidates are proposed to the user, never approved on your
   own (rule 320).
 - `simplex distill`, `simplex bench`, `simplex memory eval judge` and `simplex files summarize` spend
@@ -77,7 +80,9 @@ decisions, preferences learned and systems changed.
   <name>` overrides. Read and update commands find the project from the id.
 - **Hard rule: a ticket exists before any work that edits files.** Create it, or
   update the one you work under, in this session before the first edit. Talk mode is the only
-  exemption. No hook enforces it here; keep it yourself.
+  exemption. Hook-enabled runtimes run `pretooluse_gate.py` (note: Antigravity CLI's PreToolUse
+  adapter currently drops advisory non-deny warnings), and hookless runtimes have no hook — keep the
+  rule yourself in all cases.
 - **Hard rule: the user asks about tickets without naming a project: ask which project.** With a
   project active, every ticket query is scoped to it; `--all-projects` only with no project active.
 - **The type is inferred** from the request: bug, feature, task, improvement, documentation, consideration.
@@ -230,8 +235,9 @@ checklist, and closes on the user's word. An edit to `.claude/agents/*.md` or
 ## Conversation History
 
 **Hard rule: after `/clear`, when the user refers to a past conversation, your first action is the
-list command below. Never say "I have no prior context."** Run `conversation_ingest.py` first when
-the 5-minute ingest job is not installed (rule 510).
+list command below. Never say "I have no prior context."** On hook-enabled runtimes the Stop hook
+keeps the database current; on hookless runtimes, run `conversation_ingest.py` first when the
+5-minute ingest job is not installed (rule 510).
 
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py --action list-sessions --limit 10

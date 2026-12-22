@@ -216,8 +216,9 @@ line. Never ask which mode to use; the footer names it.
   its marks in the runner.
 - **Quick:** no size, not `--user-facing`, no implementer, no reviewer. "Review this" on a Quick
   ticket sizes it and runs the Careful review on its commits. Before a build it asks first only in
-  the cases the first moment names. Run focused checks while working and the full suite once at the
-  end. If the same test/lint/build check fails 3 consecutive times in one user turn (configurable
+  the cases the first and fourth moments name. Run the tests touching the change (leaving the full
+  suite for Careful mode and pre-push `simplex ci`). If the same test/lint/build check fails 3
+  consecutive times in one user turn (configurable
   via `quick_failure_threshold`), `quick_loop_guard` blocks further code mutations and check runs
   while keeping reads/inspection, doc/scratch notes (`.md`/`.work/`), and ticket/memory tools open —
   report the repeated failure and ask the user how to proceed (`debug:` when the cause is unproven,
@@ -230,9 +231,11 @@ line. Never ask which mode to use; the footer names it.
   closes only on the user's words; decisions to memory.db; findings on the ticket; a `HAND-OVER:`
   note before a clear.
 - **A project's ref file can require more than Quick.** What it marks MANDATORY stands for that project.
-- **Brain work in Quick is checked by doctor and CI.** Run `simplex doctor` after each turn that
-  worked on the brain and put its `RESULT:` line in the footer's notes. `simplex ci` runs before
-  every brain push, never per change.
+- **Brain work in Quick is checked by doctor and CI.** On hook-enabled runtimes (Antigravity CLI,
+  Hermes), Stop hooks run `doctor_stop` and `verification_stop` automatically (`[doctor: DEGRADED ...]`
+  → run `simplex doctor`). On hookless runtimes (or after editing a brain file by shell command in a
+  project session), run `simplex doctor` after each turn that worked on the brain and put its
+  `RESULT:` line in the footer's notes. `simplex ci` runs before every brain push, never per change.
 - **Memory Audit toggle:** `memory audit on` / `memory audit off` on line 1 (optional `: <prompt>`,
   ALL CAPS ignored; or `simplex memory audit on|off|status`) toggles live recall diagnosis per
   session in `hooks.db` (resets on `/clear`, works inside any mode including Talk). While ON, turns
@@ -243,8 +246,10 @@ line. Never ask which mode to use; the footer names it.
 
 ## Session Start Protocol
 
-1. **The digest:** run `simplex digest` yourself at the start of every session. Run no other
-   memory or ticket command at start.
+1. **The digest** arrives by the SessionStart hook on hook-enabled runtimes (Antigravity CLI via
+   `.agents/hooks.json`, Hermes). Missing, or on hookless runtimes (Codex, Cursor, Windsurf): run
+   `simplex digest` yourself at the start of every session. Run no other memory or ticket command at
+   start.
 2. **The ref file** of the active project is in the digest under a `[ref-file: ... injected]` marker;
    follow it all session. When the digest says `not injected`, Read that whole file before anything
    else. No project active (`master` or `develop` with no setting): brain tools and SIMP tickets only.
@@ -339,10 +344,13 @@ the history; the standing line is what reaches the next task.
 user says "wrap up", "done for now", or before an end-of-session push), write one of the key
 decisions, preferences learned and systems changed.
 
-**No hook does this for you:**
-- Nothing injects memories. Run `hybrid_search.py` whenever a request may depend on a recorded
-  decision, preference or fact.
-- Keep the cadence above yourself.
+**Hooks (and hookless fallback):**
+- On hook-enabled runtimes (Antigravity CLI, Hermes), `protocol_gate.py` demands are non-optional
+  and `<memory-recall>` injects recorded background (verify anything time-sensitive, and still search
+  when the request may depend on past decisions).
+- On hookless runtimes (Codex, Cursor, Windsurf), nothing injects memories or tracks cadence: run
+  `hybrid_search.py` whenever a request may depend on a recorded decision, preference or fact, and
+  keep the 5-ticket cadence yourself.
 - Pending memory candidates and retire candidates are proposed to the user, never approved on your
   own (rule 320).
 - `simplex distill`, `simplex bench`, `simplex memory eval judge` and `simplex files summarize` spend
@@ -357,7 +365,9 @@ decisions, preferences learned and systems changed.
   <name>` overrides. Read and update commands find the project from the id.
 - **Hard rule: a ticket exists before any work that edits files.** Create it, or
   update the one you work under, in this session before the first edit. Talk mode is the only
-  exemption. No hook enforces it here; keep it yourself.
+  exemption. Hook-enabled runtimes run `pretooluse_gate.py` (note: Antigravity CLI's PreToolUse
+  adapter currently drops advisory non-deny warnings), and hookless runtimes have no hook — keep the
+  rule yourself in all cases.
 - **Hard rule: the user asks about tickets without naming a project: ask which project.** With a
   project active, every ticket query is scoped to it; `--all-projects` only with no project active.
 - **The type is inferred** from the request: bug, feature, task, improvement, documentation, consideration.
@@ -510,8 +520,9 @@ checklist, and closes on the user's word. An edit to `.claude/agents/*.md` or
 ## Conversation History
 
 **Hard rule: after `/clear`, when the user refers to a past conversation, your first action is the
-list command below. Never say "I have no prior context."** Run `conversation_ingest.py` first when
-the 5-minute ingest job is not installed (rule 510).
+list command below. Never say "I have no prior context."** On hook-enabled runtimes the Stop hook
+keeps the database current; on hookless runtimes, run `conversation_ingest.py` first when the
+5-minute ingest job is not installed (rule 510).
 
 ```bash
 python3 src/utils/agent_skills/conversation/conversation_read.py --action list-sessions --limit 10
