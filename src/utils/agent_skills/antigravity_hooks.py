@@ -35,6 +35,7 @@ VALID_EVENTS = ("SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "S
 BUILTIN_DEFAULT_MODELS: Dict[str, str] = {"browser": "flash"}
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 TRANSCRIPT_MAX_OUTPUT_CHARS = 16_000
+RESULT_PREAMBLE_MAX_CHARS = 1024
 
 
 def default_output(event: str) -> Dict[str, Any]:
@@ -187,6 +188,52 @@ def _pop_advisories(repo_root: Path, session_id: str) -> List[str]:
         return []
 
 
+def _bound_output(text: str, max_chars: int = TRANSCRIPT_MAX_OUTPUT_CHARS) -> str:
+    """Cap captured tool output while keeping both the head preamble and tail."""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 4005:
+        return text[:max_chars]
+    return text[:4000] + "\n...\n" + text[-(max_chars - 4005):]
+
+
+def _parse_result_response(result: Any) -> Optional[Dict[str, Any]]:
+    """Parse `run_command` exit_code and bounded stdout from Antigravity PostToolUse `result`."""
+    if isinstance(result, str):
+        if not result:
+            return None
+        resp: Dict[str, Any] = {}
+        # Antigravity emits status lines before `Command output:`; cap to the preamble
+        # so command stdout can never spoof `Command exited with code N.`.
+        preamble = re.split(
+            r"(?:^|\r?\n)Command output:",
+            result[:RESULT_PREAMBLE_MAX_CHARS],
+            maxsplit=1,
+        )[0]
+        m = re.search(r"^Command exited with code (\d+)\b", preamble, re.M)
+        if m:
+            resp["exit_code"] = int(m.group(1))
+        resp["stdout"] = _bound_output(result)
+        return resp
+    if isinstance(result, dict):
+        resp = {}
+        for key in ("exit_code", "exitCode", "returncode"):
+            val = result.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                resp["exit_code"] = val
+                break
+        for key in ("stdout", "output", "content", "text"):
+            val = result.get(key)
+            if isinstance(val, str) and val:
+                resp["stdout"] = _bound_output(val)
+                break
+        stderr_val = result.get("stderr")
+        if isinstance(stderr_val, str) and stderr_val:
+            resp["stderr"] = _bound_output(stderr_val)
+        return resp if resp else None
+    return None
+
+
 def _transcript_step_response(transcript_path: str, step_idx: Any) -> Optional[Dict[str, Any]]:
     """Read the real exit_code and bounded command output for `step_idx` from
     Antigravity's transcript.jsonl tail (SIMP-D4-015). Antigravity PostToolUse
@@ -231,9 +278,7 @@ def _transcript_step_response(transcript_path: str, step_idx: Any) -> Optional[D
             resp["exit_code"] = ec
         content = rec.get("content")
         if isinstance(content, str) and content:
-            if len(content) > TRANSCRIPT_MAX_OUTPUT_CHARS:
-                content = content[:4000] + "\n...\n" + content[-(TRANSCRIPT_MAX_OUTPUT_CHARS - 4005):]
-            resp["stdout"] = content
+            resp["stdout"] = _bound_output(content)
         return resp if resp else None
     return None
 
@@ -396,20 +441,23 @@ def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
     tool_name, tool_input = translate_tool_call(tool_call)
     common = _common_fields(payload, repo_root)
     err = payload.get("error")
-    transcript_resp = (
-        _transcript_step_response(common["transcript_path"], payload.get("stepIdx"))
-        if tool_name == "Bash"
-        else None
-    )
+    result_resp: Optional[Dict[str, Any]] = None
+    if tool_name == "Bash":
+        result_resp = _parse_result_response(payload.get("result"))
+        if result_resp is None:
+            result_resp = _transcript_step_response(common["transcript_path"], payload.get("stepIdx"))
     if err:
         tool_response: Dict[str, Any] = {"exit_code": 1, "is_error": True, "stderr": str(err)}
-        if transcript_resp and "stdout" in transcript_resp:
-            tool_response["stdout"] = transcript_resp["stdout"]
-    elif transcript_resp is not None:
-        tool_response = dict(transcript_resp)
-        tool_response.setdefault("exit_code", 0)
+        if result_resp:
+            ec = result_resp.get("exit_code")
+            if isinstance(ec, int) and not isinstance(ec, bool) and ec != 0:
+                tool_response["exit_code"] = ec
+            if "stdout" in result_resp:
+                tool_response["stdout"] = result_resp["stdout"]
+    elif result_resp is not None:
+        tool_response = dict(result_resp)
     else:
-        tool_response = {"exit_code": 0}
+        tool_response = {}
     hook_input: Dict[str, Any] = {
         "hook_event_name": "PostToolUse",
         "tool_name": tool_name,
