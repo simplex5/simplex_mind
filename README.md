@@ -2,11 +2,12 @@
 
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 
-the real value is that it helps you keep track of what the hell your AI is doing and helps immensely for debugging.
-every god damn thing is tracked with commits, tickets, memories, and your convo is saved verbatim.
+TLDR the real value is that it helps you keep track of what the hell your AI is doing and helps immensely for debugging.
+you won't notice any improvements for smaller projects. when you start to work on extremely large projects with thousands of files, this is where simplex shines.
+you will not lose control or watch your AI lose control of what is going on when you ask to make changes. 
+simplex is an ongoing project in iteself, so i'm constantly ironing out the kinks, far from perfect.
+every god damn thing is tracked with commits, tickets, memories, and your convo is saved verbatim (locally).
 that's not everything simplex does, but the most important aspects.  
-
-Veverything below here AI wroteV 
 
 The **brain repo**: a project-agnostic toolkit that gives AI coding agents persistent memory,
 ticket tracking, conversation history, guard hooks and a fixed way of working. It sits beside
