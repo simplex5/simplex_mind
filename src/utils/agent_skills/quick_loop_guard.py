@@ -7,21 +7,25 @@ Purpose: Circuit breaker for repeated same-check failures in Quick mode.
          further code mutations and further test/lint/build runs so the agent
          stops looping and asks the user how to proceed.
 
-Design (user decision SIMP-M-D2-372, Option A):
-- Active only in Quick mode (default when MODE_HOOK is absent, or explicit
-  "quick"); Careful, Debug, and Talk sessions are never blocked here.
+Design (user decision SIMP-M-D2-372, Option A; fixes SIMP-D4-013):
+- Active only in Quick mode (default when MODE_HOOK is absent and the session's
+  most recently touched active ticket carries no Careful size, or explicit user
+  "quick"); Careful (typed or agent-raised via a sized ticket), Debug, and Talk
+  sessions are never blocked here.
 - Delegated subagents (`agent_type` set) are never blocked here.
 - Counts consecutive failures of the SAME check `(kind, normalized_command)`
   from hooks.db `evidence` rows newer than the current user turn boundary
   (`hook_state.TURN_HOOK`, stamped by protocol_gate.py on real user prompts).
-- Resets a check's streak when THAT SAME check passes (`passed=1`); an
-  unrelated passing check never clears a failing check's streak. Any real
-  user prompt advances `TURN_HOOK`, resetting all streaks.
-- When tripped, blocks code mutations (Edit/Write/NotebookEdit/MultiEdit and
-  non-read-only manifest MCP edit tools) and further test/lint/build shell
-  runs; inspection tools (Read/Grep/Glob, read-only git/shell) and ticket or
-  memory bookkeeping remain allowed so the agent can inspect and log findings
-  before replying.
+- Before the breaker trips, a pass (`passed=1`) of THAT SAME check clears its
+  streak; an unrelated passing check never clears a failing check's streak.
+  Once tripped, all test/lint/build runs are blocked until the user's next real
+  prompt advances `TURN_HOOK` and resets all streaks.
+- When tripped, blocks code mutations (Edit/Write/NotebookEdit/MultiEdit on
+  non-doc/non-scratch paths and non-read-only manifest MCP edit tools) and
+  further test/lint/build shell runs; inspection tools (Read/Grep/Glob,
+  read-only git/shell), doc/scratch notes (`.md`/`.txt`/`.rst`/`.adoc` or under
+  `.work/`), and ticket/memory bookkeeping remain allowed so the agent can
+  inspect and log findings before replying.
 - Tells the agent to report the repeated failure and offer: `debug:` (cause
   unproven), `careful:` (cause clear, needs review), or a free-form redirect.
 - Logs every trigger/deny in hooks.db `hook_events` (`hook='quick_loop_guard'`,
@@ -68,12 +72,13 @@ if __name__ == "__main__":
         sys.exit(0)
 
 try:
-    from ._common import REPO_ROOT as _REPO_ROOT
-    from . import evidence_capture
+    from ._common import REPO_ROOT as _REPO_ROOT, connect_db
+    from . import evidence_capture, project_resolver
     from .memory import hook_state
 except ImportError:
-    from _common import REPO_ROOT as _REPO_ROOT
+    from _common import REPO_ROOT as _REPO_ROOT, connect_db
     import evidence_capture
+    import project_resolver
     from memory import hook_state
 
 HOOK = "quick_loop_guard"
@@ -168,12 +173,26 @@ def _is_mcp_mutation(session_id: str, tool: str, tool_input: dict) -> bool:
     return True
 
 
+def _is_doc_or_scratch_edit(tool_input: dict) -> bool:
+    """True when an Edit/Write targets a docs-only suffix (.md/.txt/.rst/.adoc)
+    or a `.work/` scratch folder so the agent can record notes/handovers while
+    the breaker is tripped (SIMP-D4-013)."""
+    raw = str((tool_input or {}).get("file_path") or (tool_input or {}).get("notebook_path") or "").strip()
+    if not raw:
+        return False
+    norm = Path(raw.replace("\\", "/"))
+    if norm.suffix.lower() in evidence_capture.DOC_SUFFIXES:
+        return True
+    return ".work" in norm.parts
+
+
 def is_blocked_tool(session_id: str, tool: str, tool_input: dict) -> bool:
     """True when this tool call is a code mutation or a test/lint/build run
     that should be stopped while the Quick-mode breaker is tripped.
-    Read/search/inspection and ticket/memory bookkeeping always return False."""
+    Read/search/inspection, doc/scratch notes, and ticket/memory bookkeeping
+    always return False."""
     if tool in EDIT_TOOLS:
-        return True
+        return not _is_doc_or_scratch_edit(tool_input)
     if tool in SHELL_TOOLS:
         command = str((tool_input or {}).get("command") or "")
         if not command.strip() or _is_bookkeeping_command(command):
@@ -185,12 +204,64 @@ def is_blocked_tool(session_id: str, tool: str, tool_input: dict) -> bool:
     return False
 
 
+def _agent_raised_careful(session_id: str) -> bool:
+    """True when no explicit user mode is set and the most recently touched
+    active ticket in this session carries a Careful size (S/M/L; SIMP-D4-013).
+    Checks the brain DB and (when stamped) the session's project DB read-only.
+    Fail-open to False so a missing or unreadable DB never disables the guard."""
+    try:
+        session_start = hook_state.get_session_start(session_id)
+        if not session_start:
+            return False
+        candidates = [Path(_REPO_ROOT) / "database" / "tickets.db"]
+        proj = _stamped_project(session_id)
+        if proj:
+            try:
+                proj_db = Path(project_resolver.get_ticket_db_path(proj))
+                if proj_db.resolve() != candidates[0].resolve():
+                    candidates.append(proj_db)
+            except Exception:
+                pass
+
+        newest_ts = ""
+        newest_size = ""
+        for db_path in candidates:
+            if not db_path.is_file():
+                continue
+            con = None
+            try:
+                con = connect_db(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+                cols = {r[1] for r in con.execute("PRAGMA table_info(tickets)").fetchall()}
+                if "size" not in cols:
+                    continue
+                row = con.execute(
+                    "SELECT COALESCE(updated_at, created_at) AS ts, size FROM tickets "
+                    "WHERE status IN ('open', 'in_progress', 'pending_user_verification') "
+                    "AND (created_at >= ? OR updated_at >= ?) "
+                    "ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 1",
+                    (session_start, session_start),
+                ).fetchone()
+                if row and (row[0] or "") >= newest_ts:
+                    newest_ts = row[0] or ""
+                    newest_size = (row[1] or "").strip()
+            except Exception:
+                continue
+            finally:
+                if con is not None:
+                    con.close()
+        return bool(newest_size)
+    except Exception:
+        return False
+
+
 def _session_mode(session_id: str) -> str:
     state = hook_state.get_state(hook_state.MODE_HOOK, session_id)
     if isinstance(state, dict):
         mode = state.get("mode")
         if isinstance(mode, str) and mode:
             return mode.strip().lower()
+    if _agent_raised_careful(session_id):
+        return "careful"
     return "quick"
 
 
@@ -247,9 +318,10 @@ def _format_deny(kind: str, command: str, count: int, limit: int):
         f"- `debug:` if the root cause is still unproven (stop editing and prove the cause first)\n"
         f"- `careful:` if the root cause is clear but the fix needs review and structure\n"
         f"- a new direction or instruction (including continuing in Quick with a different approach)\n"
-        f"Read/inspection tools, read-only git, and ticket/memory bookkeeping remain allowed so "
-        f"you can inspect or log findings before replying. The user's next prompt (or a passing "
-        f"run of this check) resets the breaker."
+        f"Read/inspection tools, read-only git, doc/scratch notes (.md/.work/), and ticket/memory "
+        f"bookkeeping remain allowed so you can inspect or log findings before replying. The breaker "
+        f"resets on the user's next real prompt (before it trips, a passing run of this check clears "
+        f"its failure streak)."
     )
     return marker, reason
 

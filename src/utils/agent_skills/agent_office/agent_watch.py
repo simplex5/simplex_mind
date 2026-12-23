@@ -3,7 +3,7 @@ Tool: Agent watch — turn subagent files and state into office events
 Purpose: the reader behind `simplex office` (SIMP-D2-161, extended SIMP-D1-332).
          Watches subagents across Claude Code
          (~/.claude/projects/<folder>/<session-id>/subagents/agent-<id>.meta.json + .jsonl),
-         Antigravity CLI (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/),
+         Antigravity (~/.gemini/antigravity{,-cli,-ide}/brain/<id>/.system_generated/logs/),
          and Hermes Agent ($HERMES_HOME/state.db).
          AgentWatcher.poll() reads what is new and returns the events the office
          page understands: agent_spawned, agent_working, agent_completed.
@@ -222,8 +222,10 @@ def read_meta(path: Path):
 
 
 def _read_antigravity_header(path: Path):
-    """Return `(role, task)` when `path`'s first record is an Antigravity subagent SYSTEM_MESSAGE, else None."""
+    """Return `(role, task)` when `path`'s leading non-SDK SYSTEM_MESSAGE records hold an
+    Antigravity subagent sender, else None. Skips leading SYSTEM_SDK hook injections."""
     try:
+        seen = 0
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
@@ -232,13 +234,16 @@ def _read_antigravity_header(path: Path):
                 obj = json.loads(line)
                 if not (isinstance(obj, dict) and "step_index" in obj and obj.get("type") == "SYSTEM_MESSAGE"):
                     return None
-                content = _text(obj.get("content"))
-                if not _AGY_SENDER_RE.search(content):
+                seen += 1
+                if obj.get("source") != "SYSTEM_SDK":
+                    content = _text(obj.get("content"))
+                    if _AGY_SENDER_RE.search(content):
+                        role_m = re.search(r"(?:role|agent)\s*[:=]\s*([A-Za-z0-9_.-]+)", content, re.I)
+                        role = _clip(role_m.group(1), NAME_CHARS) if role_m else DEFAULT_ROLE
+                        first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
+                        return role, _clip(first_line, TASK_CHARS)
+                if seen >= 10:
                     return None
-                role_m = re.search(r"(?:role|agent)\s*[:=]\s*([A-Za-z0-9_.-]+)", content, re.I)
-                role = _clip(role_m.group(1), NAME_CHARS) if role_m else DEFAULT_ROLE
-                first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
-                return role, _clip(first_line, TASK_CHARS)
     except (OSError, ValueError):
         return None
     return None
@@ -662,7 +667,7 @@ def default_hermes_db():
 def default_watch_dirs(scan_all: bool = False, extra_dirs: list = None) -> list:
     """Transcript folders to watch: Claude Code project folders (the brain's own and
     registered projects', or every folder under ~/.claude/projects with scan_all),
-    Antigravity CLI's brain directory (~/.gemini/antigravity-cli/brain), plus extra_dirs."""
+    Antigravity brain directories (~/.gemini/antigravity{,-cli,-ide}/brain), plus extra_dirs."""
     try:
         from ..conversation import conversation_ingest as ingest
     except ImportError:

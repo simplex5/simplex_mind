@@ -1750,14 +1750,19 @@ def _insert_entry(conn, content: str, entry_type: str = 'fact', source: str = 's
     cursor = conn.cursor()
 
     # Check for duplicate
-    cursor.execute('SELECT id, content FROM memory_entries WHERE content_hash = ?', (content_hash,))
+    cursor.execute('SELECT * FROM memory_entries WHERE content_hash = ?', (content_hash,))
     existing = cursor.fetchone()
     if existing:
+        # content_hash is UNIQUE: identical text can never be a second row, so the
+        # caller is told what the row on file is (SIMP-D4-008).
         return {
             "success": False,
             "error": "Duplicate content already exists",
             "existing_id": existing['id'],
-            "existing_content": existing['content']
+            "existing_content": existing['content'],
+            "existing_state": entry_state(existing),
+            "existing_superseded_by": existing['superseded_by'],
+            "existing_scope": existing['scope'],
         }
 
     tags_json = json.dumps(tags) if tags else None
@@ -2052,13 +2057,47 @@ def retire_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
         conn.close()
 
 
+def _entry_is_active(entry_id) -> bool:
+    """True when the memory `entry_id` names exists, in any store, and is active
+    (entry_state 'active'). A missing row reads as not active. No access logged."""
+    conn, resolved, _ = _open_entry(entry_id)
+    if resolved is None:
+        if conn is not None:
+            conn.close()
+        return False
+    try:
+        row = conn.execute('SELECT * FROM memory_entries WHERE id = ?', (resolved,)).fetchone()
+        return row is not None and entry_state(row) == 'active'
+    finally:
+        conn.close()
+
+
+def duplicate_refusal(dup: Dict[str, Any]) -> Optional[str]:
+    """The refusal for a write whose text is identical to a row that is not
+    active (SIMP-D4-008), naming the exit that works; None when the row on file
+    is active (the fact is already recorded, nothing is refused). dup: the
+    'Duplicate content already exists' result of add_entry/_insert_entry."""
+    eid, state = dup.get('existing_id'), dup.get('existing_state')
+    if state in (None, 'active'):
+        return None
+    head = (f"Refused: identical text is already on file as {eid} ({state}), and two entries "
+            f"cannot hold the same text, so --allow-duplicate does not apply; nothing was written. ")
+    successor = dup.get('existing_superseded_by')
+    if successor and _entry_is_active(successor):
+        return head + (f"{eid} was superseded by {successor}. To make it current again: "
+                       f"simplex memory retire {successor} --reason \"...\", then "
+                       f"simplex memory restore {eid} --reason \"...\"")
+    return head + f"Bring it back with: simplex memory restore {eid} --reason \"...\""
+
+
 def restore_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
     """Reverse a retirement (SIMP-D2-103): is_active = 1, expires_at cleared,
     'restored <date>: <reason>' appended to context. The safety net that makes
     approving weekly sweep candidates low-stakes. Refused when the entry is
-    missing, still active, or superseded — a superseded row has a successor
-    that IS the current truth; retire the successor or write the fact again
-    instead of resurrecting the predecessor behind it."""
+    missing, still active, or superseded by a successor that is still active —
+    that successor IS the current truth; retire it first. A predecessor whose
+    successor is no longer active is restored as a plain active row
+    (superseded_by cleared, the history in context; SIMP-D4-008)."""
     reason = (reason or "").strip()
     if not reason:
         return {"success": False, "error": "A --reason is required to restore an entry"}
@@ -2077,18 +2116,25 @@ def restore_entry(entry_id: Union[str, int], reason: str) -> Dict[str, Any]:
         row = dict(row)
         if row.get('is_active'):
             return {"success": False, "error": f"Memory entry {entry_id} is already active"}
-        if row.get('superseded_by'):
+        successor = row.get('superseded_by')
+        if successor and _entry_is_active(successor):
             return {"success": False,
-                    "error": (f"Memory entry {entry_id} was superseded by {row['superseded_by']} — "
-                              f"the successor is the current truth. Retire {row['superseded_by']} "
-                              f"and write the fact again instead of restoring the predecessor.")}
+                    "error": (f"Memory entry {entry_id} was superseded by {successor} — "
+                              f"the successor is the current truth. To bring {entry_id} back, "
+                              f"retire the successor first: simplex memory retire {successor} "
+                              f"--reason \"...\", then restore {entry_id}.")}
         stamp = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         note = f"restored {stamp}: {reason}"
+        if successor:
+            # Its successor is no longer active (SIMP-D4-008): the predecessor is the
+            # fact again, a plain active row; the context keeps the history.
+            note += f" (was superseded by {successor}, no longer active)"
         ctx = row.get('context')
         new_ctx = f"{ctx}; {note}" if ctx else note
         cursor.execute('''
             UPDATE memory_entries
-            SET is_active = 1, expires_at = NULL, context = ?, updated_at = CURRENT_TIMESTAMP
+            SET is_active = 1, expires_at = NULL, superseded_by = NULL, context = ?,
+                updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
         ''', (new_ctx, entry_id))
         cursor.execute('INSERT INTO memory_access_log (memory_id, access_type) VALUES (?, ?)',

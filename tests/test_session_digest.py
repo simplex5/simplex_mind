@@ -1613,9 +1613,10 @@ def test_every_note_the_ticket_tools_write_by_themselves_has_a_listed_prefix(fak
     for start in ("Fast build", "Fast mark cleared", "Re-typed", "RE-TYPE CONFIRMED", "CLOSURE CONFIRMED",
                   "MERGED into", "MERGED IN", "UN-MERGED"):
         assert any(w.startswith(start) for w in written), start
-    # memory_write.py's --ticket note (it needs a memory store to run, so its text is read)
+    # memory_write.py's --ticket notes (they need a memory store to run, so their text is read)
     source = (Path(session_digest.__file__).parent / "memory_write.py").read_text(encoding="utf-8")
-    assert 'f"Memory entry ({args.type}): {snippet}"' in source and "Memory entry (" in prefixes
+    assert 'f"Memory entry ({args.type})"' in source and "Memory entry (" in prefixes
+    assert 'f"Memory already on file as {dup}"' in source and "Memory already on file as " in prefixes
 
 
 def test_greeting_with_every_row_dropped_points_at_the_digest():

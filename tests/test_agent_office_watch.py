@@ -468,6 +468,28 @@ def test_antigravity_subagent_lifecycle(tmp_path):
     assert ev2[0]["agentId"] == "antigravity-agy-sub-1"
 
 
+def test_antigravity_subagent_skips_leading_system_sdk_hooks(tmp_path):
+    """SIMP-D4-016: SessionStart / PreInvocation SYSTEM_SDK injections precede the
+    [Message] sender=<parent> dispatch in Antigravity 2.0 subagent transcripts."""
+    brain = tmp_path / "agy-brain"
+    sub_logs = brain / "agy-sub-2" / ".system_generated" / "logs"
+    sub_logs.mkdir(parents=True)
+    tpath = sub_logs / "transcript.jsonl"
+    tpath.write_text(
+        json.dumps({"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE",
+                    "content": "SessionStart digest with decoy sender=deadbeef-0000"}) + "\n"
+        + json.dumps({"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE",
+                      "content": "<reading-step>...</reading-step>"}) + "\n"
+        + json.dumps({"step_index": 2, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+                      "content": "[Message] sender=2feed153-9304-4b75-8160-05e3800d63c4 role=implementer-m"}) + "\n",
+        encoding="utf-8",
+    )
+    role, task = agent_watch._read_antigravity_header(tpath)
+    assert role == "implementer-m"
+    assert "sender=2feed153-9304-4b75-8160-05e3800d63c4" in task
+
+
+
 def test_hermes_state_db_subagent_lifecycle(tmp_path):
     import sqlite3
     db = tmp_path / "state.db"

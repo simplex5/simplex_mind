@@ -87,6 +87,9 @@ python3 src/utils/agent_skills/memory/memory_write.py --content "..." \
 - A fact that stopped being true: `simplex memory retire <ID> --reason "..."`.
   `simplex memory restore <ID> --reason "..."` reverses a retire or a supersede. Nothing is deleted;
   `memory_read.py --id <ID>` shows the chain.
+- A superseded entry restores only once its successor is not active: retire the successor first.
+- Text identical to an entry on file never writes a second row, `--allow-duplicate` included. An
+  active twin prints `Nothing new written`; a retired or superseded one is refused with the restore exit.
 - Adjusting an active entry's importance: `simplex memory set-importance <ID> <1-10> [--reason "..."] [--json]`
   updates `importance` in place without rewriting `content`, `content_hash`, or `embedding` (optional
   `--reason` appends to `context`), and logs `update` in `memory_access_log`.

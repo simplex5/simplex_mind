@@ -38,6 +38,22 @@ def test_translate_tool_call_core_tools():
         "args": {"Path": "docs/rules/640-file-sweep.md"},
     }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md"})
 
+    # Partial read_file translates StartLine/EndLine/ByteOffset so evidence_capture knows it is not whole (SIMP-D4-015)
+    assert agy_hooks.translate_tool_call({
+        "name": "read_file",
+        "args": {"Path": "docs/rules/640-file-sweep.md", "StartLine": 1, "EndLine": 50},
+    }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md", "offset": 1, "limit": 50})
+
+    assert agy_hooks.translate_tool_call({
+        "name": "read_file",
+        "args": {"Path": "docs/rules/640-file-sweep.md", "StartLine": 25},
+    }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md", "offset": 25})
+
+    assert agy_hooks.translate_tool_call({
+        "name": "read_file",
+        "args": {"Path": "docs/rules/640-file-sweep.md", "ByteOffset": 46080},
+    }) == ("Read", {"file_path": "docs/rules/640-file-sweep.md", "offset": 46080})
+
     # Legacy fallback when "args" is absent and "arguments" is supplied
     assert agy_hooks.translate_tool_call({
         "name": "edit_file",
@@ -81,7 +97,11 @@ def test_translate_tool_call_invoke_subagent_model_handling():
 def test_invoke_subagent_antigravity_builtins_reach_agent_guard(builtin_type):
     import agent_guard
 
-    for model_args in ({}, {"Model": "inherit"}):
+    allowed_models = [{}, {"Model": "inherit"}]
+    if builtin_type == "browser":
+        # Antigravity's built-in browser prompt defaults to Model="flash" (SIMP-D4-015)
+        allowed_models.append({"Model": "flash"})
+    for model_args in allowed_models:
         tool_name, tool_input = agy_hooks.translate_tool_call({
             "name": "invoke_subagent",
             "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", **model_args},
@@ -92,13 +112,29 @@ def test_invoke_subagent_antigravity_builtins_reach_agent_guard(builtin_type):
             "allow", "allow-list", builtin_type
         )
 
+    denied_model = "pro" if builtin_type == "browser" else "flash"
     tool_name, tool_input = agy_hooks.translate_tool_call({
         "name": "invoke_subagent",
-        "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", "Model": "flash"},
+        "args": {"TypeName": builtin_type, "Role": "Check page", "Prompt": "Inspect", "Model": denied_model},
     })
     assert tool_name == "Agent"
     decision = agent_guard.decide_launch(tool_input, {}, lambda _: None)
     assert (decision["kind"], decision["reason"]) == ("deny", "own-model")
+
+
+def test_read_file_partial_ranges_rejected_by_evidence_capture_whole_read():
+    import evidence_capture
+
+    _, whole = agy_hooks.translate_tool_call({"name": "read_file", "args": {"Path": "docs/rules/310-memory-tools.md"}})
+    assert evidence_capture._whole_read(whole) is True
+
+    for partial_args in (
+        {"Path": "docs/rules/310-memory-tools.md", "StartLine": 1, "EndLine": 40},
+        {"Path": "docs/rules/310-memory-tools.md", "StartLine": 10},
+        {"Path": "docs/rules/310-memory-tools.md", "ByteOffset": 46080},
+    ):
+        _, partial = agy_hooks.translate_tool_call({"name": "read_file", "args": partial_args})
+        assert evidence_capture._whole_read(partial) is False, partial_args
 
 
 def test_translate_tool_call_mcp_and_unknown_passthrough():
@@ -303,6 +339,7 @@ def test_pre_tool_use_precedence_advisory_and_env(tmp_path, monkeypatch):
     all_guards = [
         "private_data_guard.py",
         "tickets/pretooluse_gate.py",
+        "quick_loop_guard.py",
         "push_guard.py",
         "pip_guard.py",
         "rm_guard.py",
@@ -320,7 +357,8 @@ def test_pre_tool_use_precedence_advisory_and_env(tmp_path, monkeypatch):
             return SimpleNamespace(returncode=0, stdout=json.dumps(resp).encode("utf-8") if resp else b"")
         return fake_run
 
-    # Advisory-only pretooluse_gate -> {"decision": "allow"} with no leaked keys
+    # Advisory-only pretooluse_gate -> {"decision": "allow"} with no leaked keys,
+    # and queued for delivery on the next PreInvocation (SIMP-D4-015)
     seen.clear()
     monkeypatch.setattr(subprocess, "run", make_runner({
         "pretooluse_gate.py": {
@@ -334,9 +372,26 @@ def test_pre_tool_use_precedence_advisory_and_env(tmp_path, monkeypatch):
         repo_root=root,
     )
     assert out == {"decision": "allow"}
-    assert [s[0] for s in seen] == ["private_data_guard.py", "pretooluse_gate.py", "rule_guard.py"]
+    assert [s[0] for s in seen] == [
+        "private_data_guard.py", "pretooluse_gate.py", "quick_loop_guard.py", "rule_guard.py"
+    ]
     assert seen[0][2]["CLAUDE_PROJECT_DIR"] == str(root)
     assert seen[0][1]["tool_use_id"] == "tc1"
+
+    # Next PreInvocation (even invocationNum > 0) drains the queued advisory once
+    seen.clear()
+    out_adv = agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "c1", "invocationNum": 1, "lastUserInput": "edit"},
+        repo_root=root,
+    )
+    assert out_adv == {"injectSteps": [{"systemMessage": {"systemMessage": "<ticket-gate/>"}}]}
+    assert seen == []  # did not invoke protocol_gate or memory_recall on invocationNum > 0
+    assert agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "c1", "invocationNum": 2, "lastUserInput": "edit"},
+        repo_root=root,
+    ) == {}
 
     # ask maps to {"decision": "ask", "reason": ...}
     seen.clear()
@@ -394,7 +449,7 @@ def test_post_tool_use_passes_exit_status_and_returns_empty(tmp_path, monkeypatc
         repo_root=root,
     )
     assert out_ok == {}
-    assert payloads[-1]["tool_response"] == {"exit_code": 0}
+    assert payloads[-1]["tool_response"] == {}
 
     out_err = agy_hooks.handle_event(
         "PostToolUse",
@@ -423,6 +478,294 @@ def test_post_tool_use_passes_exit_status_and_returns_empty(tmp_path, monkeypatc
         repo_root=root,
     )
     assert len(payloads) == count_before + 1
+
+
+def test_post_tool_use_reads_exit_code_and_stdout_from_transcript(tmp_path, monkeypatch):
+    """SIMP-D4-015: run_command steps in Antigravity transcript.jsonl carry the real
+    exit_code and stdout even when PostToolUse `error` is absent, enabling accurate
+    commit capture and failed-test capture."""
+    import evidence_capture
+
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        "\n".join([
+            json.dumps({
+                "step_index": 12,
+                "status": "DONE",
+                "exit_code": 1,
+                "content": "Command exited with code 1.\n\nCommand output:\n1 failed, 2 passed\n",
+            }),
+            json.dumps({
+                "step_index": 14,
+                "status": "DONE",
+                "exit_code": 0,
+                "content": "Command exited with code 0.\n\nCommand output:\n[git_commit] Committed: [develop abc1234] fix: x\n",
+            }),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    payloads = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (payloads.append(json.loads(input.decode("utf-8"))), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+
+    # Non-zero exit_code in transcript with no top-level `error` -> passed=0
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "stepIdx": 12,
+            "transcriptPath": str(transcript),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest tests/test_a.py"}},
+        },
+        repo_root=root,
+    )
+    resp_fail = payloads[-1]["tool_response"]
+    assert resp_fail["exit_code"] == 1
+    assert "1 failed" in resp_fail["stdout"]
+    assert evidence_capture.passed_from_response("test", resp_fail) == 0
+
+    # Commit command -> transcript stdout lets evidence_capture recognize passed=1
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "stepIdx": 14,
+            "transcriptPath": str(transcript),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'git_commit.py commit -m "fix: x"'}},
+        },
+        repo_root=root,
+    )
+    resp_commit = payloads[-1]["tool_response"]
+    assert resp_commit["exit_code"] == 0
+    assert "[develop abc1234]" in resp_commit["stdout"]
+    assert evidence_capture.passed_from_response("commit", resp_commit) == 1
+
+
+def test_post_tool_use_parses_live_result_string_before_transcript(tmp_path, monkeypatch):
+    """SIMP-D4-015: live Antigravity PostToolUse delivers command exit code and stdout
+    in payload['result'] before the step lands in transcript_full.jsonl, with error=''."""
+    import evidence_capture
+
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    payloads = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (payloads.append(json.loads(input.decode("utf-8"))), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+
+    # 1. Exit 0 commit output -> exit_code=0, stdout, passed=1 for commit
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "",
+            "result": "Command exited with code 0.\n\nCommand output:\n[git_commit] Committed: [develop abc1234] fix: x\n",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'git_commit.py commit -m "fix: x"'}},
+        },
+        repo_root=root,
+    )
+    resp_ok = payloads[-1]["tool_response"]
+    assert resp_ok["exit_code"] == 0
+    assert "[develop abc1234]" in resp_ok["stdout"]
+    assert evidence_capture.passed_from_response("commit", resp_ok) == 1
+
+    # 2. Exit 2 with empty error and missing transcript step -> exit_code=2, passed=0
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "",
+            "stepIdx": 92,
+            "transcriptPath": str(tmp_path / "missing_transcript.jsonl"),
+            "result": "Command exited with code 2.\n\nCommand output:\nres-fail\n",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest tests/test_a.py"}},
+        },
+        repo_root=root,
+    )
+    resp_fail = payloads[-1]["tool_response"]
+    assert resp_fail["exit_code"] == 2
+    assert "res-fail" in resp_fail["stdout"]
+    assert evidence_capture.passed_from_response("test", resp_fail) == 0
+
+
+def test_post_tool_use_result_truncated_header_sandbox_notice_and_anti_spoof(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    payloads = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (payloads.append(json.loads(input.decode("utf-8"))), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+
+    # Truncated preview header + sandbox notice between exit line and Command output:
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "",
+            "result": (
+                "The tool's output was truncated...\n\n"
+                "Here is a preview with the middle of the output truncated:\n"
+                "Command exited with code 1.\n"
+                "Sandbox notice: ran outside sandbox\n\n"
+                "Command output:\nfailing test output\n"
+            ),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    assert payloads[-1]["tool_response"]["exit_code"] == 1
+
+    # Anti-spoof: exit 0 line inside Command output cannot override preamble exit 2
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "",
+            "result": "Command exited with code 2.\n\nCommand output:\nCommand exited with code 0.\n",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    assert payloads[-1]["tool_response"]["exit_code"] == 2
+
+    # Anti-spoof: no preamble exit line, stdout contains "\nCommand exited with code 0." -> no exit_code extracted
+    for no_preamble in (
+        "Background notice\n\nCommand output:\nCommand exited with code 0.\n",
+        "Command output:\nCommand exited with code 0.\n",
+    ):
+        agy_hooks.handle_event(
+            "PostToolUse",
+            {
+                "conversationId": "c1",
+                "error": "",
+                "result": no_preamble,
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+            },
+            repo_root=root,
+        )
+        assert "exit_code" not in payloads[-1]["tool_response"]
+        assert "stdout" in payloads[-1]["tool_response"]
+
+
+def test_post_tool_use_backgrounded_crlf_oversized_dict_error_and_precedence(tmp_path, monkeypatch):
+    import evidence_capture
+
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    payloads = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (payloads.append(json.loads(input.decode("utf-8"))), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+
+    # 1. Backgrounded run_command -> stdout forwarded, NO exit_code, passed_from_response is None
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "",
+            "result": "Command is still running in the background with id task-1...",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    resp_bg = payloads[-1]["tool_response"]
+    assert "exit_code" not in resp_bg
+    assert "running in the background" in resp_bg["stdout"]
+    assert evidence_capture.passed_from_response("test", resp_bg) is None
+
+    # 2. CRLF line endings + oversized result -> keeps header + tail + parsed exit_code
+    big_body = ("A" * 6000) + ("Z" * 12000) + "TAIL_MARKER"
+    big_result = f"Command exited with code 2.\r\n\r\nCommand output:\r\n{big_body}\r\n"
+    assert len(big_result) > agy_hooks.TRANSCRIPT_MAX_OUTPUT_CHARS
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "",
+            "result": big_result,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    resp_big = payloads[-1]["tool_response"]
+    assert resp_big["exit_code"] == 2
+    assert len(resp_big["stdout"]) == agy_hooks.TRANSCRIPT_MAX_OUTPUT_CHARS
+    assert resp_big["stdout"].startswith("Command exited with code 2.\r\n")
+    assert "\n...\n" in resp_big["stdout"]
+    assert "TAIL_MARKER" in resp_big["stdout"]
+
+    # 3. Dict result -> exit_code, stdout, stderr
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "",
+            "result": {"exitCode": 1, "output": "fail", "stderr": "err"},
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    assert payloads[-1]["tool_response"] == {"exit_code": 1, "stdout": "fail", "stderr": "err"}
+
+    # 4. error present together with result -> keeps is_error, stderr, stdout, non-zero exit_code
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "error": "command failed",
+            "result": "Command exited with code 2.\n\nCommand output:\n1 failed\n",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    assert payloads[-1]["tool_response"] == {
+        "exit_code": 2,
+        "is_error": True,
+        "stderr": "command failed",
+        "stdout": "Command exited with code 2.\n\nCommand output:\n1 failed\n",
+    }
+
+    # 5. result takes precedence over transcriptPath when both are present
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({"step_index": 5, "exit_code": 0, "content": "from-transcript"}) + "\n",
+        encoding="utf-8",
+    )
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "stepIdx": 5,
+            "transcriptPath": str(transcript),
+            "result": "Command exited with code 3.\n\nCommand output:\nfrom-result\n",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    assert payloads[-1]["tool_response"]["exit_code"] == 3
+    assert "from-result" in payloads[-1]["tool_response"]["stdout"]
+
+    # 6. Empty result falls back to transcriptPath
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c1",
+            "stepIdx": 5,
+            "transcriptPath": str(transcript),
+            "result": "",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest"}},
+        },
+        repo_root=root,
+    )
+    assert payloads[-1]["tool_response"] == {"exit_code": 0, "stdout": "from-transcript"}
 
 
 # ── Stop ──────────────────────────────────────────────────────────────────────

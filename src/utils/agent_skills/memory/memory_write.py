@@ -45,11 +45,11 @@ LOGS_DIR = MEMORY_DIR / "logs"
 # Import memory_db functions
 try:
     from .memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope, visible_scopes,
-                            add_daily_log as db_add_daily_log)
+                            duplicate_refusal, add_daily_log as db_add_daily_log)
 except ImportError:
     try:
         from memory_db import (add_entry, supersede_entry, find_similar_entries, resolve_scope, visible_scopes,
-                               add_daily_log as db_add_daily_log)
+                               duplicate_refusal, add_daily_log as db_add_daily_log)
     except ImportError:
         def add_entry(**kwargs):
             return {"success": False, "error": "memory_db not available"}
@@ -63,6 +63,8 @@ except ImportError:
             return (scope,) if scope == YOU_SCOPE else (scope, YOU_SCOPE)
         def db_add_daily_log(**kwargs):
             return {"success": False, "error": "memory_db not available"}
+        def duplicate_refusal(dup):
+            return None
 
 try:
     from . import hook_state as _hook_state
@@ -730,8 +732,19 @@ def write_to_memory(
             # An exact duplicate resolves to the entry already on file: file THAT one (F2).
             filed = link_existing(db_result['existing_id'], paths, scope)
             results["tree"] = {"linked_existing": filed["linked"], "not_linked": filed["not_linked"]}
-        # Don't fail if it's a duplicate - that's expected
-        if not db_result.get('success') and 'Duplicate' not in db_result.get('error', ''):
+        if not db_result.get('success') and db_result.get('existing_id'):
+            # Identical text is on file (SIMP-D4-008): an active row means the fact is
+            # recorded, said as such; an inactive one refuses and names the exit.
+            refusal = duplicate_refusal(db_result)
+            if refusal:
+                results["success"] = False
+                results["error"] = refusal
+            else:
+                results["duplicate_existing"] = db_result['existing_id']
+                results["message"] = (f"Nothing new written: identical text is already on file as "
+                                      f"{db_result['existing_id']} (active, scope "
+                                      f"{db_result.get('existing_scope')})")
+        elif not db_result.get('success'):
             results["success"] = False
             results["error"] = db_result.get('error', 'memory.db write failed')  # surfaced by cli_finish
 
@@ -996,7 +1009,7 @@ def main():
                 paths=args.path,
                 require_path=True
             )
-            if result.get('success') and add_to_db:
+            if result.get('success') and add_to_db and (result.get('db_result') or {}).get('entry'):
                 for note in write_notes(args.type, (result.get('db_result') or {}).get('entry'), args.scope):
                     print(note, file=sys.stderr)
                 pile = unsorted_note(result.get('tree'))
@@ -1011,7 +1024,9 @@ def main():
                 if _infer_project:
                     target = _infer_project(args.ticket)
                 snippet = args.content[:120] + ('...' if len(args.content) > 120 else '')
-                note_result = _append_note(args.ticket, f"Memory entry ({args.type}): {snippet}", target=target)
+                dup = result.get('duplicate_existing')
+                label = f"Memory already on file as {dup}" if dup else f"Memory entry ({args.type})"
+                note_result = _append_note(args.ticket, f"{label}: {snippet}", target=target)
                 result["ticket_note"] = note_result
             except Exception as e:
                 result["ticket_note_error"] = str(e)

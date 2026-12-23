@@ -355,9 +355,13 @@ and `node --test` commands and parses Node's built-in test runner summary when n
 present. `quick_loop_guard.py` (PreToolUse, wired across Claude Code, Antigravity CLI, and Hermes via
 `quick_loop_guard_adapter.py`) adds a Quick-mode same-check circuit breaker: after 3 consecutive
 failures of the same `(kind, command)` in one real user turn (`hook_state.TURN_HOOK`, stamped by
-`protocol_gate.py`; configurable via `quick_failure_threshold`), it blocks further code mutations and
-test/lint/build runs while keeping reads/inspection and ticket/memory bookkeeping open, logs every
-trigger in hooks.db, and prompts the agent to ask the user (`debug:`, `careful:`, or a redirect).
+`protocol_gate.py`; `evidence_capture._shell_scope` keeps commands up to 512 chars or hashes longer
+ones so distinct long commands never collide; configurable via `quick_failure_threshold`), it blocks
+further code mutations and test/lint/build runs while keeping reads/inspection, doc/scratch notes
+(`.md`/`.work/`), and ticket/memory bookkeeping open, skips agent-raised Careful sessions (newest
+active session ticket sized, unless overridden by user-typed `quick:`), logs every trigger in
+hooks.db, and prompts the agent to ask the user (`debug:`, `careful:`, or a redirect; a tripped
+breaker resets on the next real user prompt, SIMP-D4-013).
 
 **Conversation views + memory distiller** (SIMP-D2-041/043/046, 2026-09-05, user-shaped):
 conversation_history migration 4 keys `ingest_state` by transcript directory with a tail-hash

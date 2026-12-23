@@ -31,3 +31,16 @@ def test_restore_refuses_a_superseded_entry(mem_db, capsys):
     assert memory_restore.main([str(old), "--reason", "x"]) == 1
     assert f"superseded by {new}" in capsys.readouterr().out
     assert mem_db.entry_chain(old)["entry"]["is_active"] == 0
+
+
+def test_restore_superseded_entry_after_its_successor_is_retired(mem_db, capsys):
+    """SIMP-D4-008: the refusal's own exit (retire the successor) now leads to a restore that works."""
+    old = mem_db.add_entry("the port is 8080", scope="global")["entry"]["id"]
+    new = mem_db.supersede_entry(old, content="the port is 9090", scope="global")["entry"]["id"]
+    assert memory_restore.main([str(old), "--reason", "x"]) == 1
+    assert f"simplex memory retire {new}" in capsys.readouterr().out
+    mem_db.retire_entry(new, "superseded the wrong entry")
+    assert memory_restore.main([str(old), "--reason", "wrong supersede undone"]) == 0
+    row = mem_db.entry_chain(old)["entry"]
+    assert row["is_active"] == 1 and row["superseded_by"] is None and row["expires_at"] is None
+    assert f"was superseded by {new}" in row["context"]

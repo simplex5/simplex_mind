@@ -245,9 +245,9 @@ def _load_source_dirs_from_config() -> list[Path]:
                 "projects.yaml unreadable (%s) — ingesting simplex_mind transcripts ONLY; "
                 "other projects' conversations are NOT being captured", e)
 
-    agy_dir = _antigravity_brain_dir()
-    if _is_antigravity_brain_dir(agy_dir) and agy_dir not in dirs:
-        dirs.append(agy_dir)
+    for agy_dir in _antigravity_brain_dirs():
+        if _is_antigravity_brain_dir(agy_dir) and agy_dir not in dirs:
+            dirs.append(agy_dir)
 
     return dirs
 
@@ -275,9 +275,9 @@ def _discover_source_dirs(scan_all: bool = False, extra_dirs: list = None) -> li
             for d in sorted(base.iterdir()):
                 if d.is_dir() and any(d.glob("*.jsonl")):
                     dirs.append(d)
-        agy_dir = _antigravity_brain_dir()
-        if _is_antigravity_brain_dir(agy_dir) and agy_dir not in dirs:
-            dirs.append(agy_dir)
+        for agy_dir in _antigravity_brain_dirs():
+            if _is_antigravity_brain_dir(agy_dir) and agy_dir not in dirs:
+                dirs.append(agy_dir)
     else:
         dirs = [d for d in _default_source_dirs() if d.is_dir()]
 
@@ -461,14 +461,57 @@ _AGY_ARG_MAP = {
 }
 
 
+_ANTIGRAVITY_PRODUCT_DIRS = ("antigravity-cli", "antigravity", "antigravity-ide")
+
+
 def _antigravity_brain_dir() -> Path:
     """Antigravity CLI per-conversation brain root (~/.gemini/antigravity-cli/brain)."""
     return Path.home() / ".gemini" / "antigravity-cli" / "brain"
 
 
+def _antigravity_brain_dirs() -> list:
+    """All Antigravity per-conversation brain roots (~/.gemini/antigravity{,-cli,-ide}/brain),
+    deduplicated by resolved path (SIMP-D4-016)."""
+    base = Path.home() / ".gemini"
+    dirs, seen = [], set()
+    for product in _ANTIGRAVITY_PRODUCT_DIRS:
+        cand = base / product / "brain"
+        try:
+            key = str(cand.resolve())
+        except OSError:
+            key = str(cand)
+        if key not in seen:
+            seen.add(key)
+            dirs.append(cand)
+    return dirs
+
+
 def _antigravity_annotations_dir() -> Path:
     """Antigravity CLI conversation title annotations (~/.gemini/antigravity-cli/annotations)."""
     return Path.home() / ".gemini" / "antigravity-cli" / "annotations"
+
+
+def _antigravity_annotations_dirs(filepath: str = None) -> list:
+    """Candidate Antigravity annotations directories, preferring the product root of `filepath`."""
+    candidates = []
+    if filepath:
+        p = Path(filepath)
+        if (p.parent.name == "logs" and p.parent.parent.name == ".system_generated"
+                and len(p.parents) >= 5 and p.parents[3].name == "brain"):
+            candidates.append(p.parents[4] / "annotations")
+    base = Path.home() / ".gemini"
+    for product in _ANTIGRAVITY_PRODUCT_DIRS:
+        candidates.append(base / product / "annotations")
+    dirs, seen = [], set()
+    for cand in candidates:
+        try:
+            key = str(cand.resolve())
+        except OSError:
+            key = str(cand)
+        if key not in seen:
+            seen.add(key)
+            dirs.append(cand)
+    return dirs
 
 
 def _antigravity_pick_transcript(conv_dir: Path):
@@ -502,21 +545,25 @@ def _antigravity_session_id(filepath: str) -> str:
     return p.stem
 
 
-def _antigravity_title(session_id: str, annotations_dir: Path = None):
+def _antigravity_title(session_id: str, annotations_dir: Path = None, filepath: str = None):
     """Read title:"..." from Antigravity's annotations/<id>.pbtxt, or None."""
-    ann = (annotations_dir or _antigravity_annotations_dir()) / f"{session_id}.pbtxt"
-    try:
-        raw = ann.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    m = _AGY_TITLE_RE.search(raw)
-    if not m:
-        return None
-    try:
-        title = json.loads(f'"{m.group(1)}"').strip()
-    except json.JSONDecodeError:
-        title = m.group(1).strip()
-    return title or None
+    search_dirs = [annotations_dir] if annotations_dir is not None else _antigravity_annotations_dirs(filepath)
+    for d in search_dirs:
+        ann = d / f"{session_id}.pbtxt"
+        try:
+            raw = ann.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = _AGY_TITLE_RE.search(raw)
+        if not m:
+            continue
+        try:
+            title = json.loads(f'"{m.group(1)}"').strip()
+        except json.JSONDecodeError:
+            title = m.group(1).strip()
+        if title:
+            return title
+    return None
 
 
 def _is_antigravity_record(obj) -> bool:
@@ -524,8 +571,11 @@ def _is_antigravity_record(obj) -> bool:
 
 
 def _antigravity_subagent_header(filepath: str):
-    """(parent_session_id, content) when step 0 is an Antigravity subagent SYSTEM_MESSAGE, else None."""
+    """(parent_session_id, content) when leading non-SDK SYSTEM_MESSAGE records hold an
+    Antigravity subagent sender, else None. Skips leading SYSTEM_SDK hook injections
+    (SessionStart / PreInvocation) that precede the dispatch message in Antigravity 2.0."""
     try:
+        seen = 0
         with open(filepath, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
@@ -534,9 +584,14 @@ def _antigravity_subagent_header(filepath: str):
                 obj = json.loads(line)
                 if not (_is_antigravity_record(obj) and obj.get('type') == 'SYSTEM_MESSAGE'):
                     return None
-                content = obj.get('content') or ''
-                m = _AGY_SENDER_RE.search(content)
-                return (m.group(1), content) if m else None
+                seen += 1
+                if obj.get('source') != 'SYSTEM_SDK':
+                    content = obj.get('content') or ''
+                    m = _AGY_SENDER_RE.search(content)
+                    if m:
+                        return (m.group(1), content)
+                if seen >= 10:
+                    return None
     except (OSError, ValueError):
         return None
     return None
@@ -639,7 +694,7 @@ def _parse_antigravity_chunk(filepath: str, chunk: str) -> tuple:
     is_brain_layout = p.parent.name == "logs" and p.parent.parent.name == ".system_generated"
     source_file = f"antigravity/{session_id}/{p.name}" if is_brain_layout else p.name
     sdata = {
-        'slug': _antigravity_title(session_id),
+        'slug': _antigravity_title(session_id, filepath=filepath),
         'source_file': source_file,
         'git_branch': None,
         'messages': [],

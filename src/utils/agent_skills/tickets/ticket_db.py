@@ -1645,9 +1645,10 @@ def _next_seq(cursor: sqlite3.Cursor, ticket_id: str) -> int:
 # A new automatic note adds its prefix here. Writers: create_ticket and
 # update_ticket (Fast build / Fast mark cleared, Re-typed, RE-TYPE and CLOSURE
 # CONFIRMED), merge_ticket and unmerge_ticket (MERGED into / MERGED IN /
-# UN-MERGED), memory_write.py's --ticket note (Memory entry).
+# UN-MERGED), memory_write.py's --ticket notes (Memory entry / Memory already on file as).
 AUTO_NOTE_PREFIXES = (
     'Memory entry (',
+    'Memory already on file as ',
     'Re-typed ',
     'RE-TYPE CONFIRMED BY USER',
     'CLOSURE CONFIRMED BY USER',
