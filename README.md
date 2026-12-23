@@ -2,10 +2,10 @@
 
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 
-TLDR the real value is that it helps you keep track of what the hell your AI is doing and helps immensely for debugging.
+TLDR the real value in simplex_mind is that it helps you keep track of what the hell your AI is doing and helps immensely for debugging.
 you won't notice any improvements for smaller projects. when you start to work on extremely large projects with thousands of files, this is where simplex shines.
 you will not lose control or watch your AI lose control of what is going on when you ask to make changes. 
-simplex is an ongoing project in iteself, so i'm constantly ironing out the kinks, far from perfect.
+simplex is an ongoing project in itself, so i'm constantly ironing out the kinks, far from perfect. it is my daily driver, can't imagine my life without it.
 every god damn thing is tracked with commits, tickets, memories, and your convo is saved verbatim (locally).
 that's not everything simplex does, but the most important aspects.  
 
