@@ -19,6 +19,29 @@ your project repos as a sibling, never inside them, and one brain serves every p
 
 > **What does it store about me?** [PRIVACY.md](PRIVACY.md): transcripts, token usage and memories, all on this machine, and how to remove any of it.
 
+## Why does an AI need a brain?
+
+### The Problem (on large codebases)
+- **You lose track of what the AI did:** thousands of files, weeks of edits, no trail linking your request, the commits, and what broke.
+- **The AI loses control as the project grows:** past a small repo, sessions reset, past decisions get overwritten, and new changes silently break working code.
+- **Debugging becomes guesswork:** when a bug resurfaces days later, the exact conversation and reasoning behind the change are gone.
+- **Broken work gets called "done":** agents close bugs on partial checks, drop open findings, and make risky edits unless code blocks them.
+
+### The Solution
+- **One paper trail outside your repos:** every bug, change, commit, and decision is tracked in local databases beside your projects — shared across AI tools without cluttering project git history.
+- **Memory that stays small and sharp:** new sessions open with a short status summary, pull in only the past memories relevant to your current prompt, and load detailed rules only when needed.
+- **Verbatim local history for debugging:** every chat, tool call, and token cost across Claude Code, Antigravity, and Hermes is saved locally and searchable — trace any regression straight to the prompt and edit that caused it.
+- **Locks in code, not polite reminders:** bugs stay open until you confirm the fix, open findings block ticket closure, and hooks stop bad pushes, destructive deletes, wrong-environment installs, and private-folder reads.
+- **Four modes to match the stakes:** `Quick` (direct edits), `Careful` (separate builder, independent code review, and a manual-test checklist in a local browser dashboard), `Debug` (find the root cause before editing), and `Talk` (no changes).
+
+### How it compares
+
+| System | Gives you | `simplex_mind` wins | Other system wins |
+|---|---|---|---|
+| **Hermes Agent** (native) | Built-in memory and skills, chat history, subagents, cron, messaging gateways | One brain shared across AI tools; large structured memory + per-prompt recall; bug closure locks, review checklists, safety hooks | Zero extra setup; self-improving skills, cron/kanban, chat gateways; no bridge limits ([docs/HERMES-GAPS.md](docs/HERMES-GAPS.md)) |
+| **Built-in CLI memory** (`CLAUDE.md`, Cursor/Codex/OpenCode rules) | Zero-setup repo prompts and basic session notes | External state keeps project repos clean; code-enforced locks instead of prose rules; bounded context; built-in tickets and QA modes | Zero setup (no brain repo, venv, databases, hooks, or scheduled jobs); faster for small one-off tasks |
+| **Memory MCPs, workflow plugins & Jira/GitHub Issues** | Drop-in plugins, pluggable search stores, team boards | Single local source of truth wired into digests, recall, and closure locks; offline and private by default | Multi-user teams, permissions, and cloud PR boards; installs in seconds |
+
 Where the details live:
 
 | You want | Read |
@@ -30,91 +53,6 @@ Where the details live:
 | Database schemas | [database/ARCHITECTURE.md](database/ARCHITECTURE.md) |
 | Hermes Agent setup & differences | [docs/hermes-setup.md](docs/hermes-setup.md), [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md) |
 | The browser dashboard (install, settings) | [dashboard/README.md](dashboard/README.md); its rules for agents: [docs/rules/650-dashboard.md](docs/rules/650-dashboard.md) |
-
-## Why does an AI need a brain?
-
-### TL;DR
-
-AI coding chats start from a blank slate after every restart, `/clear`, or context compaction.
-Stuffing every project rule, past decision, and bug history into one prompt file breaks down fast
-as your work grows. `simplex_mind` moves your memory, tickets, and guardrails out of the chat
-window into one local brain repo beside your projects:
-
-- **Shared memory and tickets that stay outside your repos:** each project gets its own SQLite
-  ticket and memory database, you get a personal `you.db` for your working rules, and
-  `conversation_history.db` saves past transcripts and token spend — all without cluttering your
-  project git history or tying you to one AI tool.
-- **Right-sized context instead of giant prompts:** each session opens with a short summary
-  digest (capped around 10,000 characters), pulls up to four relevant memories per prompt from a
-  grouped memory tree, and loads detailed procedures (`docs/rules/`) only when a task needs them.
-- **Real checks in code, not just polite reminders:** tool-level locks refuse to close a
-  user-reported bug without your own words or close a ticket with open findings (in every CLI),
-  while hooks in Antigravity CLI, Claude Code, and Hermes Agent block unsafe git pushes,
-  wrong-venv package installs, private folder reads, unread rules, and invalid subagent launches.
-- **Light for everyday work, strict when stakes are high:** `Quick` mode lets the agent edit
-  directly; `Careful` mode adds sized subagent builds, independent code review, and manual-test
-  checklists in an optional local browser dashboard (`simplex-dashboard`).
-
-### The technical version
-
-AI coding sessions are stateless across restarts, `/clear`, and context compaction. Relying on
-a single markdown prompt file fails in three predictable ways: long instructions rot in context,
-decisions vanish into old chat logs, and agents close bugs against partial checks instead of your
-real symptom. `simplex_mind` separates durable state, selective retrieval, and enforcement from
-the model's context window:
-
-- **One external brain repo, isolated projects:** `simplex_mind` sits beside your project repos
-  and never touches their git history. Each registered project keeps one agent-agnostic ref file
-  (`AGENTS.md.ref`, or legacy `CLAUDE.md.ref`), an optional `simplex.yaml` manifest (custom agents, skills, hooks, and MCP
-  servers), and its own `<project>/database/tickets.db` and `memory.db`. Separate Claude Code
-  tabs and Hermes sessions each track their own active project independently.
-- **Bounded, just-in-time context:** at session start, a hook injects a capped digest (latest
-  tickets, fixes waiting on you, open findings, recent decisions, the newest `HAND-OVER:` resume
-  line, and the project's ref file). Before each prompt, a recall hook walks a grouped memory
-  tree across scopes (current project, personal `you`, brain, and other projects) using words from
-  your prompt, recent turns, and active tickets, injecting at most four entries (~4,000
-  characters). Detailed procedures stay out of context in `docs/rules/` until `rule_guard`
-  requires a full read before a covered action (and `simplex agents sync` splits `AGENTS.md` into
-  `.agents/rules/agents-overflow*.md` so Antigravity CLI never silently truncates it past 24 KB).
-- **Durable SQLite state with write and closure locks:**
-  - *Memory* (per-scope `memory.db` plus `you.db`): typed entries with local `fastembed` vectors,
-    near-duplicate refusal and required `--path` tree-group filing on write, explicit
-    supersede/retire chains (no hard deletes), and a weekly job that only queues retirement
-    proposals for your approval.
-  - *Tickets* (per-project `tickets.db`): machine-scoped IDs (`PROJ-L1-042`), attached findings
-    that block closure while open, and a tool-level closure lock in `ticket_db.py` that refuses to
-    close user-reported bugs without your confirmation and refuses to close user-facing Careful
-    tickets without a recorded checklist.
-  - *Conversation history* (`conversation_history.db`): incremental ingest (Stop/session-end hook
-    plus 5-minute scheduled safety net) across Antigravity CLI transcripts, Claude Code JSONL
-    logs, and Hermes `state.db`, storing verbatim messages, an FTS5 search index, compact
-    tool-call rows, and deduplicated per-response token usage (`simplex cost`).
-- **Layered enforcement matched to each CLI:**
-  - *Blocking hooks* (`.agents/hooks.json` in Antigravity CLI, `.claude/settings.json` in Claude
-    Code, and `~/.hermes/config.yaml` via `hermes_bridge/` adapters in Hermes Agent):
-    `push_guard`, `pip_guard`, `rm_guard` (Claude Code and Antigravity; Hermes's `pre_tool_call`
-    blocks destructive deletes before approval prompts), `private_data_guard`, `rule_guard`,
-    `agent_guard` / `delegate_adapter`, and project-manifest hooks via `project_relay`.
-  - *Gates and feedback:* `pretooluse_gate` warns once on Antigravity/Claude Code (or blocks the
-    first un-ticketed edit once on Hermes), `protocol_gate` tracks mode switches, memory cadence,
-    drift checks, and the `<reading-step>`, and `verification_stop` flags code edits with no
-    passing test run since.
-  - *Tool-level locks (every CLI, including hookless tools):* `ticket_db.py`'s closure guard,
-    `memory_write.py`'s duplicate and `--path` checks, and `git_commit.py`'s unused-file gate
-    enforce rules even in CLIs without hooks (Codex, Cursor, Windsurf, Copilot Workspace).
-- **Structured execution and local UI:** four explicit modes (`Quick`, `Careful`, `Debug`,
-  `Talk`). `Quick` edits directly; `Careful` sizes tickets (`S`/`M`/`L`), hands builds and
-  read-only reviews to subagents with file-pinned models and efforts (papers in `.work/<ID>/`,
-  durable state only in SQLite), runs an agent checklist pass, and closes on your marks in the
-  optional localhost-only dashboard (`simplex-dashboard`).
-
-### How it compares to Hermes Agent and other memory systems
-
-| System | What it gives you out of the box | Where `simplex_mind` wins (pros) | Where the other system wins (cons of `simplex_mind`) |
-|---|---|---|---|
-| **Hermes Agent** (native) | Built-in `memory` (tight char-budgeted `MEMORY`/`USER` prompt stores), self-authoring `skills` + `curator`, `state.db` + `session_search`, `delegate_task`, `cronjob`, shell hooks, TUI/web/desktop apps, messaging gateways, 20+ providers | **Shared brain across CLIs:** keeps the same tickets, memories, and history across Antigravity CLI, Claude Code, Hermes Agent, and other CLIs (Hermes's built-in stores stay inside Hermes). **Larger, structured memory:** holds thousands of per-project and `you` entries with supersede/retire history, duplicate checks, and 4-entry per-prompt recall instead of a small always-loaded character budget. **QA and safety locks:** tool-enforced user confirmation on bugs, blocking findings, Careful review/checklist rounds, pre-tool guards (`push`, `pip`, `private_data`, `rule`), and optional per-project `commit_db` git sync. | **Setup and runtime limits:** requires wiring user-global `~/.hermes/config.yaml` (automated by `scripts/bootstrap.sh` when run from Hermes or with `--hermes`, or standalone `scripts/hermes_setup.py --apply`) and accepting runtime differences in [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md) (25 s relay timeout, no hook-to-shell env so sessions track projects in `hooks.db`, subagents inherit all tools, and `simplex cost` reports Hermes usage per session/model rather than per delegated subagent). **Broader agent platform:** Hermes's native self-improving skills + `curator`, autonomous cron/kanban dispatch, and chat gateways (Telegram/Discord/Slack) are capabilities `simplex_mind` does not replace. **Less friction:** native Hermes has no ticket-before-edit gate or weekly cleanup reviews. |
-| **Built-in CLI memory & instructions** (Claude Code `CLAUDE.md` + auto-memory, Antigravity, Codex, OpenCode, Cursor rules) | Zero-setup repo instructions and (in some CLIs) automatic session notes | **Portable external state** that keeps project repos clean and follows you between tools. **Code-enforced invariants** in hooks and CLI guards instead of prose rules a model can forget. **Bounded retrieval** (digest + tree recall + on-demand `docs/rules/`) instead of growing single-file prompts. **Built-in tickets, findings, modes, and checklists.** | **Much lighter setup:** no separate brain repo, Python venv, SQLite databases, hook stack, or scheduled jobs to maintain. **Faster for one-off tasks.** **Uniform native UX:** hookless CLIs (Codex, Cursor, Windsurf, Copilot Workspace) get `AGENTS.md` and tool-level guards, not automatic hooks or transcript ingest. |
-| **Workflow plugins, memory MCPs & external trackers** (prompt-plugin workflows, memory MCP servers, GitHub Issues / Jira) | Drop-in agent workflows, pluggable vector/graph stores, or team issue boards | **Single local source of truth:** decisions and findings land directly in local SQLite wired into session digests, recall, and closure locks (not throwaway markdown files or disconnected boards). **Offline and private by default:** transcripts, token spend, and memories stay on disk with explicit backup and purge commands. | **Team collaboration:** `simplex_mind` is built for one developer across personal machines (`L1`, `D1`, `D2`), not multi-user teams, permissions, or cloud PR boards. **Drop-in simplicity:** a standalone plugin or MCP server installs in seconds without managing a brain repo or hook stack. |
 
 ## Architecture
 
