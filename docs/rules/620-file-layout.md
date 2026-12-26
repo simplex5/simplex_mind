@@ -24,8 +24,8 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── hooks.json                     ← Antigravity CLI hook registrations (routes all 5 events through `antigravity_hooks.py`)
 │   ├── skills.json                    ← Antigravity CLI skill discovery (points entries at `.claude/skills/`)
 │   ├── rules/agents-overflow-*.md     ← generated continuation chunks of `AGENTS.md` (<24,000 B each; `simplex agents sync`)
-│   ├── model_map.json                 ← Antigravity CLI tier/tool map for `.agents/agents/` (`simplex agents sync`; optional git-ignored `model_map.local.json` for local `<project>--` overrides)
-│   └── agents/                        ← generated Antigravity CLI subagent definitions (`subagent: true`, `mainAgent: false`, native tools, tier `inherit`/`flash`/`flash_lite`); `<project>--<name>.md` emitted by `simplex project use` (git-ignored)
+│   ├── model_map.json                 ← Antigravity CLI exact-model/tier and tool map for `.agents/agents/` (`simplex agents sync`; optional git-ignored `model_map.local.json` for local `<project>--` overrides)
+│   └── agents/                        ← generated Antigravity CLI subagent definitions (`subagent: true`, `mainAgent: false`, native tools; exact-pinned roles omit `model:` and embed `[Antigravity Model: <name>]` in `description`, enforced by `antigravity_hooks.py`, while legacy tier roles keep `model:`); `<project>--<name>.md` emitted by `simplex project use` (git-ignored)
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (every "hook" below; the project relay on six events, idle until a project with a manifest is on); reads and edits under ~/projects/**/.work allowed
 │   ├── agents/                        ← one file per subagent, the only place a model or effort is set (never xhigh or max; Haiku never below high, except price-checker at low; rule 420); plus verifier and researcher; Explore and Plan pin the built-in agents; a project's own agents are generated as <project>--<name>
