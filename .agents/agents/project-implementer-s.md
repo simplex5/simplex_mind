@@ -1,9 +1,8 @@
 ---
 name: project-implementer-s
-description: S track (small, fully specified work, no design choice). Builds one piece of work in the active project's own code (not the brain's) from a brief file - the generic implementer for any project whose manifest declares no implementer of its own. Writes the change and its tests, runs the project's checks, saves its report as a file, never commits. No engine or MCP tools; a project that needs them declares its own implementer role.
+description: "S track (small, fully specified work, no design choice). Builds one piece of work in the active project's own code (not the brain's) from a brief file - the generic implementer for any project whose manifest declares no implementer of its own. Writes the change and its tests, runs the project's checks, saves its report as a file, never commits. No engine or MCP tools; a project that needs them declares its own implementer role. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash_lite
 tools:
   - read_file
   - edit_file

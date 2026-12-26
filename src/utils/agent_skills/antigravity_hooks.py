@@ -45,11 +45,7 @@ def default_output(event: str) -> Dict[str, Any]:
     return {}
 
 
-def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
-    """Map an Antigravity `toolCall` dict to Claude Code `(tool_name, tool_input)`."""
-    if not isinstance(tool_call, dict):
-        return ("", {})
-    name = str(tool_call.get("name") or "")
+def _extract_tool_args(tool_call: Dict[str, Any]) -> Dict[str, Any]:
     raw_args = tool_call.get("args")
     if raw_args is None:
         raw_args = tool_call.get("arguments")
@@ -58,7 +54,17 @@ def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
             raw_args = json.loads(raw_args)
         except ValueError:
             raw_args = {}
-    args: Dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+    return raw_args if isinstance(raw_args, dict) else {}
+
+
+def translate_tool_call(
+    tool_call: Any, *, expected_model: Optional[str] = None
+) -> Tuple[str, Dict[str, Any]]:
+    """Map an Antigravity `toolCall` dict to Claude Code `(tool_name, tool_input)`."""
+    if not isinstance(tool_call, dict):
+        return ("", {})
+    name = str(tool_call.get("name") or "")
+    args = _extract_tool_args(tool_call)
 
     if name == "run_command":
         cmd = args.get("CommandLine")
@@ -105,7 +111,12 @@ def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
         }
         model = args.get("Model")
         default_model = BUILTIN_DEFAULT_MODELS.get(str(subagent_type or ""))
-        if isinstance(model, str) and model and model not in ("inherit", default_model):
+        if (
+            isinstance(model, str)
+            and model
+            and model not in ("inherit", default_model)
+            and not (expected_model is not None and model == expected_model)
+        ):
             tool_input["model"] = model
         return ("Agent", tool_input)
     if name == "call_mcp_tool":
@@ -396,9 +407,46 @@ def _pretooluse_scripts(tool_name: str) -> List[str]:
     return scripts
 
 
+def _check_pinned_invoke_model(
+    tool_call: Any, repo_root: Path
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Enforce `.agents/model_map.json` exact `Model` pinning for `invoke_subagent`."""
+    if not isinstance(tool_call, dict) or tool_call.get("name") != "invoke_subagent":
+        return (None, None)
+    args = _extract_tool_args(tool_call)
+    subagent_type = str(args.get("TypeName") or "").strip()
+    got_model = args.get("Model")
+    try:
+        try:
+            from . import antigravity_agents
+        except ImportError:
+            import antigravity_agents
+        expected = antigravity_agents.expected_invoke_model(subagent_type, repo_root)
+    except Exception:
+        return (None, None)
+    if expected is None:
+        return (None, None)
+    if got_model == expected:
+        return (expected, None)
+    return (
+        expected,
+        {
+            "decision": "deny",
+            "reason": (
+                f"[antigravity-hooks: '{subagent_type}' requires Model={expected!r} "
+                f"per .agents/model_map.json (got {got_model!r}). "
+                f"Pass Model={expected!r} in invoke_subagent.]"
+            ),
+        },
+    )
+
+
 def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
-    tool_name, tool_input = translate_tool_call(tool_call)
+    expected_model, deny = _check_pinned_invoke_model(tool_call, repo_root)
+    if deny is not None:
+        return deny
+    tool_name, tool_input = translate_tool_call(tool_call, expected_model=expected_model)
     hook_input: Dict[str, Any] = {
         "hook_event_name": "PreToolUse",
         "tool_name": tool_name,

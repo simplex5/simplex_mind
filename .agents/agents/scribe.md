@@ -1,9 +1,8 @@
 ---
 name: scribe
-description: Mechanical-work subagent - record-keeping (tickets, memory entries, systems.md, manual test checklists via the simplex_mind CLI tools), document edits and other mechanical changes the orchestrator specifies exactly in a brief (the sentences, the files, where each goes). Use it for any work that needs no judgment; it invents nothing.
+description: "Mechanical-work subagent - record-keeping (tickets, memory entries, systems.md, manual test checklists via the simplex_mind CLI tools), document edits and other mechanical changes the orchestrator specifies exactly in a brief (the sentences, the files, where each goes). Use it for any work that needs no judgment; it invents nothing. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash_lite
 tools:
   - run_command
   - manage_task

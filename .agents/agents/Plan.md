@@ -1,9 +1,8 @@
 ---
 name: Plan
-description: Software architect agent for designing implementation plans. Use it to plan the implementation strategy for a task - returns step-by-step plans, names the critical files and weighs architectural trade-offs. Read-only. This file pins the built-in Plan agent's model and effort (SIMP-D1-234).
+description: "Software architect agent for designing implementation plans. Use it to plan the implementation strategy for a task - returns step-by-step plans, names the critical files and weighs architectural trade-offs. Read-only. This file pins the built-in Plan agent's model and effort (SIMP-D1-234). [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash
 tools:
   - read_file
   - run_command

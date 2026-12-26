@@ -1,9 +1,8 @@
 ---
 name: project-prototyper
-description: "Fast mode only (a ticket with a fast mark). Builds an idea quickly in the active project's own code (not the brain's), in the fast worktree the orchestrator made at <project>/.work/<ID>/tree (on its fast/<ID>-<slug> branch), so it can be seen working. Skips tests, lint and review on purpose: those come later, when the ticket is hardened by the sized implementer and reviewer. Saves a short report, never commits. No engine or MCP tools. Not for the brain's code - that goes to prototyper."
+description: "Fast mode only (a ticket with a fast mark). Builds an idea quickly in the active project's own code (not the brain's), in the fast worktree the orchestrator made at <project>/.work/<ID>/tree (on its fast/<ID>-<slug> branch), so it can be seen working. Skips tests, lint and review on purpose: those come later, when the ticket is hardened by the sized implementer and reviewer. Saves a short report, never commits. No engine or MCP tools. Not for the brain's code - that goes to prototyper. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash
 tools:
   - read_file
   - edit_file

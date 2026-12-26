@@ -207,11 +207,15 @@ it; the rest of this section does not apply, except Tests.
 - No piece starts until the previous one is built, reviewed, fixed and committed.
 
 **For every agent you launch, in any mode:**
-- Model and effort are set only in the agent definition files (`.claude/agents/*.md`, synced to
-  `.agents/agents/*.md` via `.agents/model_map.json` and `.hermes/agents/*.md` via
-  `.hermes/model_map.json`). Never pass them at launch. Never `xhigh` or
-  `max`. A headless CLI run (`claude -p`, `agy -p`, or `hermes chat --oneshot`) names both model
-  and effort (a checklist pass uses low effort).
+- Model and effort are set in `.claude/agents/*.md` (Claude Code), `.hermes/model_map.json` ->
+  `.hermes/agents/*.md` (Hermes), and `.agents/model_map.json` (Antigravity CLI). Never pass model
+  or effort at launch on Claude Code or Hermes; on Antigravity CLI, exact-pinned roles omit
+  `model:` in `.agents/agents/*.md`, advertise `[Antigravity Model: <name>]` in their
+  description, and pass that exact `Model` on `invoke_subagent` (enforced by
+  `antigravity_hooks.py`). Never `xhigh` or `max`, except the manual-only Antigravity
+  Fable-equivalent roles `agent-smith` and `neo` (`Gemini Neon (XHigh)`; `neo-low` is
+  `Gemini Neon (Low)`). A headless CLI run (`claude -p`, `agy -p`, or `hermes chat --oneshot`)
+  names both model and effort (a checklist pass uses low effort).
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
   the ticket; a deferred finding is a finding; a ruling made for the user is a memory (`--type

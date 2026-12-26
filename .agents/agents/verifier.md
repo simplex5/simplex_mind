@@ -1,9 +1,8 @@
 ---
 name: verifier
-description: Verifies implemented work or runs a manual-test checklist's steps in a sandbox - tests, logs, CLI output, files and databases - and reports pass/fail with evidence. Never fixes what it finds. Use after implementation, before work is reported done, and for checklist passes.
+description: "Verifies implemented work or runs a manual-test checklist's steps in a sandbox - tests, logs, CLI output, files and databases - and reports pass/fail with evidence. Never fixes what it finds. Use after implementation, before work is reported done, and for checklist passes. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash
 tools:
   - read_file
   - run_command

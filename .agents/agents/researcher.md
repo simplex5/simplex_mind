@@ -1,9 +1,8 @@
 ---
 name: researcher
-description: Looks things up - engine API documentation, asset/library evaluations, third-party tooling questions, and read-only code surveys before an L ticket is cut. Returns a sourced summary with citations. Use for factual lookups so the main session doesn't burn context searching.
+description: "Looks things up - engine API documentation, asset/library evaluations, third-party tooling questions, and read-only code surveys before an L ticket is cut. Returns a sourced summary with citations. Use for factual lookups so the main session doesn't burn context searching. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash_lite
 tools:
   - read_file
   - search_web

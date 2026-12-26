@@ -1,9 +1,8 @@
 ---
 name: Explore
-description: Read-only search agent for broad fan-out searches - when answering means sweeping many files, directories or naming conventions and only the conclusion is needed, not the file dumps. It reads excerpts rather than whole files, so it locates code; it does not review or audit it. Say how broad the search should be ("medium" or "very thorough"). This file pins the built-in Explore agent's model and effort (SIMP-D1-234).
+description: "Read-only search agent for broad fan-out searches - when answering means sweeping many files, directories or naming conventions and only the conclusion is needed, not the file dumps. It reads excerpts rather than whole files, so it locates code; it does not review or audit it. Say how broad the search should be (\"medium\" or \"very thorough\"). This file pins the built-in Explore agent's model and effort (SIMP-D1-234). [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash
 tools:
   - read_file
   - run_command

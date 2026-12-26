@@ -1,9 +1,8 @@
 ---
 name: neo-low
-description: Launched ONLY when the user asks for neo-low by name (neo at low effort); never choose it on your own, never as part of a procedure. Open scope - investigates, builds and runs whatever its brief asks (experiments, prototypes, sandboxes, reviews of a plan). Never commits or pushes.
+description: "Launched ONLY when the user asks for neo-low by name (neo at low effort); never choose it on your own, never as part of a procedure. Open scope - investigates, builds and runs whatever its brief asks (experiments, prototypes, sandboxes, reviews of a plan). Never commits or pushes. [Antigravity Model: Gemini Neon (Low)]"
 subagent: true
 mainAgent: false
-model: inherit
 tools:
   - read_file
   - edit_file

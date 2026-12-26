@@ -1,9 +1,8 @@
 ---
 name: code-reviewer-l
-description: L track (large or risky work - migrations, several parts, more than one repo; also the final whole-ticket review). Reviews a diff (working tree, branch, or commit range) for bugs, regressions, and protocol violations before commit. Read-only — returns findings ranked by severity with file:line references. Use before committing non-trivial work.
+description: "L track (large or risky work - migrations, several parts, more than one repo; also the final whole-ticket review). Reviews a diff (working tree, branch, or commit range) for bugs, regressions, and protocol violations before commit. Read-only — returns findings ranked by severity with file:line references. Use before committing non-trivial work. [Antigravity Model: Gemini Neon (Medium)]"
 subagent: true
 mainAgent: false
-model: inherit
 tools:
   - read_file
   - run_command

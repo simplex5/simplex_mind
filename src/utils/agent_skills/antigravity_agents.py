@@ -1,13 +1,21 @@
 """
-Tool: Antigravity agent generator (SIMP-D2-272)
+Tool: Antigravity agent generator (SIMP-D2-272, SIMP-D1-337)
 Purpose: Generate Antigravity CLI custom subagent definitions in `.agents/agents/*.md`
          from the canonical Claude Code role files in `.claude/agents/*.md` and the
-         single editable tier/tool config in `.agents/model_map.json` (plus optional
+         single editable model/tool config in `.agents/model_map.json` (plus optional
          machine-local `.agents/model_map.local.json` for project-specific overrides).
 
-Antigravity `.agents/agents/*.md` constraints (verified live on D2, 2026-12-16):
-- Frontmatter `model:` accepts only `inherit`, `flash`, `flash_lite`, or `pro`
-  (exact Gemini model IDs like `gemini-4-neon-high` are silently dropped by `agy`).
+Antigravity `.agents/agents/*.md` constraints (verified live on D2, 2026-12-16 & 2026-12-26 on agy 1.6.4):
+- Frontmatter `model:` accepts only `inherit`, `flash`, `flash_lite`, or `pro`, and
+  when present (`inherit`, `flash`, etc.) overrides `invoke_subagent`'s `Model` argument.
+  Non-tier display names (`Gemini Helium (High)`) or slugs (`gemini-helium-high`) in
+  frontmatter `model:` are silently dropped by `agy`, and `flash` resolves to Hydrogen
+  (`gemini-4-hydrogen-tiered-high`), not Helium.
+- Omitting `model:` from `.agents/agents/*.md` frontmatter lets `invoke_subagent(..., Model="Gemini Helium (High)")`
+  spawn `gemini-helium-high` (and `Model="Gemini Helium (Medium)"` spawn `gemini-helium-medium`).
+  Exact-pinned roles therefore omit `model:` from frontmatter, append
+  `[Antigravity Model: <name>]` to `description`, and have `antigravity_hooks.py`
+  enforce exact `Model` matching on `invoke_subagent`.
 - Frontmatter has no `effort:` field.
 - `tools:` must contain only native Antigravity tool names (`read_file`, `edit_file`,
   `write_file`, `run_command`, `manage_task`, `search_web`, `send_message`,
@@ -48,6 +56,17 @@ AGY_OVERFLOW_BUDGET = 23_000
 VALID_TIERS = ("inherit", "flash", "flash_lite", "pro")
 SKIP_TIER = "skip"
 ALLOWED_TIERS = set(VALID_TIERS) | {SKIP_TIER}
+
+VALID_EXACT_MODELS = frozenset({
+    "Gemini Neon (High)", "Gemini Neon (Medium)", "Gemini Neon (Low)",
+    "Gemini Helium (High)", "Gemini Helium (Medium)", "Gemini Helium (Low)",
+    "Gemini Carbon (High)", "Gemini Carbon (Medium)", "Gemini Carbon (Low)",
+    "Gemini Hydrogen (High)", "Gemini Hydrogen (Medium)", "Gemini Hydrogen (Low)",
+    "Orchestrator (Neon)", "Orchestrator (Carbon)",
+})
+XHIGH_EXACT_MODELS = frozenset({"Gemini Neon (XHigh)"})
+XHIGH_ALLOWED_BRAIN_ROLES = frozenset({"agent-smith", "neo"})
+DESCRIPTION_MODEL_PREFIX = "[Antigravity Model: "
 
 VALID_NATIVE_TOOLS = frozenset({
     "read_file",
@@ -126,12 +145,36 @@ def _split_frontmatter(text: str, label: str) -> Tuple[Dict[str, Any], str]:
     return meta, body
 
 
-def _validate_tier(value: Any, context: str) -> str:
-    if not isinstance(value, str) or value not in ALLOWED_TIERS:
+def is_exact_model(value: Any) -> bool:
+    """Return True when `value` is a pinned Antigravity `invoke_subagent` display model."""
+    return isinstance(value, str) and (value in VALID_EXACT_MODELS or value in XHIGH_EXACT_MODELS)
+
+
+def _validate_model_value(value: Any, context: str, *, role_name: Optional[str] = None) -> str:
+    if not isinstance(value, str):
         raise ModelMapError(
-            f"{context}: invalid tier {value!r} (expected one of {', '.join(sorted(ALLOWED_TIERS))})"
+            f"{context}: invalid tier or model {value!r} (expected an exact Antigravity model or one of {', '.join(sorted(ALLOWED_TIERS))})"
         )
-    return value
+    if value in ALLOWED_TIERS or value in VALID_EXACT_MODELS:
+        return value
+    if value in XHIGH_EXACT_MODELS:
+        if role_name in XHIGH_ALLOWED_BRAIN_ROLES:
+            return value
+        raise ModelMapError(
+            f"{context}: xhigh model {value!r} is not allowed (only {', '.join(sorted(XHIGH_ALLOWED_BRAIN_ROLES))} may use Gemini Neon (XHigh))"
+        )
+    lower = value.lower()
+    if "(xhigh)" in lower or "(max)" in lower:
+        raise ModelMapError(
+            f"{context}: xhigh/max model {value!r} is not allowed"
+        )
+    raise ModelMapError(
+        f"{context}: invalid tier or model {value!r} (expected an exact Antigravity model or one of {', '.join(sorted(ALLOWED_TIERS))})"
+    )
+
+
+def _validate_tier(value: Any, context: str, *, role_name: Optional[str] = None) -> str:
+    return _validate_model_value(value, context, role_name=role_name)
 
 
 def _validate_tool_list(values: Any, context: str) -> List[str]:
@@ -162,7 +205,7 @@ def load_model_map(repo: Path = REPO_ROOT, *, include_local: bool = True) -> Dic
     if not isinstance(brain_roles_raw, dict):
         raise ModelMapError(f"{MODEL_MAP_REL}: missing object `brain_roles`")
     brain_roles = {
-        str(k): _validate_tier(v, f"{MODEL_MAP_REL}: brain_roles.{k}")
+        str(k): _validate_model_value(v, f"{MODEL_MAP_REL}: brain_roles.{k}", role_name=str(k))
         for k, v in brain_roles_raw.items()
     }
 
@@ -335,9 +378,15 @@ def render_from_claude_bytes(
     claude_model = str(meta.get("model") or "").strip()
     claude_effort = str(meta.get("effort") or "").strip()
 
-    tier = resolve_tier(name, claude_model, claude_effort, model_map, is_project=is_project)
-    if tier == SKIP_TIER:
+    selected = resolve_tier(name, claude_model, claude_effort, model_map, is_project=is_project)
+    if selected == SKIP_TIER:
         return None
+
+    exact = is_exact_model(selected)
+    if exact:
+        tag = f"{DESCRIPTION_MODEL_PREFIX}{selected}]"
+        if not description.endswith(tag):
+            description = f"{description} {tag}"
 
     tools = map_tools(meta.get("tools"), model_map)
     lines = [
@@ -346,13 +395,64 @@ def render_from_claude_bytes(
         f"description: {_yaml_scalar(description)}",
         "subagent: true",
         "mainAgent: false",
-        f"model: {tier}",
+    ]
+    if not exact:
+        lines.append(f"model: {selected}")
+    lines.extend([
         "tools:",
         *[f"  - {tool}" for tool in tools],
         "---",
-    ]
+    ])
     rendered = "\n".join(lines) + "\n" + body
     return rendered.encode("utf-8")
+
+
+def expected_invoke_model(subagent_type: str, repo: Path = REPO_ROOT) -> Optional[str]:
+    """Return the exact Antigravity display model pinned for `subagent_type`, or None.
+
+    Returns None when `subagent_type` is empty, `.agents/model_map.json` is missing or
+    invalid (fail-open), the role resolves to a legacy tier/skip, the non-project role
+    is absent from `brain_roles` (e.g. built-ins), or a project role without an override
+    has no readable `.claude/agents/<subagent_type>.md` file.
+    """
+    if not isinstance(subagent_type, str):
+        return None
+    role = subagent_type.strip()
+    if not role or "/" in role or "\\" in role:
+        return None
+
+    repo = Path(repo)
+    if "--" not in role:
+        try:
+            model_map = load_model_map(repo, include_local=False)
+        except ModelMapError:
+            return None
+        val = model_map["brain_roles"].get(role)
+        return val if is_exact_model(val) else None
+
+    try:
+        model_map = load_model_map(repo, include_local=True)
+    except ModelMapError:
+        try:
+            model_map = load_model_map(repo, include_local=False)
+        except ModelMapError:
+            return None
+
+    if role in model_map["project_role_overrides"]:
+        val = model_map["project_role_overrides"][role]
+        return val if is_exact_model(val) else None
+
+    agent_path = repo / CLAUDE_AGENTS_REL / f"{role}.md"
+    if not agent_path.is_file():
+        return None
+    try:
+        meta, _ = _split_frontmatter(agent_path.read_text(encoding="utf-8"), str(agent_path))
+    except (OSError, UnicodeDecodeError, ModelMapError):
+        return None
+    claude_model = str(meta.get("model") or "").strip()
+    claude_effort = str(meta.get("effort") or "").strip()
+    val = model_map["project_default_rules"][rule_key_for(claude_model, claude_effort)]
+    return val if is_exact_model(val) else None
 
 
 def plan_brain_agents(repo: Path = REPO_ROOT) -> Dict[str, bytes]:

@@ -122,6 +122,304 @@ def test_invoke_subagent_antigravity_builtins_reach_agent_guard(builtin_type):
     assert (decision["kind"], decision["reason"]) == ("deny", "own-model")
 
 
+def test_translate_tool_call_strips_expected_model_only():
+    name, args = agy_hooks.translate_tool_call(
+        {
+            "name": "invoke_subagent",
+            "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do", "Model": "Gemini Helium (High)"},
+        },
+        expected_model="Gemini Helium (High)",
+    )
+    assert name == "Agent"
+    assert "model" not in args
+
+    _, mismatch = agy_hooks.translate_tool_call(
+        {
+            "name": "invoke_subagent",
+            "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do", "Model": "flash"},
+        },
+        expected_model="Gemini Helium (High)",
+    )
+    assert mismatch["model"] == "flash"
+
+
+def _write_pinned_model_map(root: Path) -> None:
+    map_path = root / ".agents" / "model_map.json"
+    map_path.parent.mkdir(parents=True, exist_ok=True)
+    map_path.write_text(
+        json.dumps({
+            "version": 1,
+            "brain_roles": {
+                "implementer-m": "Gemini Helium (High)",
+                "neo": "Gemini Neon (XHigh)",
+                "legacy-tier": "flash",
+            },
+            "project_default_rules": {
+                "opus_or_fable_high": "Gemini Neon (High)",
+                "opus_or_fable_medium": "Gemini Neon (Medium)",
+                "haiku_high": "Gemini Helium (High)",
+                "haiku_low": "Gemini Helium (High)",
+            },
+            "project_role_overrides": {
+                "demo--override": "Gemini Carbon (High)",
+            },
+            "tool_map": {"Read": ["read_file"]},
+            "mcp_tools": [],
+            "all_tools": ["read_file"],
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_pre_tool_use_pinned_invoke_model_brain_role(tmp_path, monkeypatch):
+    import agent_guard
+
+    root = _make_fake_repo(tmp_path, ["agent_guard.py", "rule_guard.py"])
+    _write_pinned_model_map(root)
+    seen = []
+
+    definitions = {"implementer-m": {"model": "opus", "effort": "medium", "tools": ["Read", "Edit"]}}
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        name = Path(cmd[1]).name
+        payload = json.loads(input.decode("utf-8"))
+        seen.append((name, payload))
+        if name == "agent_guard.py":
+            # Verify agent_guard.decide_launch still runs and catches report-name even with pinned model stripped
+            d = agent_guard.decide_launch(payload["tool_input"], definitions, lambda _: None)
+            if d["kind"] == "deny":
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": f"Agent guard: {d['message']}",
+                        }
+                    }).encode("utf-8"),
+                )
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    # 1. Matching Model -> allowed, model stripped before agent_guard.py, and agent_guard + rule_guard still run
+    out_ok = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "implementer-m",
+                    "Role": "Build piece",
+                    "Prompt": "Write to .work/SIMP-D1-337/build-report.md",
+                    "Model": "Gemini Helium (High)",
+                },
+            },
+        },
+        repo_root=root,
+    )
+    assert out_ok == {"decision": "allow"}
+    assert [s[0] for s in seen] == ["agent_guard.py", "rule_guard.py"]
+    assert "model" not in seen[0][1]["tool_input"]
+
+    # 2. Matching Model with bad report name -> agent_guard still catches and denies report-name
+    seen.clear()
+    out_bad_report = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "implementer-m",
+                    "Role": "Build piece",
+                    "Prompt": "Write to .work/SIMP-D1-337/report.md",
+                    "Model": "Gemini Helium (High)",
+                },
+            },
+        },
+        repo_root=root,
+    )
+    assert out_bad_report["decision"] == "deny"
+    assert "report.md" in out_bad_report["reason"]
+
+    # 3. Missing Model, "inherit", or wrong Model -> denied before running child scripts
+    for bad_model_args in ({}, {"Model": "inherit"}, {"Model": "Gemini Neon (XHigh)"}, {"Model": "flash"}):
+        seen.clear()
+        out_bad = agy_hooks.handle_event(
+            "PreToolUse",
+            {
+                "conversationId": "c1",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do", **bad_model_args},
+                },
+            },
+            repo_root=root,
+        )
+        assert out_bad["decision"] == "deny"
+        assert "'implementer-m' requires Model='Gemini Helium (High)'" in out_bad["reason"]
+        assert seen == []
+
+
+def test_pre_tool_use_pinned_invoke_model_project_and_legacy_and_failopen(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["agent_guard.py", "rule_guard.py"])
+    _write_pinned_model_map(root)
+    claude_dir = root / ".claude" / "agents"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    (claude_dir / "demo--builder.md").write_text(
+        "---\nname: demo--builder\ndescription: Builder.\nmodel: opus\neffort: high\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+    seen = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen.append((Path(cmd[1]).name, json.loads(input.decode("utf-8"))))
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    # Project role via project_default_rules
+    assert agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--builder", "Role": "Build", "Prompt": "Do", "Model": "Gemini Neon (High)"},
+            },
+        },
+        repo_root=root,
+    ) == {"decision": "allow"}
+    assert "model" not in seen[-1][1]["tool_input"]
+
+    bad_proj = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--builder", "Role": "Build", "Prompt": "Do"},
+            },
+        },
+        repo_root=root,
+    )
+    assert bad_proj["decision"] == "deny"
+    assert "'demo--builder' requires Model='Gemini Neon (High)'" in bad_proj["reason"]
+
+    # Project role via project_role_overrides
+    assert agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--override", "Role": "Build", "Prompt": "Do", "Model": "Gemini Carbon (High)"},
+            },
+        },
+        repo_root=root,
+    ) == {"decision": "allow"}
+
+    bad_ov = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--override", "Role": "Build", "Prompt": "Do", "Model": "Gemini Neon (High)"},
+            },
+        },
+        repo_root=root,
+    )
+    assert bad_ov["decision"] == "deny"
+    assert "'demo--override' requires Model='Gemini Carbon (High)'" in bad_ov["reason"]
+
+    # Legacy tier role & built-in: non-default Model still reaches agent_guard as model override
+    for role_name, model_arg in (("legacy-tier", "pro"), ("browser", "pro"), ("image-generator", "flash")):
+        seen.clear()
+        assert agy_hooks.handle_event(
+            "PreToolUse",
+            {
+                "conversationId": "c1",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": role_name, "Role": "Check", "Prompt": "Do", "Model": model_arg},
+                },
+            },
+            repo_root=root,
+        ) == {"decision": "allow"}
+        assert seen[0][0] == "agent_guard.py"
+        assert seen[0][1]["tool_input"]["model"] == model_arg
+
+    # Missing .agents/model_map.json -> fails open to legacy behavior
+    (root / ".agents" / "model_map.json").unlink()
+    seen.clear()
+    assert agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do"},
+            },
+        },
+        repo_root=root,
+    ) == {"decision": "allow"}
+    assert seen[0][0] == "agent_guard.py"
+
+
+def test_antigravity_hooks_lazy_import_and_fail_open_on_import_error(tmp_path, monkeypatch):
+    # 1. Importing antigravity_hooks and handling non-invoke_subagent events never imports yaml/antigravity_agents
+    skills_dir = str(REPO / "src" / "utils" / "agent_skills")
+    probe_code = (
+        "import json, pathlib, sys\n"
+        "sys.modules['yaml'] = None\n"
+        "sys.modules['antigravity_agents'] = None\n"
+        f"sys.path.insert(0, {skills_dir!r})\n"
+        "import antigravity_hooks\n"
+        f"root = pathlib.Path({str(tmp_path)!r})\n"
+        "print(json.dumps(antigravity_hooks.handle_event('SessionStart', {}, repo_root=root)))\n"
+        "payload = {'toolCall': {'name': 'edit_file', 'args': {'Path': 'x.py'}}}\n"
+        "print(json.dumps(antigravity_hooks.handle_event('PreToolUse', payload, repo_root=root)))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr!r}"
+    lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
+    assert lines == [{}, {"decision": "allow"}]
+
+    # 2. invoke_subagent fails open when importing antigravity_agents raises ImportError
+    root = _make_fake_repo(tmp_path, ["agent_guard.py", "rule_guard.py"])
+    _write_pinned_model_map(root)
+    monkeypatch.setitem(sys.modules, "antigravity_agents", None)
+    seen = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (seen.append(Path(cmd[1]).name), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+    out = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do"},
+            },
+        },
+        repo_root=root,
+    )
+    assert out == {"decision": "allow"}
+    assert seen == ["agent_guard.py", "rule_guard.py"]
+
+
 def test_read_file_partial_ranges_rejected_by_evidence_capture_whole_read():
     import evidence_capture
 
