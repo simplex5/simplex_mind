@@ -216,6 +216,14 @@ it; the rest of this section does not apply, except Tests.
   Fable-equivalent roles `agent-smith` and `neo` (`Gemini Neon (XHigh)`; `neo-low` is
   `Gemini Neon (Low)`). A headless CLI run (`claude -p`, `agy -p`, or `hermes chat --oneshot`)
   names both model and effort (a checklist pass uses low effort).
+- **Antigravity-only `trinity` (`Claude Opus 5.5 (High)`) & `neo` <-> `trinity` discussions:**
+  `trinity` (`.agents/custom/trinity.md`, `src/utils/agent_skills/agy_trinity.py`) exists ONLY on
+  Antigravity CLI (never Claude Code or Hermes), runs read-only (`--mode plan`) via headless
+  `agy --model claude-opus-5-5-high`, and never solves or edits files on her own. Launched only
+  when the user asks for `trinity` by name: either the orchestrator discusses directly via
+  `agy_trinity.py ask`, or (the usual flow) `neo` (`Gemini Neon (XHigh)`) holds a multi-turn
+  discussion with `trinity` using `--session-file` and `--transcript <repo>/.work/<ID>/discussions/<slug>.json`,
+  records the outcome with `agy_trinity.py conclude`, and reports what they agreed on.
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
   the ticket; a deferred finding is a finding; a ruling made for the user is a memory (`--type

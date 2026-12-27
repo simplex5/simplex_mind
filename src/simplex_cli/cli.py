@@ -89,6 +89,7 @@ COMMANDS = {
     ("review-package",): ("review_package", []),
     ("agents",): ("agent_usage", ["launches"]),
     ("agents", "sync"): ("antigravity_agents", []),
+    ("trinity",): ("agy_trinity", []),
     ("cost",): ("agent_usage", ["cost"]),
     ("ci",): ("local_ci", ["run"]),
     ("ci", "status"): ("local_ci", ["status"]),
