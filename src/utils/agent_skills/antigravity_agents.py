@@ -17,10 +17,12 @@ Antigravity `.agents/agents/*.md` constraints (verified live on D2, 2026-12-16 &
   `[Antigravity Model: <name>]` to `description`, and have `antigravity_hooks.py`
   enforce exact `Model` matching on `invoke_subagent`.
 - Frontmatter has no `effort:` field.
-- `tools:` must contain only native Antigravity tool names (`read_file`, `edit_file`,
-  `write_file`, `run_command`, `manage_task`, `search_web`, `send_message`,
-  `call_mcp_tool`, `list_resources`, `read_resource`); unmapped tool names can hang
-  subagent execution, and omitted `tools:` falls back to a small read-only set.
+- `tools:` must contain only native Antigravity subagent tool names (`read_file`,
+  `edit_file`, `write_file`, `run_command`, `manage_task`, `search_web`, `send_message`);
+  MCP tools (`call_mcp_tool`, `list_resources`, `read_resource`) are not registered in
+  Antigravity's subagent tool registry and fail executor construction (`SIMP-D1-340`).
+  Unmapped tool names can fail or hang subagent execution, and omitted `tools:` falls back
+  to a small read-only set.
 - `subagent: true` and `mainAgent: false` keeps roles as delegated subagents.
 
 Usage:
@@ -76,9 +78,6 @@ VALID_NATIVE_TOOLS = frozenset({
     "manage_task",
     "search_web",
     "send_message",
-    "call_mcp_tool",
-    "list_resources",
-    "read_resource",
 })
 
 DEFAULT_RULE_KEYS = ("opus_or_fable_high", "opus_or_fable_medium", "haiku_high", "haiku_low")

@@ -46,7 +46,7 @@ def _write_map(root: Path, overrides=None, local=None):
             "WebSearch": ["search_web"],
             "ToolSearch": [],
         },
-        "mcp_tools": ["call_mcp_tool", "list_resources", "read_resource"],
+        "mcp_tools": [],
         "all_tools": [
             "read_file",
             "edit_file",
@@ -54,9 +54,6 @@ def _write_map(root: Path, overrides=None, local=None):
             "run_command",
             "manage_task",
             "search_web",
-            "call_mcp_tool",
-            "list_resources",
-            "read_resource",
         ],
     }
     if overrides:
@@ -171,14 +168,11 @@ def test_render_maps_tools_mcp_omitted_and_unquoted_colon_description(tmp_path):
         "edit_file",
         "run_command",
         "manage_task",
-        "call_mcp_tool",
-        "list_resources",
-        "read_resource",
         "send_message",
     ]
     assert body == "\nExact body.\n"
 
-    # Omitted tools (like neo.md) -> full native all_tools + send_message
+    # Omitted tools (like neo.md) -> full native all_tools + send_message (no invalid MCP tool names)
     neo_raw = (
         "---\nname: neo\ndescription: Full specialist.\nmodel: claude-fable-5-2\neffort: high\n---\n\nNeo body.\n"
     ).encode("utf-8")
@@ -186,6 +180,7 @@ def test_render_maps_tools_mcp_omitted_and_unquoted_colon_description(tmp_path):
     neo_meta = yaml.safe_load(neo_out.decode("utf-8").split("\n---\n", 1)[0].removeprefix("---\n"))
     assert set(model_map["all_tools"]) <= set(neo_meta["tools"])
     assert "send_message" in neo_meta["tools"]
+    assert not ({"call_mcp_tool", "list_resources", "read_resource"} & set(neo_meta["tools"]))
 
 
 def test_render_returns_none_for_skip_tier(tmp_path):

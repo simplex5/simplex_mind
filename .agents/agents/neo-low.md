@@ -10,9 +10,6 @@ tools:
   - run_command
   - manage_task
   - search_web
-  - call_mcp_tool
-  - list_resources
-  - read_resource
   - send_message
 ---
 
