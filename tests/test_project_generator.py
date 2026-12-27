@@ -1696,7 +1696,7 @@ def test_use_and_clean_emit_antigravity_agents_when_model_map_exists(gen):
                 "haiku_low": "flash_lite",
             },
             "tool_map": {"Read": ["read_file"], "Edit": ["edit_file"], "Bash": ["run_command", "manage_task"]},
-            "mcp_tools": ["call_mcp_tool", "list_resources", "read_resource"],
+            "mcp_tools": [],
             "all_tools": ["read_file", "edit_file", "run_command", "manage_task"],
         }),
         encoding="utf-8",
