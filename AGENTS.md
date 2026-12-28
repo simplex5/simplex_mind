@@ -578,6 +578,7 @@ current mode: quick (default) - I build it now, asking first only when it change
     careful: your task is reviewed with a checklist (old simplex_mind workflow)
     debug: agent finds the cause and shows you before changing anything
     talk: answer only, no changes
+project: <active project> / none (brain)
 status:
   branch: on develop / created feature/PROJ-L1-NNN
   commit: <message> / no commit - <reason>
@@ -603,6 +604,8 @@ status:
   modes that are not the current one, one per line, with these words: `quick: agent builds it now, asking first
   only when it changes what you do; your word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: agent finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
+- **project** always appears (also when `status: nothing changed`): the active project's name, or
+  `none (brain)` when no project is active.
 - **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
   followed only by an indented `rules` line when one is due and `memory audit` when ON, never by
   `notes`.
