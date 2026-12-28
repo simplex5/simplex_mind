@@ -266,7 +266,10 @@ Claude Code launches in simplex_mind; most work happens in the active project.
 - **simplex_mind itself:** `git_commit.py` (Git Maintenance).
 - **A project's ref file is its only instruction file** and holds project facts, not agent
   workflow. Agent-specific workflow goes under a heading that names the agent. Detail: rule 120.
-- **To switch project:** `simplex project use <name>`, then `/clear`. Detail: rule 120.
+- **To switch project:** `simplex project use <name>`, then `/clear` in Claude Code (Antigravity CLI
+  and Hermes sessions keep their own per-session project in `database/hooks.db` (`agy_project` /
+  `hermes_project`), start with no project, and switch live via `simplex project use <name>` /
+  `--clear` without touching `database/config.json` or other tabs). Detail: rule 120.
 - **Never check out a brain branch that tracks `database/config.json`** (`simplex doctor` lists
   them): git erases the local file. Run `simplex project clean` only on the user's word.
 

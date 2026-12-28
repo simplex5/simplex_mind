@@ -120,10 +120,12 @@ def setting_possible(session_id: str) -> bool:
     decides. A hooks.db or config.json that exists but cannot be read counts as
     possible; only a missing file counts as "nothing there".
     A Hermes session (fastcheck.is_hermes_session, SIMP-D1-260) is decided by
-    fastcheck.hermes_answer: its own record, which the stamp goes stale
-    behind after a switch, and only with no record its stamp (memory
-    SIMP-M-D1-298): possible when that names a project or the record cannot
-    be read; never SIMPLEX_PROJECT or the setting."""
+    fastcheck.hermes_answer, and an Antigravity session
+    (fastcheck.is_agy_session, SIMP-D1-341) by fastcheck.agy_answer (with
+    root-conversation fallback for delegated subagents): each uses its own
+    record, which the stamp goes stale behind after a switch, and only with no
+    record its stamp (memory SIMP-M-D1-298): possible when that names a project
+    or the record cannot be read; never SIMPLEX_PROJECT or the setting."""
     if fastcheck.is_hermes_session(session_id):
         if not os.path.isfile(fastcheck.HOOKS_DB):
             return False            # no hooks.db, no record, no stamp: the session has no project

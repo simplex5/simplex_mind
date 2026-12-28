@@ -165,7 +165,9 @@ footer's `rules:` line names every rule file read that turn.
 | 650 | change anything under `dashboard/` (its server, web app, launcher, extension) or how `simplex checklist marks` finds the runner | `docs/rules/650-dashboard.md` |
 
 **Hooks and subagents vary by runtime.** Antigravity CLI runs the brain's lifecycle hooks through
-`.agents/hooks.json` (`antigravity_hooks.py`) and custom subagents through `.agents/agents/`.
+`.agents/hooks.json` (`antigravity_hooks.py`), custom subagents through `.agents/agents/`, and
+per-session active project tracking in `database/hooks.db` (`agy_project`, keyed on
+`ANTIGRAVITY_CONVERSATION_ID`).
 Hermes Agent (optional) wires lifecycle hooks into `~/.hermes/config.yaml` (via
 `src/utils/agent_skills/hermes_bridge/`, installed by `scripts/hermes_setup.py --apply`),
 subagent roles in `.hermes/agents/` (synced by `simplex agents sync`), skills in `.hermes/skills/`,
@@ -283,9 +285,12 @@ The agent launches in simplex_mind; most work happens in the active project.
 - **A project's ref file is its only instruction file** and holds project facts, not agent
   workflow. Agent-specific workflow goes under a heading that names the agent; skip a
   section that names another agent. Detail: rule 120.
-- **To switch project:** `simplex project use <name>`, only between sessions: outside Claude Code
-  and Hermes the tools follow a switch at once, also one made in another terminal. A Hermes session
-  keeps its own project, and the command run inside it switches that session at once. Detail: rule 120.
+- **To switch project:** `simplex project use <name>`, only between sessions: outside Claude Code,
+  Antigravity CLI, and Hermes the tools follow a switch at once, also one made in another terminal.
+  Antigravity CLI and Hermes sessions keep their own per-session project in `database/hooks.db`
+  (`agy_project` / `hermes_project`), start with no project, and switch live via
+  `simplex project use <name>` / `--clear` without touching `database/config.json` or other tabs.
+  Detail: rule 120.
 - **Never check out a brain branch that tracks `database/config.json`** (`simplex doctor` lists
   them): git erases the local file. Run `simplex project clean` only on the user's word.
 

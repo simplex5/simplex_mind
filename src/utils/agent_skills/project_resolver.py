@@ -597,9 +597,10 @@ def _resolve():
 
 def get_active_project() -> Optional[Dict[str, Any]]:
     """Return the active project's config, or None (module docstring has the
-    order). In a Hermes session, its own record, else its stamp (step 0). Otherwise, with
-    no setting and no session stamp this is the project whose branch matches
-    the current simplex_mind git branch; on master, None.
+    order). In a Hermes session (step 0) or an Antigravity session (step 0b),
+    its own record, else its stamp. Otherwise, with no setting and no session
+    stamp this is the project whose branch matches the current simplex_mind
+    git branch; on master, None.
     The new steps never raise (an unreadable stamp or setting counts as none);
     the branch step reads projects.yaml exactly as before."""
     return _resolve()[0]

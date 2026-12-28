@@ -2,7 +2,7 @@
 # Antigravity CLI (agy) StatusLine - bash port of scripts/statusline.sh
 # Layout:
 #   Line 1: MODEL <name> (<effort>)  VERSION <ver>          CONTEXT <used> / <total> (<pct>%) [bar]
-#   Line 2: PROJECT <active project> (<setting|branch>) [mode/state/sbx]   ELAPSED <hh:mm:ss>
+#   Line 2: PROJECT <active project> (session) [mode/state/sbx]   ELAPSED <hh:mm:ss>
 #           (PROJECT none (brain) when no project is active)
 #   Line 3: BRANCH <branch> (<dirty>)  PATH <cwd>  [subagents/tasks/artifacts]
 #   Line 4: ──────────────────────────────────────────────────────────────────────
@@ -250,14 +250,21 @@ CWD="$WS_CWD"
 TILDE='~'
 CWD="${CWD/#$HOME/$TILDE}"
 
-PROJECT=$(basename "${CWD/#\~/$HOME}" 2>/dev/null || printf '%s' "$CWD")
+WORKSPACE_ROOT="${CWD/#\~/$HOME}"
+PROJECT=$(basename "$WORKSPACE_ROOT" 2>/dev/null || printf '%s' "$CWD")
+NOW_TS=$(date +%s)
+RAW_SESS_ID="$CONV_ID"
+[[ -z "$RAW_SESS_ID" ]] && RAW_SESS_ID="$SESS_ID_ALT"
+SESS_ID=${RAW_SESS_ID//[^a-zA-Z0-9_-]/}
 
-# Active project resolution: config.json active_project -> git branch in projects.yaml -> brain fallback
+# Active project resolution (SIMP-D1-341, Option B2): per-session hooks.db only
+# (agy_project with up to 5 follow hops, else SessionStart stamp fallback).
+# Never reads database/config.json active_project or git branch.
 ACTIVE_PROJECT_NAME=""
 ACTIVE_PROJECT_PATH=""
 ACTIVE_SOURCE=""
-PROJECTS_YAML="${CWD/#\~/$HOME}/projects.yaml"
-CONFIG_JSON="${CWD/#\~/$HOME}/database/config.json"
+PROJECTS_YAML="${WORKSPACE_ROOT}/projects.yaml"
+HOOKS_DB="${WORKSPACE_ROOT}/database/hooks.db"
 _SLUG_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 
 lookup_project() {
@@ -279,18 +286,95 @@ lookup_project() {
     return 0
 }
 
-_SETTING=""
-if [[ -f "$CONFIG_JSON" ]]; then
-    _config_text=$(cat "$CONFIG_JSON" 2>/dev/null || true)
-    _setting_re='"active_project"[[:space:]]*:[[:space:]]*"([A-Za-z0-9][A-Za-z0-9_.-]*)"'
-    if [[ "$_config_text" =~ $_setting_re ]]; then
-        _SETTING="${BASH_REMATCH[1]}"
+_AGY_PROJ=""
+_AGY_PROJ_CACHE="$CACHE_DIR/agy-statusline-session-project-${SESS_ID:-default}"
+if [[ -n "$RAW_SESS_ID" && -f "$HOOKS_DB" ]]; then
+    _agy_cache_fresh=false
+    if [[ -f "$_AGY_PROJ_CACHE" ]] \
+        && [[ "$_AGY_PROJ_CACHE" -nt "$HOOKS_DB" ]] \
+        && [[ ! -f "${HOOKS_DB}-wal" || "$_AGY_PROJ_CACHE" -nt "${HOOKS_DB}-wal" ]]; then
+        _ap_mtime=$(num "$(stat -c %Y "$_AGY_PROJ_CACHE" 2>/dev/null || stat -f %m "$_AGY_PROJ_CACHE" 2>/dev/null || date -r "$_AGY_PROJ_CACHE" +%s 2>/dev/null || true)")
+        _ap_age=$(( NOW_TS - _ap_mtime ))
+        if (( _ap_age >= 0 && _ap_age < 2 )); then
+            _cached_proj=$(cat "$_AGY_PROJ_CACHE" 2>/dev/null || true)
+            _cached_proj=${_cached_proj//$'\r'/}
+            _cached_proj=${_cached_proj//$'\n'/}
+            if [[ -z "$_cached_proj" || "$_cached_proj" =~ $_SLUG_RE ]]; then
+                _AGY_PROJ="$_cached_proj"
+                _agy_cache_fresh=true
+            fi
+        fi
     fi
+    if [[ "$_agy_cache_fresh" != "true" ]]; then
+        _raw_proj=$("$PY" -c '
+import json, re, sqlite3, sys
+from pathlib import Path
+hooks, raw_sid = sys.argv[1], sys.argv[2].strip()
+def clean(v):
+    return re.sub(r"[^A-Za-z0-9_-]", "_", str(v))[:64]
+key = clean(raw_sid)
+if not key or not Path(hooks).is_file():
+    sys.exit(0)
+try:
+    con = sqlite3.connect(Path(hooks).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    try:
+        def text(k, hook):
+            r = con.execute(
+                "SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                (k, hook),
+            ).fetchone()
+            return r[0] if r else None
+        seen = set()
+        for _ in range(6):
+            if key in seen:
+                break
+            seen.add(key)
+            t = text(key, "agy_project")
+            if t is None:
+                s = text(key, "session")
+                if s is not None:
+                    d = json.loads(s)
+                    if isinstance(d, dict) and isinstance(d.get("project"), str):
+                        print(d["project"], end="")
+                break
+            d = json.loads(t)
+            if not isinstance(d, dict) or (("project" in d) == ("follow" in d)):
+                break
+            if "project" in d:
+                if isinstance(d["project"], str):
+                    print(d["project"], end="")
+                break
+            parent = d["follow"]
+            parent = clean(parent) if isinstance(parent, str) else ""
+            if not parent:
+                break
+            key = parent
+    finally:
+        con.close()
+except Exception:
+    pass
+' "$HOOKS_DB" "$RAW_SESS_ID" 2>/dev/null || true)
+        _raw_proj=${_raw_proj//$'\r'/}
+        _raw_proj=${_raw_proj//$'\n'/}
+        if [[ "$_raw_proj" =~ $_SLUG_RE ]]; then
+            _AGY_PROJ="$_raw_proj"
+        else
+            _AGY_PROJ=""
+        fi
+        printf '%s' "$_AGY_PROJ" > "$_AGY_PROJ_CACHE" 2>/dev/null || true
+    fi
+else
+    printf '' > "$_AGY_PROJ_CACHE" 2>/dev/null || true
 fi
-if [[ -n "$_SETTING" ]] && lookup_project "$_SETTING"; then
-    ACTIVE_PROJECT_NAME="$_SETTING"
+
+if [[ "$_AGY_PROJ" =~ $_SLUG_RE ]] && lookup_project "$_AGY_PROJ"; then
+    ACTIVE_PROJECT_NAME="$_AGY_PROJ"
     ACTIVE_PROJECT_PATH="$_LOOKUP_PATH"
-    ACTIVE_SOURCE=setting
+    ACTIVE_SOURCE="session"
+else
+    ACTIVE_PROJECT_NAME="$PROJECT"
+    ACTIVE_PROJECT_PATH="$WORKSPACE_ROOT"
+    ACTIVE_SOURCE=""
 fi
 
 # Git info for current workspace
@@ -298,38 +382,13 @@ BRANCH=""
 DIRTY=""
 _CURRENT_BRANCH=""
 if command -v git &>/dev/null; then
-    _CURRENT_BRANCH=$(git -C "${CWD/#\~/$HOME}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+    _CURRENT_BRANCH=$(git -C "$WORKSPACE_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
     if [[ -n "$_CURRENT_BRANCH" ]]; then
         BRANCH="$_CURRENT_BRANCH"
-        DIRTY_COUNT=$(num "$({ git -C "${CWD/#\~/$HOME}" status --porcelain 2>/dev/null || true; } | wc -l | tr -d ' ')")
+        DIRTY_COUNT=$(num "$({ git -C "$WORKSPACE_ROOT" status --porcelain 2>/dev/null || true; } | wc -l | tr -d ' ')")
         [[ "$DIRTY_COUNT" -gt 0 ]] && DIRTY="?${DIRTY_COUNT}" || DIRTY=""
     fi
 fi
-
-if [[ -z "$ACTIVE_PROJECT_NAME" ]] && [[ -f "$PROJECTS_YAML" ]] && [[ -n "$_CURRENT_BRANCH" ]]; then
-    _current_name=""
-    _current_path=""
-    while IFS= read -r line; do
-        line=${line%$'\r'}
-        if [[ "$line" =~ ^[[:space:]]{2}([a-zA-Z0-9_-]+):$ ]]; then
-            _current_name="${BASH_REMATCH[1]}"
-            _current_path=""
-        elif [[ "$line" =~ ^[[:space:]]+path:[[:space:]]*(.+)$ ]]; then
-            _current_path="${BASH_REMATCH[1]}"
-        elif [[ "$line" =~ ^[[:space:]]+branch:[[:space:]]*(.+)$ ]]; then
-            _branch_val="${BASH_REMATCH[1]}"
-            if [[ "$_branch_val" == "$_CURRENT_BRANCH" ]]; then
-                ACTIVE_PROJECT_NAME="$_current_name"
-                ACTIVE_PROJECT_PATH="${_current_path/#\~/$HOME}"
-                ACTIVE_SOURCE=branch
-                break
-            fi
-        fi
-    done < "$PROJECTS_YAML"
-fi
-
-ACTIVE_PROJECT_PATH="${ACTIVE_PROJECT_PATH:-${CWD/#\~/$HOME}}"
-ACTIVE_PROJECT_NAME="${ACTIVE_PROJECT_NAME:-$PROJECT}"
 
 # ── Antigravity state flags ──────────────────────────────────────────────────
 TASK_COUNT=$(num "$TASK_COUNT")
@@ -376,14 +435,10 @@ fi
 [[ -z "$SESSION_COST" ]] && SESSION_COST="0"
 
 # Elapsed — track via cache file keyed by conversation_id / session_id
-SESS_ID="$CONV_ID"
-[[ -z "$SESS_ID" ]] && SESS_ID="$SESS_ID_ALT"
-SESS_ID=${SESS_ID//[^a-zA-Z0-9_-]/}
 SESS_FILE="$CACHE_DIR/agy-statusline-start-${SESS_ID:-default}"
 if [[ ! -f "$SESS_FILE" ]]; then
-    date +%s > "$SESS_FILE" 2>/dev/null || true
+    printf '%s\n' "$NOW_TS" > "$SESS_FILE" 2>/dev/null || true
 fi
-NOW_TS=$(date +%s)
 START_TS=$(num "$(cat "$SESS_FILE" 2>/dev/null || true)" "$NOW_TS")
 DIFF=$(( NOW_TS - START_TS ))
 (( DIFF < 0 )) && DIFF=0

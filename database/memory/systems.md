@@ -622,7 +622,15 @@ session open before records existed answers from its SessionStart stamp until a 
 `simplex project use <name>` / `--clear` run inside a Hermes session rewrites only that record, at once
 (refused in a delegated child; the shared setting is never written there), the protocol gate then demands
 the new project's ref file and prints no setting drift for it, and `simplex project clean` counts a Hermes
-session for its record's project.
+session for its record's project. Since SIMP-D1-341 (2026-12-28, Option B2, memory SIMP-M-D1-425)
+Antigravity CLI sessions follow the exact same per-session isolation model in hooks.db (`agy_project`,
+keyed on `ANTIGRAVITY_CONVERSATION_ID`; delegated subagents follow `ANTIGRAVITY_ROOT_CONVERSATION_ID` /
+`follow` rows up to 5 hops and cannot switch): new tabs start with no project, pre-existing stamped tabs
+inherit their SessionStart stamp, `simplex project use <name>` / `--clear` switches only that tab live
+without touching `database/config.json`, `antigravity_hooks.py` propagates conversation ids and writes
+subagent `follow` rows, the resolver (step 0b), relay, agent guard, digest, protocol gate, and
+`simplex project clean` all read `agy_project`, and `scripts/agy_statusline.sh` displays only that
+session's project (`PROJECT <name> (session)` or `PROJECT none (brain)`).
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands
@@ -723,12 +731,16 @@ a sticky header or cookie banner is drawn on every strip and hides what lies und
 xometry.com).
 PixelRAG's visual search index is not used.
 
-**Antigravity CLI statusline (SIMP-L3-088, 2026-12-07):** `scripts/agy_statusline.sh` is a bash port of
-`scripts/statusline.sh` for the Antigravity CLI (`agy`); its live copy is
+**Antigravity CLI statusline (SIMP-L3-088, 2026-12-07; SIMP-D1-341, 2026-12-28):** `scripts/agy_statusline.sh`
+is a bash port of `scripts/statusline.sh` for the Antigravity CLI (`agy`); its live copy is
 `~/.gemini/antigravity-cli/statusline.sh`. It reads the status JSON `agy` passes on stdin (model and effort,
 context window, cost, quota, agent state, subagent and task counts) and shows the active simplex_mind
-project, the branch and the ticket counts beside them. It makes no network call; its state and cache files
-sit in `/tmp` and `~/.cache/agy-statusline/` (`%LOCALAPPDATA%\Temp` on Windows). Tests:
+project, the branch and the ticket counts beside them. Since SIMP-D1-341 it resolves the active project
+per session exclusively from `database/hooks.db` (`agy_project` following up to 5 `follow` hops, else the
+session's `SessionStart` stamp fallback; never `database/config.json` or git branch), caching per session
+for up to 2 s with immediate invalidation whenever `hooks.db` or `hooks.db-wal` updates so live
+`simplex project use` / `--clear` switches show on the next render. It makes no network call; its state
+and cache files sit in `/tmp` and `~/.cache/agy-statusline/` (`%LOCALAPPDATA%\Temp` on Windows). Tests:
 `tests/test_agy_statusline.py`.
 
 ---
