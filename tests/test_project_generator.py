@@ -1495,6 +1495,85 @@ def test_clean_fails_closed_on_an_unreadable_hermes_record(gen, rows, error):
                              "whether a session of alpha is running is not known"]
     assert gen["snapshot"]() == outputs
 
+
+def _agy(session, state, when):
+    """An agy_project row for `session` holding `state`, its `at` and updated_at both `when`."""
+    from memory import hook_state
+    assert hook_state.set_state(hook_state.AGY_PROJECT_HOOK, session, {**state, "at": when})
+    _hooks_sql("UPDATE hook_session_state SET updated_at = ? WHERE session_id = ? AND hook = ?",
+               when, session, hook_state.AGY_PROJECT_HOOK)
+
+
+def test_clean_counts_an_agy_session_for_its_records_project_not_its_stamp(gen):
+    """An Antigravity session stamped with alpha that switched to no project no longer holds alpha;
+    one stamped with none that switched to beta holds beta."""
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    recent, old = _utc_ago(0.5), _utc_ago(48)
+    _stamp("a-left", "alpha", recent, recent)
+    _agy("a-left", {"project": "", "by": "clear"}, recent)
+    _stamp("a-joined", None, old, old)
+    _agy("a-joined", {"project": "beta", "by": "use"}, recent)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    assert e.value.lines == _refused_for("beta", recent)
+    assert generator.clean("alpha") == (["alpha"], [])
+    assert generator.generated_projects() == ["beta"]
+
+
+def test_clean_counts_an_agy_record_with_no_stamp_and_its_latest_time(gen):
+    _use(gen, "alpha")
+    old, at, updated = _utc_ago(30), _utc_ago(3), _utc_ago(1)
+    from memory import hook_state
+    assert hook_state.set_state(hook_state.AGY_PROJECT_HOOK, "a-nostamp",
+                                {"project": "alpha", "by": "use", "at": at})
+    _hooks_sql("UPDATE hook_session_state SET updated_at = ? WHERE session_id = 'a-nostamp'", updated)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == _refused_for("alpha", updated)
+    _agy("a-nostamp", {"project": "alpha", "by": "use"}, old)          # every time over 24 hours
+    _event("a-nostamp", _utc_ago(0.2))                                 # but a hook event is recent
+    with pytest.raises(generator.InUseError):
+        generator.clean("alpha")
+
+
+def test_clean_is_not_refused_by_an_old_agy_record(gen):
+    _use(gen, "alpha")
+    old = _utc_ago(30)
+    _agy("a-old", {"project": "alpha", "by": "use"}, old)
+    _stamp("a-old", "alpha", old, old)
+    assert generator.clean("alpha") == (["alpha"], [])
+
+
+def test_clean_counts_an_agy_child_for_its_parents_project(gen):
+    _use(gen, "alpha")
+    _use(gen, "beta")
+    old, recent = _utc_ago(40), _utc_ago(0.5)
+    _agy("a-parent", {"project": "alpha", "by": "use"}, old)           # the parent is quiet
+    _agy("a-child", {"follow": "a-parent", "by": "child"}, recent)     # its child is not
+    _stamp("a-orphan-parent", "beta", old, old)                        # a parent with only a stamp
+    _agy("a-orphan", {"follow": "a-orphan-parent", "by": "child"}, recent)
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean(all=True)
+    assert e.value.lines == _refused_for("alpha", recent) + _refused_for("beta", recent)
+
+
+@pytest.mark.parametrize("rows,error", [
+    ({"a-bad": {"neither": 1}}, "the project record of Antigravity session a-bad cannot be read"),
+    ({"a-a": {"follow": "a-b"}, "a-b": {"follow": "a-a"}}, "the project record of Antigravity session a-a cannot be read"),
+])
+def test_clean_fails_closed_on_an_unreadable_agy_record(gen, rows, error):
+    from memory import hook_state
+    _use(gen, "alpha")
+    for session, state in rows.items():
+        assert hook_state.set_state(hook_state.AGY_PROJECT_HOOK, session, state)
+    outputs = gen["snapshot"]()
+    with pytest.raises(generator.InUseError) as e:
+        generator.clean("alpha")
+    assert e.value.lines == [f"REFUSED nothing was removed: hooks.db cannot be read (ValueError: {error}); "
+                             "whether a session of alpha is running is not known"]
+    assert gen["snapshot"]() == outputs
+
 # ── C12a design item 4: the edit tools every session watches ─────────────────
 
 @pytest.mark.parametrize("record,project,expected", [

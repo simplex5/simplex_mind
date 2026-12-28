@@ -1760,6 +1760,142 @@ def test_the_gate_never_seeds_a_claude_tab_record_for_a_hermes_session(gate_env,
     assert hook_state.read_process_record("4321") == ("ok", {"current": "alpha"})
 
 
+# ── SIMP-D1-341 piece 2: an Antigravity session's own project in the gate ─────
+
+def _agy(monkeypatch, sid):
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", sid)
+    monkeypatch.delenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+
+def test_an_agy_switch_demands_the_new_ref_file_until_it_is_read(gate_env, temp_brain, monkeypatch, capsys):
+    """simplex project use inside Antigravity -> the next prompt demands the ref file; a whole Read ends it;
+    --clear leaves no demand for it."""
+    import os
+    temp_brain.parent.mkdir(exist_ok=True)
+    con = sqlite3.connect(temp_brain)
+    con.execute("CREATE TABLE tickets (resolved_at TEXT)")
+    con.commit()
+    con.close()
+    import evidence_capture
+    from project_relay import changeover
+    from simplex_cli import cli
+    monkeypatch.setattr(changeover, "refusal", lambda project, repo=None: None)
+    _agy(monkeypatch, "as1")
+    ref = gate_env.tmp / "proj_alpha" / "CLAUDE.md.ref"
+    ref.write_text("rule one\nrule two\n", encoding="utf-8")
+    os.utime(ref, (1_000_000_000, 1_000_000_000))
+    rc, out = gate_env.run("as1", prompt="what is next")
+    assert quiet(out)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    for _ in range(2):
+        rc, out = gate_env.run("as1", prompt="what is next")
+        assert f"[ref-file-unread: {ref.as_posix()}]" in out["systemMessage"]
+        assert ("this session switched to alpha (`simplex project use`), and "
+                f"{ref.as_posix()} (2 lines)") in out["hookSpecificOutput"]["additionalContext"]
+    outcomes = []
+    assert evidence_capture._ref_read("as1", {"file_path": str(ref)},
+                                      lambda outcome, reason: outcomes.append(outcome) or 0) == 0
+    assert outcomes == ["captured"]
+    rc, out = gate_env.run("as1", prompt="what is next")
+    assert quiet(out)
+    assert cli.main(["project", "use", "alpha"]) == 0     # already on it: nothing owed again
+    capsys.readouterr()
+    rc, out = gate_env.run("as1", prompt="what is next")
+    assert quiet(out)
+    from memory import hook_state
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "as1",
+                         {"mode": "read", "path": ref.as_posix(), "lines": 2, "reason": "switch", "project": "alpha"})
+    assert cli.main(["project", "use", "--clear"]) == 0   # the owed read of alpha's file goes with alpha
+    capsys.readouterr()
+    rc, out = gate_env.run("as1", prompt="what is next")
+    assert quiet(out)
+
+
+@pytest.mark.parametrize("by_env", [True, False])
+def test_no_setting_drift_for_an_agy_session(gate_env, monkeypatch, by_env):
+    """The shared setting is not an Antigravity session's project; the same state fires for Claude Code."""
+    import project_resolver
+    from memory import hook_state
+    hook_state.stamp_session_start("ad1", "2026-10-19 08:00:00")
+    project_resolver.set_active_setting("alpha")
+    rc, out = gate_env.run("ad1")
+    assert "setting-drift" in out["systemMessage"]
+    hook_state.stamp_session_start("ad2", "2026-10-19 08:00:00")
+    if by_env:
+        _agy(monkeypatch, "ad2")
+    else:
+        assert hook_state.set_agy_project("ad2", "", "start")
+    rc, out = gate_env.run("ad2")
+    assert "setting" not in (out or {}).get("systemMessage", "")
+    assert "setting_drift" not in hook_state.get_state("protocol_gate", "ad2")
+
+
+@pytest.mark.parametrize("project", ["alpha", ""])
+def test_branch_drift_in_an_agy_session_says_routing_follows_its_own_project(gate_env, temp_brain, monkeypatch,
+                                                                             on_branch, project):
+    from memory import hook_state
+    temp_brain.parent.mkdir(exist_ok=True)
+    con = sqlite3.connect(temp_brain)
+    con.execute("CREATE TABLE tickets (resolved_at TEXT)")
+    con.commit()
+    con.close()
+    _agy(monkeypatch, "ab1")
+    hook_state.stamp_session_start("ab1", "2026-10-19 08:00:00", project="alpha")   # stamped with alpha
+    assert hook_state.set_agy_project("ab1", project, "use")                        # switched since
+    rc, out = gate_env.run("ab1")
+    on_branch("other-branch")
+    rc, out = gate_env.run("ab1")
+    here = f"'{project}'" if project else "no project"
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert ("- BRANCH DRIFT: this session started on simplex_mind branch 'alpha-branch' but the checkout is now "
+            "on 'other-branch'. This is an Antigravity session: ticket and memory routing follows this session's own "
+            f"project ({here}), never the branch, so it did not move. The brain code that runs changed with the "
+            "checkout, while your context belongs to 'alpha-branch'. Return to 'alpha-branch' unless the switch "
+            "was meant.") in ctx
+    assert ("[branch-drift: session started on alpha-branch, now on other-branch; the brain code changed with the "
+            "checkout; tickets and memory stay with this Antigravity session's project "
+            f"{project or '(no project)'}]") in out["systemMessage"]
+    for claude_code_only in ("/clear", "restart Claude Code", "fresh claude", "route by the CURRENT"):
+        assert claude_code_only not in ctx and claude_code_only not in out["systemMessage"]
+
+
+def test_ref_drift_after_an_agy_switch_compares_with_the_switch_time(gate_env, monkeypatch):
+    import os
+    from memory import hook_state
+    _agy(monkeypatch, "ar1")
+    hook_state.stamp_session_start("ar1", "2026-10-19 08:00:00")
+    assert hook_state.set_agy_project("ar1", "alpha", "use")
+    ref = gate_env.tmp / "proj_alpha" / "CLAUDE.md.ref"
+    ref.write_text("rules\n", encoding="utf-8")
+    edited = datetime(2026, 10, 19, 9, 0, 0, tzinfo=timezone.utc).timestamp()
+    os.utime(ref, (edited, edited))
+    _switch_row("ar1", "2026-10-19 10:00:00", read_at="2026-10-19 10:01:00")
+    rc, out = gate_env.run("ar1")
+    assert quiet(out)
+    later = datetime(2026, 10, 19, 11, 0, 0, tzinfo=timezone.utc).timestamp()
+    os.utime(ref, (later, later))
+    rc, out = gate_env.run("ar1")
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (f"- REF FILE CHANGED: {ref.as_posix()} was modified after this session switched to alpha (`simplex "
+            "project use`, 2026-10-19 10:00:00 UTC). A read of it from before the change is out of date: Read the "
+            "whole file again now and follow the current version for the rest of the session.") in ctx
+    rc, out = gate_env.run("ar1")
+    assert quiet(out)
+
+
+def test_the_gate_never_seeds_a_claude_tab_record_for_an_agy_session(gate_env, monkeypatch):
+    from memory import hook_state
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    hook_state.stamp_session_start("ap1", "2026-10-19 08:00:00", project="alpha")
+    assert hook_state.set_agy_project("ap1", "alpha", "start")
+    gate_env.run("ap1")
+    assert hook_state.read_process_record("4321") == ("none", {})
+
+
 # ── SIMP-D2-285 piece 2: Memory Audit toggle & live status in protocol_gate ──
 
 

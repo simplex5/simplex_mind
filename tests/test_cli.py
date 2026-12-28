@@ -1357,3 +1357,208 @@ def test_counts_deduplicates_claude_antigravity_and_hermes_agents_and_skills(
     assert "OK generated for alpha: 1 agent(s), 1 skill(s), 0 MCP server(s), 0 plugin(s)" in out
     assert (brain / ".claude/skills/alpha--deploy/SKILL.md").is_file()
     assert (brain / ".hermes/skills/alpha--deploy/SKILL.md").is_file()
+
+
+# ── SIMP-D1-341 piece 2: project use inside an Antigravity session switches that session only ─
+
+AGY_USE = "OK this Antigravity session: alpha now; the shared setting and other sessions are unchanged\n"
+AGY_CLEAR = ("OK this Antigravity session: no project now (the simplex_mind brain); the shared setting and other "
+             "sessions are unchanged\n")
+AGY_CHILD = ("ERROR this is a delegated Antigravity session; it uses its parent's project and cannot switch "
+             "(run simplex project use in the parent session)\n")
+
+
+def _agy_env(monkeypatch, sid="agy-tab-1", root=None):
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", sid)
+    if root is None:
+        monkeypatch.delenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", raising=False)
+    else:
+        monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", root)
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+
+
+def _agy_row(sid="agy-tab-1"):
+    from memory import hook_state
+    status, record = hook_state.read_agy_record(sid)
+    return status, {k: v for k, v in record.items() if k != "at"}
+
+
+def test_agy_project_use_switches_this_session_only(fake_projects, on_branch, no_checkout, capsys, monkeypatch):
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    ref = _ref_file(fake_projects)
+    _config().parent.mkdir(parents=True)
+    _config().write_text(json.dumps({"onboarding_complete": True}), encoding="utf-8")
+    before = _config().read_bytes()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == AGY_USE + _note(ref) + NO_MANIFEST
+    assert _agy_row() == ("ok", {"project": "alpha", "by": "use"})
+    assert _config().read_bytes() == before                      # the shared setting is untouched
+    assert _ref_row("agy-tab-1") == {"mode": "read", "path": ref.as_posix(), "lines": 3, "reason": "switch",
+                                     "project": "alpha"}
+    assert project_resolver.get_active_project()["name"] == "alpha"            # the next tool in this terminal
+    assert project_resolver.get_ticket_db_path() == fake_projects["proj_dir"] / "database" / "tickets.db"
+    assert cli.main(["project", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "active_project: none (branch mode)" in out and "\n* alpha  (branch alpha-branch" in out
+
+
+def test_agy_project_use_runs_the_generator_and_never_creates_config(fake_projects, on_branch, no_checkout,
+                                                                     capsys, monkeypatch):
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    _manifest(fake_projects)
+    ref = _ref_file(fake_projects, lines=1)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    assert out == AGY_USE + _note(ref) + ("OK generated for alpha: 1 agent(s), 0 skill(s), 0 MCP server(s), "
+                                          "0 plugin(s)\n")
+    assert _agent().is_file() and _record().is_file()
+    assert not _config().exists()
+    assert _ref_row("agy-tab-1")["lines"] == 1
+
+
+def test_agy_project_use_of_a_project_without_a_readable_ref_file_warns(fake_projects, on_branch, no_checkout,
+                                                                      capsys, monkeypatch):
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    from memory import hook_state
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "agy-tab-1", {"mode": "read", "path": "/old.ref", "lines": 9})
+    assert cli.main(["project", "use", "alpha"]) == 0
+    ref = (fake_projects["proj_dir"] / "CLAUDE.md.ref").as_posix()
+    assert capsys.readouterr().out == (AGY_USE + f"WARN {ref} cannot be read (FileNotFoundError): this session "
+                                       "has no project instructions - run simplex doctor\n" + NO_MANIFEST)
+    assert _ref_row("agy-tab-1") == {"mode": "none", "reason": "switch"}
+
+
+def test_agy_project_use_clear_switches_this_session_to_no_project(fake_projects, on_branch, no_checkout,
+                                                                   capsys, monkeypatch):
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    _manifest(fake_projects)
+    _ref_file(fake_projects)
+    project_resolver.set_active_setting("alpha")
+    before = _config().read_bytes()
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert capsys.readouterr().out == AGY_CLEAR + NOTE
+    assert _agy_row() == ("ok", {"project": "", "by": "clear"})
+    assert _ref_row("agy-tab-1") == {"mode": "none", "reason": "switch"}
+    assert _config().read_bytes() == before and project_resolver.get_active_setting() == "alpha"
+    assert project_resolver.get_active_project() is None        # setting names alpha; this tab has none
+    assert _agent().is_file()                                    # generated files stay
+
+
+def test_agy_project_use_of_the_sessions_project_says_already(fake_projects, on_branch, no_checkout, capsys,
+                                                              monkeypatch):
+    from memory import hook_state
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    assert hook_state.set_agy_project("agy-tab-1", "alpha", "start")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    assert capsys.readouterr().out == ("OK this Antigravity session is already on alpha; the shared setting and other "
+                                       "sessions are unchanged\n" + NO_MANIFEST)
+    assert _agy_row() == ("ok", {"project": "alpha", "by": "start"})       # not rewritten
+    assert _ref_row("agy-tab-1") is None
+
+
+@pytest.mark.parametrize("args", [["alpha"], ["--clear"]])
+@pytest.mark.parametrize("via", ["follow_row", "root_env"])
+def test_a_delegated_agy_child_cannot_switch(fake_projects, on_branch, no_checkout, capsys, monkeypatch, args, via):
+    from memory import hook_state
+    on_branch("develop")
+    _manifest(fake_projects)
+    assert hook_state.set_agy_project("parent-1", "", "start")
+    if via == "follow_row":
+        _agy_env(monkeypatch, "child-1")
+        assert hook_state.set_agy_follow("child-1", "parent-1")
+    else:
+        _agy_env(monkeypatch, "child-1", root="parent-1")
+    assert cli.main(["project", "use", *args]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == AGY_CHILD and captured.out == ""
+    if via == "follow_row":
+        assert _agy_row("child-1") == ("ok", {"follow": "parent-1", "by": "child"})
+    else:
+        assert _agy_row("child-1") == ("none", {})
+    assert _agy_row("parent-1") == ("ok", {"project": "", "by": "start"})
+    assert _ref_row("child-1") is None
+    assert not _agent().exists() and not _record().exists() and not _config().exists()
+
+
+def test_a_failed_agy_record_write_rolls_the_files_back(fake_projects, on_branch, no_checkout, capsys,
+                                                        monkeypatch):
+    from memory import hook_state
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    _manifest(fake_projects)
+    monkeypatch.setattr(hook_state, "set_agy_project", lambda sid, project, by: False)
+    for args in (["alpha"], ["--clear"]):
+        assert cli.main(["project", "use", *args]) == 1
+        captured = capsys.readouterr()
+        assert captured.err == ("ERROR this Antigravity session's project could not be written to database/hooks.db; "
+                                "nothing was changed - run simplex doctor\n")
+        assert captured.out == ""
+        assert not _agent().exists() and not _record().exists() and not _config().exists()
+        assert _ref_row("agy-tab-1") is None
+
+
+def test_agy_project_use_does_not_need_a_readable_config(fake_projects, on_branch, no_checkout, capsys,
+                                                         monkeypatch):
+    """The setting is not touched on the Antigravity path, so a damaged config.json does not stop a switch."""
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    _config().parent.mkdir(parents=True)
+    _config().write_bytes(b'{"onboarding_complete": true,, \n')
+    before = _config().read_bytes()
+    for args, first in ((["alpha"], AGY_USE), (["--clear"], AGY_CLEAR)):
+        assert cli.main(["project", "use", *args]) == 0
+        assert capsys.readouterr().out.startswith(first)
+    assert _config().read_bytes() == before
+
+
+@pytest.mark.parametrize("var", ["CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "HERMES_SESSION_ID"])
+def test_project_use_in_claude_code_or_hermes_ignores_agy_conversation_id(fake_projects, on_branch, no_checkout,
+                                                                          capsys, monkeypatch, var):
+    on_branch("develop")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-tab-1")
+    monkeypatch.setenv(var, "4321" if var != "HERMES_SESSION_ID" else "h-tab-1")
+    assert cli.main(["project", "use", "alpha"]) == 0
+    out = capsys.readouterr().out
+    from memory import hook_state
+    if var == "HERMES_SESSION_ID":
+        assert out.startswith(HERMES_USE)
+        assert hook_state.read_hermes_record("h-tab-1")[1]["project"] == "alpha"
+        assert not hook_state.agy_row_exists("agy-tab-1")
+    else:
+        assert out == (INSIDE if var == "CLAUDE_PID" else OUTSIDE) + NO_MANIFEST
+        assert project_resolver.get_active_setting() == "alpha"
+        assert not hook_state.agy_row_exists("agy-tab-1") and _ref_row("agy-tab-1") is None
+    assert cli.main(["project", "use", "--clear"]) == 0
+    assert not hook_state.agy_row_exists("agy-tab-1")
+
+
+def test_clean_refuses_while_this_agy_session_is_on_the_project(fake_projects, on_branch, no_checkout, capsys,
+                                                                monkeypatch):
+    """Through the real writers: an Antigravity switch holds the project's files; its --clear lets clean go ahead."""
+    on_branch("develop")
+    _agy_env(monkeypatch)
+    _manifest(fake_projects)
+    assert cli.main(["project", "use", "alpha"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "use", "alpha"]) == 0          # already on it: the files are refreshed
+    assert capsys.readouterr().out == (
+        "OK this Antigravity session is already on alpha; generated files refreshed: 1 agent(s), 0 skill(s), "
+        "0 MCP server(s), 0 plugin(s); the shared setting and other sessions are unchanged\n")
+    assert cli.main(["project", "clean", "alpha"]) == 1
+    assert capsys.readouterr().out.startswith("REFUSED nothing was removed: a session of alpha was active in the "
+                                              "last 24 hours")
+    assert _agent().is_file()
+    assert cli.main(["project", "use", "--clear"]) == 0
+    capsys.readouterr()
+    assert cli.main(["project", "clean", "alpha"]) == 0
+    assert capsys.readouterr().out == "OK removed the generated files of alpha\n"
+    assert not _agent().exists()

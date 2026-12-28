@@ -2187,6 +2187,141 @@ def test_a_failed_hermes_record_write_is_traced_as_such(setting_env, monkeypatch
     assert _trace_rows("h-8")[-1][1].endswith("why=hermes-record-write-failed")
 
 
+# ── SIMP-D1-341: an Antigravity session's stamp comes from its own record ────
+
+
+def test_a_new_agy_session_starts_with_no_project_and_gets_a_record(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-1")
+    setting_env.resolver.set_active_setting("beta")          # never read for an Antigravity session
+    out = _hermes_hook(monkeypatch, capsys, "a-1")
+    assert "project" not in _stamp_state("a-1")
+    assert hook_state.read_agy_record("a-1")[1]["project"] == ""
+    assert hook_state.read_agy_record("a-1")[1]["by"] == "start"
+    assert _trace_rows("a-1") == [("recorded", "source=startup pid=missing project=none why=agy-start")]
+    assert PROJECT_LINE.format("beta") not in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_agy_session_with_a_record_stamps_its_project(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-2")
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.set_agy_project("a-2", "beta", "inherit")
+    out = _hermes_hook(monkeypatch, capsys, "a-2")
+    assert _stamp_state("a-2")["project"] == "beta"
+    assert hook_state.read_agy_record("a-2")[1]["by"] == "inherit"
+    assert _trace_rows("a-2") == [("recorded", "source=startup pid=missing project=beta why=agy-record")]
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_agy_subagent_writes_follow_row_and_stamps_parents_project(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.set_agy_project("a-parent", "beta", "use")
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-child")
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "a-parent")
+    out = _hermes_hook(monkeypatch, capsys, "a-child")
+    assert _stamp_state("a-child")["project"] == "beta"
+    status, rec = hook_state.read_agy_record("a-child")
+    assert status == "ok" and rec["follow"] == "a-parent" and rec["by"] == "child"
+    assert _trace_rows("a-child") == [("recorded", "source=startup pid=missing project=beta why=agy-record")]
+    assert PROJECT_LINE.format("beta") in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_agy_child_keeps_its_follow_row_and_stamps_the_parents_project(setting_env, monkeypatch, capsys):
+    """No ANTIGRAVITY_CONVERSATION_ID: the child's row marks it Antigravity; an orphan child
+    whose parent has no record keeps its follow row and stamps no project."""
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("alpha")
+    hook_state.set_agy_project("parent-a", "beta", "use")
+    hook_state.set_agy_follow("child-a", "parent-a")
+    _hermes_hook(monkeypatch, capsys, "child-a")
+    assert _stamp_state("child-a")["project"] == "beta"
+    hook_state.set_agy_follow("orphan-a", "nobody-a")
+    _hermes_hook(monkeypatch, capsys, "orphan-a")
+    assert "project" not in _stamp_state("orphan-a")
+    assert hook_state.read_agy_record("orphan-a")[1]["follow"] == "nobody-a"
+    assert _trace_rows("orphan-a") == [("recorded", "source=startup pid=missing project=none why=agy-record")]
+
+
+def test_an_unreadable_agy_record_is_left_and_stamps_no_project(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-4")
+    setting_env.resolver.set_active_setting("beta")
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('a-4', 'agy_project', '[1]')")
+    conn.commit()
+    conn.close()
+    _hermes_hook(monkeypatch, capsys, "a-4")
+    assert "project" not in _stamp_state("a-4")
+    assert hook_state.get_state("agy_project", "a-4") == [1]
+    assert _trace_rows("a-4")[-1][1].endswith("why=agy-record-unreadable")
+
+
+def test_claude_code_and_hermes_precedence_over_agy_session_start(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    setting_env.resolver.set_active_setting("beta")
+
+    # Claude Code from an Antigravity terminal keeps setting stamp
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-5")
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    _hermes_hook(monkeypatch, capsys, "cc-a5")
+    assert _stamp_state("cc-a5")["project"] == "beta"
+    assert hook_state.read_agy_record("cc-a5") == ("none", {})
+    assert _trace_rows("cc-a5")[-1][1].endswith("why=setting")
+
+    # Hermes from an Antigravity terminal runs the Hermes path, never agy_project
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    monkeypatch.setenv("HERMES_SESSION_ID", "h-a5")
+    _hermes_hook(monkeypatch, capsys, "h-a5")
+    assert "project" not in _stamp_state("h-a5")
+    assert hook_state.read_hermes_record("h-a5")[1]["by"] == "start"
+    assert hook_state.read_agy_record("h-a5") == ("none", {})
+    assert _trace_rows("h-a5")[-1][1].endswith("why=hermes-start")
+
+
+@pytest.mark.parametrize("stamped", ["beta", None])
+def test_a_resumed_agy_session_inherits_its_stamps_project(setting_env, monkeypatch, capsys, stamped):
+    """Option B2 (SIMP-M-D1-425): a pre-existing Antigravity tab stamped before
+    agy_project rows existed keeps its stamp and writes an inherit record."""
+    from memory import hook_state
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-6")
+    setting_env.resolver.set_active_setting("alpha")          # never read for an Antigravity session
+    hook_state.stamp_session_start("a-6", "2026-11-17 08:00:00", project=stamped)
+    out = _hermes_hook(monkeypatch, capsys, "a-6")
+    assert _stamp_state("a-6").get("project") == stamped
+    record = hook_state.read_agy_record("a-6")[1]
+    assert (record["project"], record["by"]) == (stamped or "", "inherit")
+    assert _trace_rows("a-6") == [("recorded", f"source=startup pid=missing project={stamped or 'none'} "
+                                               f"why=agy-inherit")]
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert (PROJECT_LINE.format("beta") in ctx) is (stamped == "beta")
+    assert PROJECT_LINE.format("alpha") not in ctx
+
+
+def test_a_resumed_agy_session_with_a_record_keeps_it(setting_env, monkeypatch, capsys):
+    from memory import hook_state
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-7")
+    hook_state.stamp_session_start("a-7", "2026-11-17 08:00:00", project="beta")
+    hook_state.set_agy_project("a-7", "", "clear")
+    _hermes_hook(monkeypatch, capsys, "a-7")
+    assert hook_state.read_agy_record("a-7")[1]["by"] == "clear"
+    assert _trace_rows("a-7")[-1][1].endswith("why=kept")
+
+
+@pytest.mark.parametrize("stamped", [True, False])
+def test_a_failed_agy_record_write_is_traced_as_such(setting_env, monkeypatch, capsys, stamped):
+    from memory import hook_state
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a-8")
+    if stamped:
+        hook_state.stamp_session_start("a-8", "2026-11-17 08:00:00", project="beta")
+    monkeypatch.setattr(hook_state, "set_agy_project", lambda *a, **k: False)
+    _hermes_hook(monkeypatch, capsys, "a-8")
+    assert hook_state.read_agy_record("a-8") == ("none", {})
+    assert _trace_rows("a-8")[-1][1].endswith("why=agy-record-write-failed")
+
+
 def test_hook_cli_help_is_cli_agnostic(capsys):
     with pytest.raises(SystemExit) as exc:
         session_digest.main(["--help"])

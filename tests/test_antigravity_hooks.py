@@ -1230,3 +1230,118 @@ def test_repo_agents_hooks_json_bare_clone_live_shell(tmp_path):
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert json.loads(proc.stdout.strip()) == {"ok": True, "event": "SessionStart"}
+
+
+# ── SIMP-D1-341 piece 2: conversation env propagation & subagent follow rows ──
+
+
+def test_child_env_sets_antigravity_conversation_and_root_ids(tmp_path):
+    env = agy_hooks._child_env(
+        tmp_path,
+        {"conversationId": "conv-sub", "rootConversationId": "conv-root"},
+    )
+    assert env["CLAUDE_PROJECT_DIR"] == str(tmp_path)
+    assert env["PYTHONUTF8"] == "1"
+    assert env["ANTIGRAVITY_CONVERSATION_ID"] == "conv-sub"
+    assert env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] == "conv-root"
+
+    # snake_case fallback keys also work
+    env_snake = agy_hooks._child_env(
+        tmp_path,
+        {"session_id": "conv-2", "root_conversation_id": "conv-root-2"},
+    )
+    assert env_snake["ANTIGRAVITY_CONVERSATION_ID"] == "conv-2"
+    assert env_snake["ANTIGRAVITY_ROOT_CONVERSATION_ID"] == "conv-root-2"
+
+    # Without payload (backward-compatible signature) neither var is invented
+    env_plain = agy_hooks._child_env(tmp_path)
+    assert "ANTIGRAVITY_CONVERSATION_ID" not in env_plain
+    assert "ANTIGRAVITY_ROOT_CONVERSATION_ID" not in env_plain
+
+
+@pytest.mark.parametrize("event,payload,scripts", [
+    (
+        "SessionStart",
+        {"conversationId": "c-start", "rootConversationId": "c-root"},
+        ["memory/session_digest.py"],
+    ),
+    (
+        "PreInvocation",
+        {"conversationId": "c-inv", "rootConversationId": "c-root", "invocationNum": 0, "lastUserInput": "hi"},
+        ["memory/protocol_gate.py", "memory/memory_recall.py"],
+    ),
+    (
+        "PreToolUse",
+        {"conversationId": "c-pre", "rootConversationId": "c-root",
+         "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}}},
+        ["private_data_guard.py", "quick_loop_guard.py", "push_guard.py", "pip_guard.py", "rm_guard.py",
+         "rule_guard.py"],
+    ),
+    (
+        "PostToolUse",
+        {"conversationId": "c-post", "rootConversationId": "c-root",
+         "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}}},
+        ["evidence_capture.py"],
+    ),
+    (
+        "Stop",
+        {"conversationId": "c-stop", "rootConversationId": "c-root"},
+        ["conversation/conversation_ingest.py", "verification_stop.py", "doctor_stop.py"],
+    ),
+])
+def test_handle_event_propagates_conversation_env_to_child_scripts(tmp_path, monkeypatch, event, payload, scripts):
+    root = _make_fake_repo(tmp_path, scripts)
+    envs = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        envs.append(env)
+        return SimpleNamespace(returncode=0, stdout=b"{}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    agy_hooks.handle_event(event, payload, repo_root=root)
+    assert len(envs) == len(scripts)
+    for env in envs:
+        assert env["ANTIGRAVITY_CONVERSATION_ID"] == payload["conversationId"]
+        assert env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] == payload["rootConversationId"]
+
+
+def test_ensure_subagent_follow_writes_row_only_for_distinct_root(tmp_path, monkeypatch):
+    from memory import hook_state
+
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"{}"))
+
+    # Root turn (no rootConversationId, or equal to conversationId) writes no follow row
+    agy_hooks.handle_event("SessionStart", {"conversationId": "tab-root"}, repo_root=root)
+    assert not hook_state.agy_row_exists("tab-root")
+    agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "tab-root", "rootConversationId": "tab-root"},
+        repo_root=root,
+    )
+    assert not hook_state.agy_row_exists("tab-root")
+
+    # Delegated subagent with distinct rootConversationId writes a follow row
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "sub-1", "rootConversationId": "tab-root", "invocationNum": 0, "lastUserInput": "go"},
+        repo_root=root,
+    )
+    status, rec = hook_state.read_agy_record("sub-1")
+    assert status == "ok" and rec["follow"] == "tab-root" and rec["by"] == "child"
+
+    # Existing row is never overwritten
+    assert hook_state.set_agy_project("sub-existing", "alpha", "use")
+    agy_hooks._ensure_subagent_follow({"conversationId": "sub-existing", "rootConversationId": "tab-root"}, root)
+    status, rec = hook_state.read_agy_record("sub-existing")
+    assert status == "ok" and rec["project"] == "alpha" and "follow" not in rec
+
+    # Env fallback for ANTIGRAVITY_ROOT_CONVERSATION_ID also works
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "tab-root")
+    agy_hooks._ensure_subagent_follow({"conversationId": "sub-env"}, root)
+    status, rec = hook_state.read_agy_record("sub-env")
+    assert status == "ok" and rec["follow"] == "tab-root" and rec["by"] == "child"
+
+    # Fail-open when hook_state raises
+    monkeypatch.setattr(hook_state, "agy_row_exists", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    agy_hooks._ensure_subagent_follow({"conversationId": "sub-fail", "rootConversationId": "tab-root"}, root)

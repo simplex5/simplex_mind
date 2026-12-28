@@ -294,11 +294,49 @@ def _transcript_step_response(transcript_path: str, step_idx: Any) -> Optional[D
     return None
 
 
-def _child_env(repo_root: Path) -> Dict[str, str]:
+def _child_env(repo_root: Path, payload: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     env = dict(os.environ)
     env["CLAUDE_PROJECT_DIR"] = str(repo_root)
     env["PYTHONUTF8"] = "1"
+    if isinstance(payload, dict):
+        conv_id = payload.get("conversationId") or payload.get("session_id")
+        if isinstance(conv_id, str) and conv_id.strip():
+            env["ANTIGRAVITY_CONVERSATION_ID"] = conv_id.strip()
+        root_id = payload.get("rootConversationId") or payload.get("root_conversation_id")
+        if isinstance(root_id, str) and root_id.strip():
+            env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] = root_id.strip()
     return env
+
+
+def _ensure_subagent_follow(payload: Dict[str, Any], repo_root: Path) -> None:
+    """When an Antigravity hook fires inside a delegated subagent
+    (rootConversationId != conversationId), ensure hooks.db has an agy_project
+    `follow` row pointing at the root conversation (SIMP-D1-341). Lazy-imports
+    hook_state only when sid != root_sid so root turns pay zero import cost.
+    Fail-open: any error is silently ignored."""
+    if not isinstance(payload, dict):
+        return
+    try:
+        sid = payload.get("conversationId") or payload.get("session_id")
+        root_sid = (
+            payload.get("rootConversationId")
+            or payload.get("root_conversation_id")
+            or os.environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID")
+        )
+        if not (isinstance(sid, str) and sid.strip() and isinstance(root_sid, str) and root_sid.strip()):
+            return
+        clean_sid = re.sub(r"[^A-Za-z0-9_-]", "_", sid.strip())[:64]
+        clean_root = re.sub(r"[^A-Za-z0-9_-]", "_", root_sid.strip())[:64]
+        if not clean_sid or not clean_root or clean_sid == clean_root:
+            return
+        try:
+            from memory import hook_state
+        except ImportError:
+            from .memory import hook_state
+        if not hook_state.agy_row_exists(clean_sid):
+            hook_state.set_agy_follow(clean_sid, clean_root)
+    except Exception:
+        pass
 
 
 def _run_script(
@@ -307,6 +345,7 @@ def _run_script(
     timeout: int,
     extra_args: Tuple[str, ...] = (),
     repo_root: Optional[Path] = None,
+    source_payload: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Invoke a child hook script under `src/utils/agent_skills/` and parse its JSON stdout."""
     root = Path(repo_root) if repo_root is not None else Path(REPO_ROOT)
@@ -321,7 +360,7 @@ def _run_script(
             input=stdin_bytes,
             capture_output=True,
             timeout=timeout,
-            env=_child_env(root),
+            env=_child_env(root, source_payload),
             cwd=str(root),
         )
     except Exception:
@@ -359,16 +398,25 @@ def _inject_response(text: str) -> Dict[str, Any]:
 
 
 def _handle_session_start(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     hook_input = {
         "hook_event_name": "SessionStart",
         "source": "startup",
         **_common_fields(payload, repo_root),
     }
-    res = _run_script("memory/session_digest.py", hook_input, timeout=25, extra_args=("--hook",), repo_root=repo_root)
+    res = _run_script(
+        "memory/session_digest.py",
+        hook_input,
+        timeout=25,
+        extra_args=("--hook",),
+        repo_root=repo_root,
+        source_payload=payload,
+    )
     return _inject_response(_extract_context(res))
 
 
 def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     common = _common_fields(payload, repo_root)
     advisories = _pop_advisories(repo_root, common["session_id"])
     inv_num = payload.get("invocationNum")
@@ -384,7 +432,7 @@ def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str
     }
     blocks: List[str] = list(advisories)
     for script, timeout in (("memory/protocol_gate.py", 20), ("memory/memory_recall.py", 12)):
-        ctx = _extract_context(_run_script(script, hook_input, timeout=timeout, repo_root=repo_root))
+        ctx = _extract_context(_run_script(script, hook_input, timeout=timeout, repo_root=repo_root, source_payload=payload))
         if ctx:
             blocks.append(ctx)
     return _inject_response("\n\n".join(blocks))
@@ -442,6 +490,7 @@ def _check_pinned_invoke_model(
 
 
 def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     expected_model, deny = _check_pinned_invoke_model(tool_call, repo_root)
     if deny is not None:
@@ -459,7 +508,7 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
     ask_reason: Optional[str] = None
     advisories: List[str] = []
     for script in _pretooluse_scripts(tool_name):
-        res = _run_script(script, hook_input, timeout=15, repo_root=repo_root)
+        res = _run_script(script, hook_input, timeout=15, repo_root=repo_root, source_payload=payload)
         if not isinstance(res, dict):
             continue
         hso = res.get("hookSpecificOutput")
@@ -485,6 +534,7 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
 
 
 def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     tool_name, tool_input = translate_tool_call(tool_call)
     common = _common_fields(payload, repo_root)
@@ -517,7 +567,7 @@ def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
         hook_input["tool_use_id"] = str(tool_call["id"])
 
     if tool_name in ("Bash", "Edit", "Write", "Read") or tool_name.startswith("mcp__"):
-        _run_script("evidence_capture.py", hook_input, timeout=10, repo_root=repo_root)
+        _run_script("evidence_capture.py", hook_input, timeout=10, repo_root=repo_root, source_payload=payload)
     return {}
 
 
@@ -528,6 +578,7 @@ def _handle_stop(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
         timeout=25,
         extra_args=("--quiet", "--log"),
         repo_root=repo_root,
+        source_payload=payload,
     )
     continuation = bool(payload.get("continuationActive"))
     hook_input = {
@@ -535,8 +586,8 @@ def _handle_stop(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
         "stop_hook_active": continuation,
         **_common_fields(payload, repo_root),
     }
-    verify_res = _run_script("verification_stop.py", hook_input, timeout=10, repo_root=repo_root)
-    doctor_res = _run_script("doctor_stop.py", hook_input, timeout=25, repo_root=repo_root)
+    verify_res = _run_script("verification_stop.py", hook_input, timeout=10, repo_root=repo_root, source_payload=payload)
+    doctor_res = _run_script("doctor_stop.py", hook_input, timeout=25, repo_root=repo_root, source_payload=payload)
     if continuation:
         return {"decision": "allow"}
 
