@@ -500,6 +500,59 @@ def test_an_unreadable_hermes_record_degrades_the_guard(env, projects):
     assert rc == 0 and out == {"systemMessage": "[agent-guard degraded: RuntimeError: run doctor.py]"}
 
 
+def test_an_agy_session_takes_its_project_from_its_record(env, projects, monkeypatch):
+    """SIMP-D1-341: an Antigravity session resolves from agy_project (or stamp
+    fallback), never SIMPLEX_PROJECT or config.json; matches project_resolver."""
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "s1")
+    projects.setting("beta")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "beta")
+    hook_state.set_state("other", "x", {})
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"})
+    assert _is_deny(out) and "this session has no project (branch mode)" in out["systemMessage"]
+    projects.stamp("alpha")
+    _, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"})
+    assert out is None                                   # no record: stamp fallback
+    hook_state.set_agy_project("s1", "beta", "use")      # record wins over stamp
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"})
+    assert out is None
+    _, out = env.run("Skill", {"skill": "alpha--release"})
+    assert _is_deny(out) and "this session works in beta" in out["systemMessage"]
+    for record in ("alpha", "", "nosuch"):
+        hook_state.set_agy_project("s1", record, "use")
+        project_resolver.use_session("s1")
+        resolved = project_resolver.get_active_project()
+        assert agent_guard.session_project("s1") == (resolved["name"] if resolved else None)
+
+
+def test_an_agy_child_follows_its_parent_and_root_in_the_guard(env, projects, monkeypatch):
+    """Follow row works without env; unstamped subagent falls back to root."""
+    projects.stamp(None, session_id="child")
+    hook_state.set_agy_project("parent", "beta", "use")
+    hook_state.set_agy_follow("child", "parent")
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"}, session_id="child")
+    assert out is None
+    hook_state.set_agy_project("parent", "alpha", "use")
+    _, out = env.run(tool_input={"subagent_type": "beta--builder", "prompt": "x"}, session_id="child")
+    assert _is_deny(out) and "this session works in alpha" in out["systemMessage"]
+
+    # Unstamped subagent via ANTIGRAVITY_ROOT_CONVERSATION_ID
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "sub-2")
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "parent")
+    assert agent_guard.session_project("sub-2") == "alpha"
+
+
+def test_an_unreadable_agy_record_degrades_the_guard(env, projects):
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('s1', 'agy_project', '[1]')")
+    conn.commit()
+    conn.close()
+    with pytest.raises(RuntimeError, match="Antigravity"):
+        agent_guard.session_project("s1")
+    rc, out = env.run(tool_input={"subagent_type": "alpha--builder", "prompt": "x"})
+    assert rc == 0 and out == {"systemMessage": "[agent-guard degraded: RuntimeError: run doctor.py]"}
+
+
 def test_the_stamp_wins_over_export_and_setting(env, projects, monkeypatch):
     projects.stamp("alpha")
     projects.setting("beta")

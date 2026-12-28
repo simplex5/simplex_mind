@@ -26,18 +26,29 @@ Functions:
                                     (pure; the digest and the relay share it)
 
 The active project is answered in this order (project layer spec 1.7, SIMP-D1-121):
-    0. A Hermes session's own record (SIMP-D1-260), when there is a Hermes
-       session: the pinned session when this process is a Hermes one
-       (hook_state.hermes_session_id) or hooks.db holds a hermes_project row
-       for it, else the session HERMES_SESSION_ID names (never in a Claude Code
-       process: CLAUDE_PID or CLAUDE_CODE_SESSION_ID set). The record answers,
-       and with no record the session's SessionStart stamp (a session open
-       before records existed; memory SIMP-M-D1-298): a registered name, else
-       no project (an empty record, a stamp naming none, no record and no
-       stamp, an unreadable record, an unregistered name). SIMPLEX_PROJECT,
-       the setting and the branch are not consulted.
-       Read read-only on every resolve, never cached, so a switch written in
-       the same process is seen at once.
+    0a. A Hermes session's own record (SIMP-D1-260), when there is a Hermes
+        session: the pinned session when this process is a Hermes one
+        (hook_state.hermes_session_id) or hooks.db holds a hermes_project row
+        for it, else the session HERMES_SESSION_ID names (never in a Claude Code
+        process: CLAUDE_PID or CLAUDE_CODE_SESSION_ID set). The record answers,
+        and with no record the session's SessionStart stamp (a session open
+        before records existed; memory SIMP-M-D1-298): a registered name, else
+        no project (an empty record, a stamp naming none, no record and no
+        stamp, an unreadable record, an unregistered name). SIMPLEX_PROJECT,
+        the setting and the branch are not consulted.
+        Read read-only on every resolve, never cached, so a switch written in
+        the same process is seen at once.
+    0b. An Antigravity CLI session's own record (SIMP-D1-341, Option B2), when
+        there is an Antigravity session: the pinned session when this process is
+        an Antigravity one (hook_state.agy_session_id) or hooks.db holds an
+        agy_project row for it, else the session ANTIGRAVITY_CONVERSATION_ID
+        names (never in a Claude Code or Hermes process: CLAUDE_PID,
+        CLAUDE_CODE_SESSION_ID, or HERMES_SESSION_ID set). The record answers,
+        and with no record the session's SessionStart stamp (pre-existing tab),
+        or with neither yet for a subagent its root conversation's answer
+        (ANTIGRAVITY_ROOT_CONVERSATION_ID): a registered name, else no project.
+        SIMPLEX_PROJECT, the setting and the branch are not consulted.
+        Read read-only on every resolve, never cached.
     1. The pinned session's stamp: the `project` the SessionStart hook recorded
        in hooks.db. Only hooks pin a session (use_session), from their input.
     2. The SIMPLEX_PROJECT environment variable, which the SessionStart hook
@@ -299,6 +310,7 @@ _stamp_cache: Any = ...      # Ellipsis = "not yet read" (None = no project stam
 _warned: set = set()         # (source, name) pairs already warned about
 _no_stamp_logged = False
 _no_hermes_logged = False    # a Hermes session with no record or an unreadable one
+_no_agy_logged = False       # an Antigravity session with no record or an unreadable one
 
 
 def use_session(session_id) -> None:
@@ -483,6 +495,61 @@ def _resolve_hermes(sid: str):
     return None, None
 
 
+def _agy_session() -> Optional[str]:
+    """The Antigravity session step 0b answers for, or None (step 0b is
+    skipped): the pinned session when hook_state.agy_session_id() says this
+    process is an Antigravity one or the pinned id has an agy_project row, else
+    agy_session_id(). With no pin and no ANTIGRAVITY_CONVERSATION_ID nothing is
+    loaded or read. Never raises: a failure counts as no Antigravity session."""
+    if not _session_id and not os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return None
+    try:
+        hook_state = _hook_state()
+        env = hook_state.agy_session_id()
+        if _session_id and (env is not None or hook_state.agy_row_exists(_session_id)):
+            return _session_id
+        return env
+    except Exception:
+        return None
+
+
+def _resolve_agy(sid: str):
+    """Step 0b for Antigravity session `sid` (hook_state.read_agy_answer,
+    SIMP-D1-341): (config, 'session') for a record, or with no record the
+    SessionStart stamp (or, for a subagent with neither yet, its root
+    conversation's answer), naming a registered project; else (None, None).
+    No record and an unreadable one are logged to hooks.db once per process."""
+    global _no_agy_logged
+    try:
+        hook_state = _hook_state()
+        status, name = hook_state.read_agy_answer(sid)
+        if status == "none":
+            root = hook_state.agy_root_session_id()
+            if root and root != sid:
+                status, name = hook_state.read_agy_answer(root)
+    except Exception:
+        hook_state, status, name = None, "unreadable", ""
+    if status != "ok" and not _no_agy_logged:
+        _no_agy_logged = True
+        if status == "unreadable":
+            outcome, what = "agy-record-unreadable", "unreadable project record: no project"
+        elif status == "stamp":
+            outcome, what = "no-agy-record", (f"no project record: the SessionStart stamp answered: "
+                                              f"{name or 'no project'}")
+        else:
+            outcome, what = "no-agy-record", "no project record and no stamp: no project"
+        try:
+            (hook_state or _hook_state()).log_event("project_resolver", sid, "resolve", outcome,
+                                                    reason=f"Antigravity session {sid}: {what}")
+        except Exception:
+            pass
+    if status in ("ok", "stamp") and name:
+        cfg = _checked("this Antigravity session's record" if status == "ok" else "this session's stamp", name)
+        if cfg:
+            return cfg, "session"
+    return None, None
+
+
 def _resolve():
     """(project config or None, source) by the order in the module docstring;
     source is 'session', 'env', 'setting', 'branch' or None."""
@@ -490,6 +557,9 @@ def _resolve():
     hermes = _hermes_session()
     if hermes:
         return _resolve_hermes(hermes)
+    agy = _agy_session()
+    if agy:
+        return _resolve_agy(agy)
     stamped = _stamped_project()
     if stamped:
         cfg = _checked("this session's stamp", stamped)

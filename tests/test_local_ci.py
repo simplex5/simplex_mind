@@ -616,12 +616,15 @@ def test_steps_run_without_the_sessions_project_and_env_file(repo, monkeypatch):
     monkeypatch.setenv("CLAUDE_PID", "4321")      # Claude Code's process id (SIMP-D2-211)
     monkeypatch.setenv("HERMES_SESSION_ID", "local-abc")   # a Hermes terminal (SIMP-D1-260)
     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-conv-1")   # Antigravity CLI (SIMP-D2-285)
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "agy-root-0")   # Antigravity subagent (SIMP-D1-341)
     monkeypatch.setenv("PYTHONPATH", "/elsewhere")
     seen = {}
     _run(repo, [("ruff", lambda ctx: seen.update(ctx["env"]) or local_ci.StepResult(True))])
     assert "CLAUDE_ENV_FILE" not in seen and "SIMPLEX_PROJECT" not in seen
     assert "CLAUDE_PID" not in seen and "HERMES_SESSION_ID" not in seen
     assert "ANTIGRAVITY_CONVERSATION_ID" not in seen
+    assert "ANTIGRAVITY_ROOT_CONVERSATION_ID" not in seen
+    assert "ANTIGRAVITY_ROOT_CONVERSATION_ID" in local_ci._RUNNER_UNSET
     assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[0].endswith("src")
     assert seen["PYTHONPATH"].split(local_ci.os.pathsep)[1] == "/elsewhere"
 

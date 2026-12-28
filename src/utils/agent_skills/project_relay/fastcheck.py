@@ -4,18 +4,20 @@ Purpose: What the hooks registered on every tool call (the relay) or on every
          MCP call (the ticket gate, evidence capture) read before anything heavy
          loads: this session's SessionStart stamp, straight from hooks.db,
          this Claude Code process's record (SIMP-D2-211), a Hermes session's
-         own project record (SIMP-D1-260), and whether an MCP tool can be an
-         edit.
+         own project record (SIMP-D1-260), an Antigravity session's own project
+         record (SIMP-D1-341), and whether an MCP tool can be an edit.
 
 Only os at import time, so the relay's inert path stays a bare start-up:
-sqlite3, json (only when a stamp, a process record or a Hermes record must be
-parsed) and generated.py (json, pathlib) load inside the calls that need them.
-The path, tables and keys are the ones memory/hook_state.py writes (DB_PATH,
-hook_session_state, SESSION_HOOK, PROCESS_HOOK, HERMES_PROJECT_HOOK); the tests
-write through hook_state and read back here, and pin each mirror below
-(claude_pid, process_key, process_record_from_text, hermes_env_session,
-hermes_state_from_text, hermes_project, hermes_answer, stamp_project_from_text)
-to hook_state's answer.
+sqlite3, json (only when a stamp, a process record, a Hermes record or an
+Antigravity record must be parsed) and generated.py (json, pathlib) load inside
+the calls that need them. The path, tables and keys are the ones
+memory/hook_state.py writes (DB_PATH, hook_session_state, SESSION_HOOK,
+PROCESS_HOOK, HERMES_PROJECT_HOOK, AGY_PROJECT_HOOK); the tests write through
+hook_state and read back here, and pin each mirror below (claude_pid,
+process_key, process_record_from_text, hermes_env_session,
+hermes_state_from_text, hermes_project, hermes_answer, agy_env_session,
+agy_root_env_session, agy_state_from_text, agy_project, agy_answer,
+stamp_project_from_text) to hook_state's answer.
 """
 
 import os
@@ -29,6 +31,8 @@ PROCESS_HOOK = "process"                                         # hook_state.PR
 _PROCESS_KEYS = ("current", "pending")                           # hook_state._PROCESS_KEYS
 HERMES_PROJECT_HOOK = "hermes_project"                           # hook_state.HERMES_PROJECT_HOOK
 HERMES_FOLLOW_HOPS = 5                                           # hook_state.HERMES_FOLLOW_HOPS
+AGY_PROJECT_HOOK = "agy_project"                                 # hook_state.AGY_PROJECT_HOOK
+SESSION_FOLLOW_HOPS = HERMES_FOLLOW_HOPS                         # hook_state.SESSION_FOLLOW_HOPS
 _SESSION_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 _DIGITS = frozenset("0123456789")
 
@@ -139,10 +143,18 @@ def hermes_state_from_text(text):
     return ("follow", parent) if parent else None
 
 
-def _hermes_text(conn, sid):
+def _session_text(conn, sid, hook: str):
     row = conn.execute("SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
-                       (sid, HERMES_PROJECT_HOOK)).fetchone()
+                       (sid, hook)).fetchone()
     return row[0] if row else None
+
+
+def _hermes_text(conn, sid):
+    return _session_text(conn, sid, HERMES_PROJECT_HOOK)
+
+
+def _agy_text(conn, sid):
+    return _session_text(conn, sid, AGY_PROJECT_HOOK)
 
 
 def is_hermes_session(session_id) -> bool:
@@ -167,15 +179,13 @@ def is_hermes_session(session_id) -> bool:
         return False
 
 
-def _hermes_chain(conn, sid):
-    """hook_state._hermes_chain: ("ok", name or ""), ("none", the session in
-    the chain with no row), or ("unreadable", "")."""
+def _session_chain(conn, sid, hook: str):
     seen = set()
-    for _ in range(HERMES_FOLLOW_HOPS + 1):
+    for _ in range(SESSION_FOLLOW_HOPS + 1):
         if sid in seen:
             return "unreadable", ""
         seen.add(sid)
-        text = _hermes_text(conn, sid)
+        text = _session_text(conn, sid, hook)
         if text is None:
             return "none", sid
         parsed = hermes_state_from_text(text)
@@ -186,6 +196,19 @@ def _hermes_chain(conn, sid):
             return "ok", value
         sid = value
     return "unreadable", ""
+
+
+def _hermes_chain(conn, sid):
+    """hook_state._hermes_chain: ("ok", name or ""), ("none", the session in
+    the chain with no row), or ("unreadable", "")."""
+    return _session_chain(conn, sid, HERMES_PROJECT_HOOK)
+
+
+def _agy_chain(conn, sid):
+    """Follow Antigravity session `sid`'s agy_project record through `follow`
+    links: ("ok", name or ""), ("none", the session in the chain with no row),
+    or ("unreadable", "")."""
+    return _session_chain(conn, sid, AGY_PROJECT_HOOK)
 
 
 def stamp_project_from_text(text):
@@ -202,7 +225,7 @@ def stamp_project_from_text(text):
     return project if isinstance(project, str) and project else ""
 
 
-def _hermes_read(session_id, stamp_fallback: bool):
+def _session_read(hook: str, session_id, stamp_fallback: bool):
     try:
         sid = clean_session(session_id or "")
         if not sid:
@@ -212,7 +235,7 @@ def _hermes_read(session_id, stamp_fallback: bool):
         import sqlite3
         conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
         try:
-            status, value = _hermes_chain(conn, sid)
+            status, value = _session_chain(conn, sid, hook)
             if status != "none":
                 return status, value
             if not stamp_fallback:
@@ -233,7 +256,7 @@ def hermes_project(session_id):
     ("none", "") when the session or a parent it follows has no row;
     ("unreadable", "") with no hooks.db, a row of neither shape, a loop, a sixth
     link or any error. Never raises."""
-    return _hermes_read(session_id, stamp_fallback=False)
+    return _session_read(HERMES_PROJECT_HOOK, session_id, stamp_fallback=False)
 
 
 def hermes_answer(session_id):
@@ -242,7 +265,69 @@ def hermes_answer(session_id):
     ("stamp", name or ""); no record and no stamp ("none", ""); ("unreadable",
     "") as hermes_project. What the relay and the agent guard decide a Hermes
     session's project from. Never raises."""
-    return _hermes_read(session_id, stamp_fallback=True)
+    return _session_read(HERMES_PROJECT_HOOK, session_id, stamp_fallback=True)
+
+
+def agy_env_session():
+    """hook_state.agy_session_id without re: ANTIGRAVITY_CONVERSATION_ID
+    stripped and spelt the hooks' way, None when it is unset or empty, and None
+    whenever CLAUDE_PID, CLAUDE_CODE_SESSION_ID or HERMES_SESSION_ID is set
+    (a Claude Code or Hermes process)."""
+    if (os.environ.get("CLAUDE_PID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+            or os.environ.get("HERMES_SESSION_ID")):
+        return None
+    return clean_session((os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip()) or None
+
+
+def agy_root_env_session():
+    """hook_state.agy_root_session_id without re: ANTIGRAVITY_ROOT_CONVERSATION_ID
+    stripped and spelt the hooks' way, None when agy_env_session() is None or
+    the root variable is unset or empty."""
+    if agy_env_session() is None:
+        return None
+    return clean_session((os.environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") or "").strip()) or None
+
+
+def agy_state_from_text(text):
+    """hook_state.agy_state_from_text: ("project", name), ("follow", parent id
+    spelt the hooks' way), or None for a row of neither shape."""
+    return hermes_state_from_text(text)
+
+
+def is_agy_session(session_id) -> bool:
+    """The resolver's rule for a given session id (SIMP-D1-341): True when this
+    process is an Antigravity one (agy_env_session) or hooks.db holds an
+    agy_project row for `session_id`, whatever its content. Read-only; False
+    with no hooks.db or on any error. Never raises."""
+    try:
+        if agy_env_session() is not None:
+            return True
+        sid = clean_session(session_id or "")
+        if not sid or not os.path.isfile(HOOKS_DB):
+            return False
+        import sqlite3
+        conn = sqlite3.connect(sqlite_uri(os.path.realpath(HOOKS_DB)), uri=True)  # db-real-path
+        try:
+            return _agy_text(conn, sid) is not None
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
+def agy_project(session_id):
+    """hook_state.read_agy_project, read-only: ("ok", name or ""), a `follow`
+    row answered by its parent's record up to SESSION_FOLLOW_HOPS links;
+    ("none", ""); or ("unreadable", ""). Never raises."""
+    return _session_read(AGY_PROJECT_HOOK, session_id, stamp_fallback=False)
+
+
+def agy_answer(session_id):
+    """hook_state.read_agy_answer, read-only: the record's ("ok", name or "");
+    with no record, the SessionStart stamp of the session that lacks one
+    ("stamp", name or ""); no record and no stamp ("none", ""); ("unreadable",
+    "") as agy_project. Never raises."""
+    return _session_read(AGY_PROJECT_HOOK, session_id, stamp_fallback=True)
 
 
 def sqlite_uri(path: str) -> str:

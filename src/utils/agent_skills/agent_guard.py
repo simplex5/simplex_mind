@@ -283,9 +283,10 @@ def session_project(session_id: str):
     stamp that names none (branch mode); with no stamp, SIMPLEX_PROJECT, then the
     `active_project` setting, each only when registered (as the relay falls back).
     Raises when hooks.db exists but cannot be read: main() degrades, failing open.
-    A Hermes session (fastcheck.is_hermes_session, SIMP-D1-260) answers from
-    fastcheck.hermes_answer: its own record (a `follow` row: its parent's), and
-    only with no record its stamp (memory SIMP-M-D1-298); the registered
+    A Hermes session (fastcheck.is_hermes_session, SIMP-D1-260) or Antigravity
+    session (fastcheck.is_agy_session, SIMP-D1-341) answers from its own record
+    (a `follow` row: its parent's), and only with no record its stamp (or root
+    conversation for an Antigravity subagent with neither yet); the registered
     project named, else None; never SIMPLEX_PROJECT or the setting. A record
     that cannot be read raises."""
     if fastcheck.is_hermes_session(session_id):
@@ -294,6 +295,18 @@ def session_project(session_id: str):
         status, name = fastcheck.hermes_answer(session_id)
         if status == "unreadable":
             raise RuntimeError("this Hermes session's project record cannot be read")
+        return name if project_resolver.is_valid_project_name(name) else None
+    if fastcheck.is_agy_session(session_id):
+        if not os.path.isfile(fastcheck.HOOKS_DB):
+            return None
+        status, name = fastcheck.agy_answer(session_id)
+        if status == "none":
+            sid = fastcheck.clean_session(session_id or "")
+            root = fastcheck.agy_root_env_session()
+            if sid and root and root != sid:
+                status, name = fastcheck.agy_answer(root)
+        if status == "unreadable":
+            raise RuntimeError("this Antigravity session's project record cannot be read")
         return name if project_resolver.is_valid_project_name(name) else None
     stamp = fastcheck.stamp_state(session_id)
     if stamp is not None:

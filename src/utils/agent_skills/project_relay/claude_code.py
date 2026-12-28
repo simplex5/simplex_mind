@@ -129,6 +129,11 @@ def setting_possible(session_id: str) -> bool:
             return False            # no hooks.db, no record, no stamp: the session has no project
         status, project = fastcheck.hermes_answer(session_id)
         return status == "unreadable" or bool(project)
+    if fastcheck.is_agy_session(session_id):
+        if not os.path.isfile(fastcheck.HOOKS_DB):
+            return False            # no hooks.db, no record, no stamp: the session has no project
+        status, project = _agy_answer_with_root(session_id)
+        return status == "unreadable" or bool(project)
     try:
         stamp = fastcheck.stamp_state(session_id)
     except Exception:
@@ -174,6 +179,35 @@ def _hermes_project(session_id: str):
     return _registered(project_resolver, name)
 
 
+def _agy_answer_with_root(session_id: str):
+    """fastcheck.agy_answer(session_id), falling back to the root conversation
+    when the session itself has neither an agy_project row nor a stamp."""
+    status, name = fastcheck.agy_answer(session_id)
+    if status == "none":
+        sid = fastcheck.clean_session(session_id or "")
+        root = fastcheck.agy_root_env_session()
+        if sid and root and root != sid:
+            status, name = fastcheck.agy_answer(root)
+    return status, name
+
+
+def _agy_project(session_id: str):
+    """An Antigravity session's project (fastcheck.agy_answer, SIMP-D1-341):
+    the registered project its record names, or with no record its SessionStart
+    stamp (or, for a subagent with neither yet, its root conversation's
+    answer); None for no hooks.db, none, an empty record or an unregistered
+    name; raises for a record that cannot be read."""
+    if not os.path.isfile(fastcheck.HOOKS_DB):
+        return None
+    status, name = _agy_answer_with_root(session_id)
+    if status == "unreadable":
+        raise RuntimeError("this Antigravity session's project record cannot be read")
+    if not name:
+        return None
+    import project_resolver
+    return _registered(project_resolver, name)
+
+
 def setting_project(session_id: str, event: str = None, source: str = ""):
     """The active project when the setting (or, after a /clear, the tab's
     process record) chose it, else None: branch mode and no project are inert.
@@ -199,13 +233,16 @@ def setting_project(session_id: str, event: str = None, source: str = ""):
     degraded marker, never a silent run of the live setting's project and never
     a silent drop. The resolver is not pinned to the session: its own stamp
     read (cached, and fail-open to "no stamp") would be a second read.
-    A Hermes session (SIMP-D1-260) answers on every event from its own
-    record (a `follow` row: its parent's), and only with no record from its
-    stamp (memory SIMP-M-D1-298): the registered project named, else None;
-    never SIMPLEX_PROJECT or the setting. A record that cannot be read
-    raises, as an unreadable stamp does."""
+    A Hermes session (SIMP-D1-260) or Antigravity session (SIMP-D1-341) answers
+    on every event from its own record (a `follow` row: its parent's), and only
+    with no record from its stamp (or root conversation for an Antigravity
+    subagent): the registered project named, else None; never SIMPLEX_PROJECT
+    or the setting. A record that cannot be read raises, as an unreadable stamp
+    does."""
     if fastcheck.is_hermes_session(session_id):
         return _hermes_project(session_id)
+    if fastcheck.is_agy_session(session_id):
+        return _agy_project(session_id)
     stamp = fastcheck.stamp_state(session_id)
     if stamp == "":
         return None                 # a branch-mode session: its stamp names no project
