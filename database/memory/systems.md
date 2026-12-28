@@ -695,7 +695,9 @@ Fast mode is being retired (SIMP-D2-208). Since 2026-11-30 (SIMP-D2-228, 229, 23
 `quick (you typed it)` line, the careful line reads 'an agent builds it, reviewed from size M up, with a checklist
 when you would see the change', a raise to Careful shows in the mode line from the reply that announces it, and
 two things come before a reply's answer: **Latest:** in a session's first reply (also after `/clear`) and the
-misread line after a pushback.
+misread line after a pushback. Since 2026-12-27 (SIMP-D2-312) the footer also always includes
+`project: <active project> / none (brain)` right above `status:` so desktop access without a statusline sees
+the active project.
 
 **Mode marker and doctor hooks (SIMP-D2-207, 2026-11-16):** three terminal markers for the modes.
 The protocol gate reads the start of the message's first line: a mode word (not in capitals, so a
