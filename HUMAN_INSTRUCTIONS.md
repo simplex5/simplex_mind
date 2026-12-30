@@ -1,3 +1,5 @@
+all you need to do is open your CLI of choice copy the repo URL and tell it to clone it and initialize it. that's it don't get overwhelmed with all the shit below. 
+
 # Getting Started (for humans)
 
 **simplex_mind is a brain repo for AI coding agents** — it gives them persistent memory,
