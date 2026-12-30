@@ -19,11 +19,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "statusline.sh"
 
 
-def _bash():
+def _bash(*, is_windows: bool | None = None):
     """Git Bash on Windows (bin/bash.exe or usr/bin/bash.exe beside git —
     `bash` on PATH can be the WSL launcher, which cannot read a Windows
     checkout); plain `bash` elsewhere."""
-    if os.name != "nt":
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    if not is_windows:
         return shutil.which("bash")
     given = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
     if given and Path(given).is_file():
@@ -529,7 +531,6 @@ def test_statusline_bash_finds_git_bash_for_mingw64_and_cmd_layouts(tmp_path, mo
     bash_exe.parent.mkdir(parents=True)
     bash_exe.write_text("", encoding="utf-8")
 
-    monkeypatch.setattr(os, "name", "nt")
     monkeypatch.delenv("CLAUDE_CODE_GIT_BASH_PATH", raising=False)
 
     for rel in (("cmd", "git.exe"), ("mingw64", "bin", "git.exe")):
@@ -537,4 +538,4 @@ def test_statusline_bash_finds_git_bash_for_mingw64_and_cmd_layouts(tmp_path, mo
         git_exe.parent.mkdir(parents=True, exist_ok=True)
         git_exe.write_text("", encoding="utf-8")
         monkeypatch.setattr(shutil, "which", lambda name, g=str(git_exe): g if name == "git" else None)
-        assert _bash() == str(bash_exe)
+        assert _bash(is_windows=True) == str(bash_exe)
