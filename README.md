@@ -92,7 +92,7 @@ touches the brain.
 
 | Agent | Instruction file | Hooks & subagents |
 |---|---|---|
-| Antigravity CLI (`agy`) | `AGENTS.md` + `.agents/rules/agents-overflow-*.md` | all 14 hooks via `.agents/hooks.json` (`antigravity_hooks.py`); skills via `.agents/skills.json`; subagents synced to `.agents/agents/` (`simplex agents sync`) |
+| Antigravity CLI (`agy`) | `AGENTS.md` + `.agents/rules/agents-overflow-*.md` | all 15 hooks via `.agents/hooks.json` (`antigravity_hooks.py`); skills via `.agents/skills.json`; subagents synced to `.agents/agents/` with exact model pinning via `.agents/model_map.json` (`simplex agents sync`); optional read-only `trinity` sparring runner (`simplex trinity`) |
 | Claude Code (`claude`) | `CLAUDE.md` | all hooks via `.claude/settings.json`; subagents in `.claude/agents/` |
 | Hermes Agent (`hermes`) | `AGENTS.md` | auto-wired by `scripts/bootstrap.sh` when initialized from Hermes or with `--hermes` (or standalone `scripts/hermes_setup.py --apply`, see [docs/hermes-setup.md](docs/hermes-setup.md)): hooks in `~/.hermes/config.yaml` (`hermes_bridge/`), skills in `.hermes/skills/`, subagents synced to `.hermes/agents/` (`simplex agents sync`), TUI statusline widget `tui_widgets/simplex.mjs` |
 | Codex, Cursor, Windsurf, Copilot Workspace | `AGENTS.md` | none: the agent runs the `simplex` tools itself |
@@ -101,7 +101,9 @@ touches the brain.
 
 Every task runs in one mode. **Quick is the default.** You change it by starting a message
 with the word and a colon (`careful: fix the login`); the footer of every reply names the mode
-in use.
+in use and the active `project:`. In Quick mode, a same-check circuit breaker (`quick_loop_guard`)
+stops code edits and repeated check runs after 3 consecutive failures of the same check in one turn
+and asks how to proceed (`debug:`, `careful:`, or a new direction).
 
 | | Quick (default) | Careful | Debug | Talk |
 |---|---|---|---|---|
@@ -134,8 +136,10 @@ files that are not its own scratch. `AGENTS.md` (and `CLAUDE.md`), section Modes
   distiller candidate) is filed by likeness. `simplex memory explain "<prompt>"`
   replays a decision, `simplex memory miss` logs a memory that should have been shown, and
   `simplex memory battery` / `simplex memory eval` compare recall settings on copies of the
-  database (`memory eval judge` spends money).
-- **Conversation history**: every Antigravity CLI (`~/.gemini/antigravity-cli/brain/`),
+  database (`memory eval judge` spends money). Type `memory audit on` / `memory audit off` (or
+  `simplex memory audit`) to toggle live per-session recall diagnosis and track reviewed entries
+  (`simplex memory set-importance` adjusts importance in place).
+- **Conversation history**: every Antigravity 2.0/CLI/IDE (`~/.gemini/antigravity{,-cli,-ide}/brain/`),
   Claude Code (`~/.claude/projects/`), and Hermes Agent (`~/.hermes/state.db` via
   `hermes_ingest.py`) transcript stored whole, with compact tool-call rows and token usage,
   ingested by a Stop/session-end hook and a 5-minute scheduled job; search, session outlines and
@@ -143,19 +147,26 @@ files that are not its own scratch. `AGENTS.md` (and `CLAUDE.md`), section Modes
 - **Session digest**: at session start the agent gets the newest tickets, what waits on you,
   open findings, recent decisions, recent commits, a `RESUME:` line from the newest hand-over
   note, and the active project's ref file. Sized to stay within CLI hook output caps (e.g.
-  10,000 characters); `simplex digest` prints all of it.
+  10,000 characters; on Antigravity CLI root `SessionStart`, ref files `<= 46,080` UTF-8 bytes
+  and `<= 800` lines are injected inline as a separate first step for prefix caching); `simplex digest`
+  prints all of it.
 - **Project layer**: `simplex project add` registers a project, `simplex project use <name>`
   switches to it and generates its agents (for `.agents/agents/`, `.claude/agents/`, and
   `.hermes/agents/`), skills (`.claude/skills/` and `.hermes/skills/`), and MCP servers from its
-  `simplex.yaml`. Outside Claude Code and Hermes, tools follow a project switch at once; Claude
-  Code tabs keep their own project across `/clear`; Hermes sessions keep their own project in
-  `hooks.db` and a switch inside one moves only that session. Projects can keep their databases in
-  their own git repo (`commit_db: true`, `simplex project db setup|pull|status`).
+  `simplex.yaml`. Antigravity CLI and Hermes sessions each keep their own project in `hooks.db`
+  (`agy_project` / `hermes_project`), switch live via `simplex project use <name>` / `--clear`
+  without touching `database/config.json` or other tabs, and Antigravity tabs persist their active
+  project across `/clear` and `/resume` (`agy_tab`). Claude Code tabs keep their own project across
+  `/clear`; hookless CLIs follow `database/config.json` at once. Projects can keep their databases
+  in their own git repo (`commit_db: true`, `simplex project db setup|pull|status`).
 - **Delegated work** (Careful mode): tickets sized S, M or L pick the implementer and reviewer
   variants; briefs, reports and diffs are files in `<repo>/.work/<TICKET-ID>/`;
   `simplex review-package` writes the diff for a review; `simplex agents sync` keeps Antigravity
-  `.agents/agents/`, `.agents/rules/agents-overflow-*.md`, and Hermes `.hermes/agents/` in sync;
-  `simplex agents` lists every launch.
+  `.agents/agents/` (with exact model pinning via `.agents/model_map.json`),
+  `.agents/rules/agents-overflow-*.md`, and Hermes `.hermes/agents/` in sync;
+  `simplex agents` lists every launch. On Antigravity CLI, `simplex trinity` runs an optional
+  read-only sparring partner (`Claude Opus 5.5 (High)`, `.agents/custom/trinity.md`) for multi-turn
+  design discussions.
 - **Checklists** (Careful mode): `simplex checklist new` scaffolds a manual-test checklist, the
   agent runs every step it can and puts its marks in the dashboard runner
   (`simplex checklist marks`), you do the rest, `simplex checklist complete` closes the round.
@@ -182,10 +193,13 @@ files that are not its own scratch. `AGENTS.md` (and `CLAUDE.md`), section Modes
 - **Bench and distiller** (manual, they spend money): `simplex bench` benchmarks a subagent
   definition at chosen model and effort settings in throwaway sandboxes; `simplex distill`
   summarises quiet sessions and queues memory candidates that only you approve.
-- **File sweep**: `simplex files scan` finds files no hook, command, scheduled script, import or
-  doc link uses; the weekly job queues them, the session proposes them to you as a table, and a
-  file you let go moves to `simplex_archive` beside the checkout (hash-checked), never deleted.
-  `git_commit.py commit` refuses a newly added file nothing uses.
+- **File sweep, repo consistency, and file index**: `simplex files scan` finds files no hook,
+  command, scheduled script, import or doc link uses; the weekly job queues them, the session
+  proposes them to you as a table, and a file you let go moves to `simplex_archive` beside the
+  checkout (hash-checked), never deleted. `git_commit.py commit` refuses a newly added file nothing
+  uses. `docs/repo_consistency.yaml` classifies every tracked file, enforces consistency rules,
+  and tracks coupled file chains (`simplex files roles|chains|audit`), backed by the local
+  `database/file_index.db` (`simplex files sync|query|tag|summarize`).
 - **Backup and retention**: `simplex backup` snapshots the databases;
   `simplex history purge` deletes transcripts by project or age (PRIVACY.md).
 
@@ -202,17 +216,18 @@ to run by hand. See [docs/hermes-setup.md](docs/hermes-setup.md) for the Hermes 
 | PreInvocation / UserPromptSubmit | `memory/protocol_gate.py` | mode switches (`[mode: careful - you typed it]`), and demands: memory writes, ref-file reads, branch and setting drift, hand-over notes; outside Talk mode it also puts the reading step in front of the agent on every prompt (`<reading-step>`: note the reading taken, and any other reading, on the ticket before the first change) |
 | PreInvocation / UserPromptSubmit | `memory/memory_recall.py` | injects matching memories |
 | PreToolUse | `tickets/pretooluse_gate.py` | warns once when an edit starts with no ticket touched this session (`[ticket-gate: ...]`) |
+| PreToolUse | `quick_loop_guard.py` | Quick-mode same-check circuit breaker: after 3 consecutive failures of the same check in one turn (`quick_failure_threshold`), blocks further code edits/check runs while keeping reads, docs/scratch, and ticket/memory tools open |
 | PreToolUse | `push_guard.py` | refuses pushes of brain branches other than `master`/`develop`, and risky pushes in project repos |
 | PreToolUse | `pip_guard.py` | refuses package installs into the brain's venv or outside any venv |
 | PreToolUse (and PermissionRequest in Claude Code) | `rm_guard.py` | refuses destructive deletes without confirmation (and in Claude Code bypass mode, shell permission prompts) |
 | PreToolUse | `private_data_guard.py` | refuses a read, search, edit or shell command that names a project's private folder (`private_paths` in projects.yaml) |
 | PreToolUse | `rule_guard.py` | refuses a command, agent launch or checklist write a rule file in `docs/rules/` covers until that file is read whole (`[rule-guard: read <file> first]`) |
-| PreToolUse | `agent_guard.py` | refuses a subagent launch that sets its own model or effort, has no definition file, has the wrong size for its ticket, or belongs to another project; logs every launch |
+| PreToolUse | `agent_guard.py` | refuses a subagent launch that breaks model/effort pinning (on Antigravity CLI, exact `[Antigravity Model: ...]` matching is enforced in `antigravity_hooks.py`), has no definition file, has the wrong size for its ticket, or belongs to another project; enforces `.work/`-only writes for read-only report roles (also via `write_boundary_adapter.py` on Hermes); logs every launch |
 | PostToolUse | `evidence_capture.py` | records edits, test, lint and build runs, and commits; notes when the project's ref file or a rule file was read whole (what ends the protocol gate's and the rule guard's demand for it) |
 | Stop | `verification_stop.py` | `[verify-gate: ...]` when code was edited and no test passed since |
 | Stop | `conversation/conversation_ingest.py` | stores the transcript |
 | Stop | `doctor_stop.py` | the doctor line after brain work |
-| project hooks | `project_relay/` (`antigravity_hooks.py` / `claude_code.py`) | runs the active project's own hooks from its manifest; does nothing without one |
+| project hooks | `project_relay/` (`claude_code.py` / `hermes_bridge/project_relay_adapter.py`) | runs the active project's own hooks from its manifest; does nothing without one |
 
 ## Installation
 
@@ -264,12 +279,15 @@ Full agent-guided flow: [SETUP.md#add-a-project](SETUP.md#add-a-project).
    for another name). This writes the local
    `projects.yaml` entry and creates the ref file, `simplex-systems.md` and the ticket database
    in the project's folder when missing. It makes no brain branch and no commit.
-2. Fill in the ref file with the project's facts. Add a `simplex.yaml` only when the project
-   needs its own agents, skills, hooks or MCP servers (spec, section 3).
-3. Switch it on: `simplex project use <name>`, then start a fresh session (outside Claude Code and
-   Hermes, the CLI tools follow the switch immediately; in an open Claude Code tab, run
-   `! simplex project use <name>` then `/clear`; inside a Hermes session, tell Hermes to run
-   `simplex project use <name>` in its own terminal to move just that session).
+2. Fill in the ref file with the project's facts (keep it within `46,080` bytes and `800` lines,
+   checked by `simplex doctor`'s `ref file sizes`; move large maps to `docs/code-map.md`). Add a
+   `simplex.yaml` only when the project needs its own agents, skills, hooks or MCP servers (spec,
+   section 3).
+3. Switch it on: `simplex project use <name>`. Inside Antigravity CLI or Hermes, running
+   `simplex project use <name>` (or `--clear`) switches only that session right away without
+   touching `database/config.json` (and Antigravity tabs keep their project across `/clear` and
+   `/resume`). In an open Claude Code tab, run `! simplex project use <name>` then `/clear`.
+   Hookless CLIs follow `database/config.json` immediately on a fresh session.
 4. Commit the new files in the project's own repo (`project add` prints the line).
 
 An existing project on a new machine: clone its repo, then run the same `project add` with its
@@ -296,6 +314,8 @@ clone has none, which is what sends the agent into onboarding.
 | `clear_context_tokens` | context size from which the protocol gate asks for a hand-over note and `/clear` after finished work (default 500000); set by hand |
 | `archive_dir` | where the file sweep's archive goes (default: `simplex_archive/` beside the checkout; must stay outside the repo); set by hand |
 | `private_names` | a list of terms `git_commit.py commit` refuses to commit (names that must not reach the repo); set by hand |
+| `headless_backend` | preferred headless CLI backend (`auto`, `claude`, `agy`, `hermes`, `codex`) for manual spending tools (`distill`, `bench`, `memory eval judge`, `files summarize`); set by hand |
+| `quick_failure_threshold` | consecutive failures of the same check in one Quick-mode turn before `quick_loop_guard` blocks edits (default `3`); set by hand |
 
 Per-project keys in `projects.yaml`, beside `path`, `ref_file` and `ticket_prefix`:
 `checklists: false` (no checklists for that project), `commit_db: true` (its databases live in
@@ -320,17 +340,18 @@ its git repo), `private_paths:` (folders, relative to `path`, that no agent tool
 src/simplex_cli/cli.py           # the `simplex` command: a thin dispatcher over the tools
 src/utils/agent_skills/
 ├── manifest.md                  # the inventory of every tool: look it up here
-├── antigravity_hooks.py, antigravity_agents.py # Antigravity CLI hook adapter; agent & overflow-rule sync (`simplex agents sync`)
+├── antigravity_hooks.py, antigravity_agents.py, agy_trinity.py # Antigravity CLI hooks, agent/overflow sync, and read-only `trinity` sparring runner
+├── headless_llm.py              # configurable headless CLI backend for manual spending tools
 ├── hermes_agents.py             # Hermes Agent role sync (invoked by `simplex agents sync` and `scripts/hermes_roles.py`)
 ├── hermes_bridge/               # Hermes Agent hook adapters, delegation plugin (`delegation/`), and TUI widget (`tui_widgets/simplex.mjs`)
 ├── doctor.py, doctor_stop.py    # health checks; the Stop-hook doctor line
 ├── local_ci.py                  # simplex ci
-├── git_commit.py                # brain commits (refuses a new file nothing uses); merge-master (develop to master, strips testing/)
-├── file_sweep.py                # simplex files: unused-file scan, weekly queue, archive mover
+├── git_commit.py                # brain commits (unused-file and `testing/` privacy guards); merge-master (develop to master, auto-strips `testing/` conflicts)
+├── file_sweep.py, repo_consistency.py, file_index.py # `simplex files`: unused-file sweep/archive, consistency audit, and local `file_index.db`
 ├── project_resolver.py          # which project a session is on; ticket database routing
 ├── project_db_git.py            # simplex project db (commit_db projects)
 ├── project_relay/               # the project layer: manifests, generated agents and skills, the hook relay
-├── push_guard.py, pip_guard.py, rm_guard.py, agent_guard.py   # PreToolUse guards
+├── push_guard.py, pip_guard.py, rm_guard.py, agent_guard.py, quick_loop_guard.py # PreToolUse guards
 ├── private_data_guard.py, rule_guard.py                        # PreToolUse guards: private folders; unread rule files
 ├── evidence_capture.py, verification_stop.py                  # evidence and the verify-gate
 ├── checklist_new.py, checklist_marks.py, checklist_complete.py, checklist_audit.py
@@ -345,7 +366,8 @@ database/
 ├── memory.db, memory/you.db     # the brain's memory store; your working rules
 ├── memory/MEMORY.md, systems.md # curated memory; the systems inventory
 ├── conversation_history.db      # transcripts and token usage
-├── hooks.db                     # hook state, event log, evidence, agent launches (runtime)
+├── hooks.db                     # hook state, event log, evidence, agent launches, recall/audit state (runtime)
+├── file_index.db                # local per-file tracked repo index (runtime)
 └── config.json                  # local state (never committed)
 dashboard/                       # the browser dashboard
 ├── bin/                         # simplex-dashboard (the launcher), install
@@ -388,6 +410,7 @@ simplex memory search --query "..."
 simplex memory read --id SIMP-M-D1-217        # one entry with its supersede chain
 simplex memory retire SIMP-M-D1-217 --reason "..."
 simplex memory sweep --review                  # the weekly retire proposal
+simplex memory audit on|off|status             # live per-session recall audit toggle
 
 # history and cost
 simplex history search --query "..."
@@ -397,6 +420,8 @@ simplex backup
 
 # files
 simplex files scan                 # files nothing uses; files review lists the weekly queue, files resolve settles it
+simplex files audit                # check tracked-file roles, consistency rules, and file-chain couplings
+simplex files query --tag <term>   # search the local per-file index (database/file_index.db)
 
 # dashboard (after dashboard/bin/install, once)
 simplex-dashboard                  # starts the local server and opens the browser; Ctrl-C stops it

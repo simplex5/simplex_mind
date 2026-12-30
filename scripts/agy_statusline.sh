@@ -257,9 +257,11 @@ RAW_SESS_ID="$CONV_ID"
 [[ -z "$RAW_SESS_ID" ]] && RAW_SESS_ID="$SESS_ID_ALT"
 SESS_ID=${RAW_SESS_ID//[^a-zA-Z0-9_-]/}
 
-# Active project resolution (SIMP-D1-341, Option B2): per-session hooks.db only
-# (agy_project with up to 5 follow hops, else SessionStart stamp fallback).
-# Never reads database/config.json active_project or git branch.
+# Active project resolution (SIMP-D1-341, Option B2; SIMP-D1-348 agy_tab
+# fallback): per-session hooks.db only (agy_project with up to 5 follow hops,
+# else SessionStart stamp, else per-tab agy_tab pointer fallback when the new
+# conversation has no row yet). Never reads database/config.json active_project
+# or git branch.
 ACTIVE_PROJECT_NAME=""
 ACTIVE_PROJECT_PATH=""
 ACTIVE_SOURCE=""
@@ -287,10 +289,13 @@ lookup_project() {
 }
 
 _AGY_PROJ=""
-_AGY_PROJ_CACHE="$CACHE_DIR/agy-statusline-session-project-${SESS_ID:-default}"
-if [[ -n "$RAW_SESS_ID" && -f "$HOOKS_DB" ]]; then
+_AGY_PROJ_CACHE=""
+if [[ -n "$SESS_ID" ]]; then
+    _AGY_PROJ_CACHE="$CACHE_DIR/agy-statusline-session-project-${SESS_ID}"
+fi
+if [[ -f "$HOOKS_DB" ]]; then
     _agy_cache_fresh=false
-    if [[ -f "$_AGY_PROJ_CACHE" ]] \
+    if [[ -n "$_AGY_PROJ_CACHE" && -f "$_AGY_PROJ_CACHE" ]] \
         && [[ "$_AGY_PROJ_CACHE" -nt "$HOOKS_DB" ]] \
         && [[ ! -f "${HOOKS_DB}-wal" || "$_AGY_PROJ_CACHE" -nt "${HOOKS_DB}-wal" ]]; then
         _ap_mtime=$(num "$(stat -c %Y "$_AGY_PROJ_CACHE" 2>/dev/null || stat -f %m "$_AGY_PROJ_CACHE" 2>/dev/null || date -r "$_AGY_PROJ_CACHE" +%s 2>/dev/null || true)")
@@ -309,11 +314,10 @@ if [[ -n "$RAW_SESS_ID" && -f "$HOOKS_DB" ]]; then
         _raw_proj=$("$PY" -c '
 import json, re, sqlite3, sys
 from pathlib import Path
-hooks, raw_sid = sys.argv[1], sys.argv[2].strip()
+hooks, raw_sid, ws_root = sys.argv[1], sys.argv[2].strip(), sys.argv[3]
 def clean(v):
     return re.sub(r"[^A-Za-z0-9_-]", "_", str(v))[:64]
-key = clean(raw_sid)
-if not key or not Path(hooks).is_file():
+if not Path(hooks).is_file():
     sys.exit(0)
 try:
     con = sqlite3.connect(Path(hooks).resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
@@ -324,36 +328,64 @@ try:
                 (k, hook),
             ).fetchone()
             return r[0] if r else None
-        seen = set()
-        for _ in range(6):
-            if key in seen:
-                break
-            seen.add(key)
-            t = text(key, "agy_project")
-            if t is None:
-                s = text(key, "session")
-                if s is not None:
-                    d = json.loads(s)
-                    if isinstance(d, dict) and isinstance(d.get("project"), str):
-                        print(d["project"], end="")
-                break
-            d = json.loads(t)
-            if not isinstance(d, dict) or (("project" in d) == ("follow" in d)):
-                break
-            if "project" in d:
-                if isinstance(d["project"], str):
-                    print(d["project"], end="")
-                break
-            parent = d["follow"]
-            parent = clean(parent) if isinstance(parent, str) else ""
-            if not parent:
-                break
-            key = parent
+        def resolve_sid(start_key):
+            key = start_key
+            seen = set()
+            for _ in range(6):
+                if key in seen:
+                    return True, ""
+                seen.add(key)
+                t = text(key, "agy_project")
+                if t is None:
+                    s = text(key, "session")
+                    if s is not None:
+                        d = json.loads(s)
+                        if isinstance(d, dict):
+                            p = d.get("project")
+                            return True, p if isinstance(p, str) else ""
+                    return (len(seen) > 1), ""
+                d = json.loads(t)
+                if not isinstance(d, dict) or (("project" in d) == ("follow" in d)):
+                    return True, ""
+                if "project" in d:
+                    return True, d["project"] if isinstance(d["project"], str) else ""
+                parent = d["follow"]
+                parent = clean(parent) if isinstance(parent, str) else ""
+                if not parent:
+                    return True, ""
+                key = parent
+            return True, ""
+        found = False
+        proj = ""
+        key = clean(raw_sid) if raw_sid else ""
+        if key:
+            found, proj = resolve_sid(key)
+        if not found:
+            tab_key = None
+            try:
+                skills_dir = str(Path(ws_root) / "src" / "utils" / "agent_skills")
+                if (Path(skills_dir) / "memory" / "hook_state.py").is_file():
+                    if skills_dir not in sys.path:
+                        sys.path.insert(0, skills_dir)
+                    from memory.hook_state import agy_tab_key
+                    tab_key = agy_tab_key()
+            except Exception:
+                tab_key = None
+            if tab_key:
+                t_tab = text(tab_key, "agy_tab")
+                if t_tab is not None:
+                    d_tab = json.loads(t_tab)
+                    raw_last = d_tab.get("last_root") if isinstance(d_tab, dict) else None
+                    last_root = clean(raw_last.strip()) if isinstance(raw_last, str) and raw_last.strip() else ""
+                    if last_root and last_root != key:
+                        _, proj = resolve_sid(last_root)
+        if proj:
+            print(proj, end="")
     finally:
         con.close()
 except Exception:
     pass
-' "$HOOKS_DB" "$RAW_SESS_ID" 2>/dev/null || true)
+' "$HOOKS_DB" "$RAW_SESS_ID" "$WORKSPACE_ROOT" 2>/dev/null || true)
         _raw_proj=${_raw_proj//$'\r'/}
         _raw_proj=${_raw_proj//$'\n'/}
         if [[ "$_raw_proj" =~ $_SLUG_RE ]]; then
@@ -361,9 +393,11 @@ except Exception:
         else
             _AGY_PROJ=""
         fi
-        printf '%s' "$_AGY_PROJ" > "$_AGY_PROJ_CACHE" 2>/dev/null || true
+        if [[ -n "$_AGY_PROJ_CACHE" ]]; then
+            printf '%s' "$_AGY_PROJ" > "$_AGY_PROJ_CACHE" 2>/dev/null || true
+        fi
     fi
-else
+elif [[ -n "$_AGY_PROJ_CACHE" ]]; then
     printf '' > "$_AGY_PROJ_CACHE" 2>/dev/null || true
 fi
 

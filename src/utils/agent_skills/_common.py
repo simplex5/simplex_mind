@@ -91,12 +91,22 @@ CLAUDE_FOLDER_MAX_CHARS = 200
 # Shared by the session digest and the project hook relay (SIMP-D2-177).
 HOOK_TEXT_LIMIT = 10_000
 HOOK_TEXT_BUDGET = 9_500
+# Antigravity CLI root SessionStart per-step injectSteps cap (SIMP-D1-348 /
+# SIMP-D1-343): live probes measured ~48.9 KB UTF-8 per systemMessage step;
+# 46,080 UTF-8 bytes matches read_file and doctor.check_ref_file_size with
+# headroom so static AGENTS.md.ref can be injected intact as Step 1.
+AGY_REF_INLINE_MAX_BYTES = 46_080
 
 
 def hook_text_len(text: str) -> int:
     """Length as Claude Code measures it: JavaScript string length, in UTF-16
     code units (a character outside the BMP, e.g. an emoji, counts 2)."""
     return len(text.encode("utf-16-le")) // 2
+
+
+def utf8_byte_len(text: str) -> int:
+    """Length in UTF-8 bytes (how Antigravity CLI caps injectSteps messages)."""
+    return len(text.encode("utf-8"))
 
 
 def claude_project_folder(path) -> Optional[str]:

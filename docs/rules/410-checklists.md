@@ -58,8 +58,11 @@ The ticket tool enforces them (closure guard rule 2, rule 220).
 - Nothing sits flat in `testing/`. `NN-` is the next free two-digit number in the day folder. Screenshots
   go in `testing/<date>/completed/evidence/` (git-ignored).
 - `testing/` is committed on `develop` only: `git_commit.py merge-master` strips it from every master
-  merge, and `push_guard.py` refuses to push a master that carries it. `git_commit.py commit` stages
-  `testing/` only on `develop`; elsewhere it prints a Skipping line, and `--paths testing/...` forces it.
+  merge (auto-resolving develop-only `testing/` modify/delete conflicts), and `push_guard.py` refuses
+  to push a master that carries it. `git_commit.py commit` stages `testing/` only on `develop`
+  (elsewhere it prints a Skipping line, and `--paths testing/...` forces it) and checks newly added
+  lines under `testing/` so local `projects.yaml` project names and local home/checkout paths do not
+  leak (`~/...` and `<user>`/`<host>` placeholders pass).
 - A project's own `testing/` folder follows the same rule; its ref file may add more.
 
 ## Checklist Authoring Protocol (MANDATORY)
