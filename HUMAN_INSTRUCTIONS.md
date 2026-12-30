@@ -167,58 +167,38 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
 
 ## What happens from here
 
-- **Start every session in `simplex_mind`**, not in your project folder. The agent reads the
-  session digest, works out which project is active, and loads that project's instructions.
-- **Which project is active:** the local `active_project` setting when one is set, otherwise
-  the git branch in `simplex_mind` (branch mode). `simplex project use <name>` writes the setting
-  and generates the project's agents, skills and MCP servers from its manifest, beside those of
-  projects generated before (it refuses a project whose old brain branch still carries more than its
-  systems.md section). Each session uses only its own project's agents and skills: the others are
-  listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only; it, or
-  `simplex project use <other>`, is all leaving a project needs. `simplex project clean <name>` (or `--all`) removes
-  generated files, only right before a `git checkout` of a brain branch and on your word; it refuses while a session
-  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. Inside Antigravity CLI and Hermes, each session keeps its own project in `database/hooks.db` (`agy_project` / `hermes_project`): running `simplex project use <name>` (or `--clear`) switches only that session right away without touching `database/config.json` or other tabs, and Antigravity tabs persist their active project across `/clear` and `/resume` (`agy_tab`). In Claude Code, a tab keeps its project across `/clear` (run `! simplex project use <name>` inside it, then `/clear`). Hookless CLIs follow `database/config.json` immediately on a fresh session. In branch mode, `git checkout <branch>` switches projects as before; the way back to
-  it is `simplex project use --clear`, then on your word `simplex project clean --all`, then `git checkout <branch>`.
-  `simplex project list` shows the setting and the registered projects with the active one
-  starred. On `master` or `develop` with no setting, no project is active; a freshly
-  initialized machine works on `develop` (`bootstrap.sh` switches the clone there).
-- **To add another project**, see [Adding a Project](README.md#adding-a-project) — one brain
-  serves all of them.
-- **To snapshot your data** (memories, tickets, conversation history): `simplex backup`
-  copies every persistent database to a timestamped folder under `database/backups/`
-  (hooks.db is excluded — regenerable runtime state that self-prunes at 90 days).
-  (The JSON queues under `database/memory/` — the distiller and sweep queues — are not
-  included; copy them by hand if you want them.)
-- **Every task runs in one of four modes.** Quick is the default: the agent builds it, you try
-  it, and your word in chat closes the ticket (if the same test/lint/build check fails 3 times in a
-  row in one turn, `quick_loop_guard` pauses code edits and asks how you want to proceed). Start a
-  message with `careful:`, `debug:` or `talk:` (the word, then a colon) to change mode; the footer
-  of every reply names the mode in use and the active `project:`. `AGENTS.md` (and `CLAUDE.md`),
-  section Modes, has the rules.
-- **In careful mode, when the agent changes something you use** (a command, the digest, a report), it hands
-  you a checklist under `testing/<date>/` with `[ ]` boxes, exact commands and expected
-  output. The agent runs the steps it can first; you do the rest, mark the boxes, paste what you saw, and send it back as
-  `<name>_reviewed.md`. The ticket cannot close until you do; the session digest lists what
-  is waiting under AWAITING YOUR CONFIRMATION with the file path.
-- **The dashboard (optional)** is a local browser page over your tickets, memory, checklists and
-  conversation history, served to this computer only. Run `dashboard/bin/install` once, then
-  `simplex-dashboard` starts it and opens the browser; Ctrl-C in that terminal stops it. Its
-  checklist runner shows the marks the agent's pass left and lets you mark your own steps there
-  instead of in the file (it writes the `<name>_reviewed.md` copy). `bootstrap.sh` does not
-  install it; [dashboard/README.md](dashboard/README.md) has the steps.
-- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (under `.agents/agents/`, `.claude/agents/`, or `.hermes/agents/`; built-in `Explore`, `Plan`, `browser`, and `image-generator` are allowed) and enforces model pinning (exact `Model` matching from `.agents/model_map.json` on Antigravity CLI). Briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done.
-- **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
-  (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
-  with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or
-  `venv/Scripts/simplex.exe doctor` (Windows).
-- **To turn old conversations into memory**: `simplex distill --limit 1` summarises one
-  finished session with a model call and queues memory *candidates*; review with
-  `simplex distill --review`, then `--approve <id>` / `--reject <id>`. Nothing is written
-  until you approve, and it never runs on its own.
-- **Old memories are retired, never deleted.** Once a week the memory sweep proposes entries
-  to retire (facts whose tickets all closed, older duplicates, stale events); your agent shows
-  you the proposal as a table and nothing is retired until you say so. `simplex memory
-  restore <ID> --reason "..."` brings any retired entry back.
+### Daily workflow
+- **Launch from `simplex_mind`**, never inside a project folder — the agent reads the digest, detects the active project, and loads its ref file.
+- **Activate the venv** in each new terminal (or call `simplex` by path):
+  - Linux/macOS: `source venv/bin/activate` (or `venv/bin/simplex <cmd>`)
+  - Windows (Git Bash): `source venv/Scripts/activate` (or `venv/Scripts/simplex.exe <cmd>`)
+- **Add more projects** any time via [Adding a Project](README.md#adding-a-project) — one brain serves all of them.
+
+### Projects & switching
+- **Check active project:** `simplex project list` (stars the active one; `develop` with no project active = brain-only).
+- **Switch or leave a project:** `simplex project use <name>` (generates that project's agents, skills, and MCP servers) or `simplex project use --clear`.
+  - **Antigravity CLI & Hermes:** each session tracks its own project in `database/hooks.db` (`agy_project` / `hermes_project`); `simplex project use <name>` switches only that session live without touching `database/config.json` or other tabs (Antigravity tabs also persist across `/clear` and `/resume` via `agy_tab`).
+  - **Claude Code:** run `! simplex project use <name>` inside the tab, then `/clear` (tabs keep their project across `/clear`).
+  - **Hookless CLIs:** follow `database/config.json` on the next fresh session.
+  - **Isolation:** each session can use only its own project's generated agents and skills; others are refused.
+- **Clean generated files** (only right before a `git checkout` of a legacy brain branch, on your word): `simplex project clean <name>` or `--all` (add `--user-confirmed "<words>"` if a session used that project within 24 h).
+
+### Work modes & QA
+- **Four modes** (reply footer always names the active mode and `project:` — full rules in `AGENTS.md` / `CLAUDE.md`, section Modes):
+  - **`Quick` (default):** agent builds directly; your word in chat closes the ticket (`quick_loop_guard` pauses code edits after 3 consecutive failures of the same check in one turn).
+  - **`careful:`** sized delegated work + independent review + manual-test checklists for user-facing changes.
+  - **`debug:`** root cause shown before any edit.
+  - **`talk:`** answers only — no edits, no tickets.
+- **Checklists (`Careful` mode):** saved under `testing/<date>/`; agent runs what it can first, you finish and return `<name>_reviewed.md` (listed under `AWAITING YOUR CONFIRMATION` in the digest until closed).
+- **Subagents:** guard hooks enforce defined roles (`.agents/agents/`, `.claude/agents/`, `.hermes/agents/`; built-in `Explore`, `Plan`, `browser`, `image-generator` allowed) and model pinning (`.agents/model_map.json` on Antigravity CLI); briefs, reports, and diffs live in gitignored `<repo>/.work/<TICKET-ID>/`.
+
+### Optional tools & upkeep
+- **Browser dashboard (optional, local-only):** covers tickets, memory, checklists (writes `<name>_reviewed.md`), and history — [dashboard/README.md](dashboard/README.md).
+  - Install once: `dashboard/bin/install` (not run by `bootstrap.sh`).
+  - Run: `simplex-dashboard` (`Ctrl-C` stops it).
+- **Backups:** `simplex backup` snapshots all persistent DBs to `database/backups/` (excludes regenerable `hooks.db` and the JSON queues under `database/memory/`).
+- **Distill old chats (manual, spends money):** `simplex distill --limit 1` → `simplex distill --review` → `--approve <id>` / `--reject <id>` (never runs automatically).
+- **Memory retirement (never deleted):** weekly sweep proposes stale/closed/duplicate entries in a table for your approval; undo anytime with `simplex memory restore <ID> --reason "..."`.
 
 ---
 
