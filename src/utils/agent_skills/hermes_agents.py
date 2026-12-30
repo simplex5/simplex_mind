@@ -93,8 +93,8 @@ _REVIEW_REPORT = (
     "that way), so saving the report is expected of you and changes nothing git tracks.",
     "Your write_file tool exists for that file alone: write no other file, with it, with `patch` or through the "
     "shell; saving the report is expected of you and, in the scratch folders (`<repo>/.work/`, which git ignores), "
-    "changes nothing git tracks. A hook refuses any write_file call of yours outside the scratch folders and does "
-    "not see a file written through the shell" + MARK + ".",
+    "changes nothing git tracks. A hook refuses any `write_file` or `patch` call of yours outside the scratch folders "
+    "and does not see a file written through the shell.",
 )
 
 # Brain role family -> (Claude Code phrase, Hermes text); each phrase must occur exactly once.
@@ -124,7 +124,7 @@ SENTENCES = {
             "nothing git tracks.",
             "Your write_file tool exists for that file alone: write no other file; saving the report is expected of "
             "you and, in the scratch folders (`<repo>/.work/`, which git ignores), changes nothing git tracks. A hook "
-            "refuses any write_file call of yours outside the scratch folders" + MARK + ".",
+            "refuses any `write_file` or `patch` call of yours outside the scratch folders.",
         ),
     ),
     "verifier": (
@@ -137,8 +137,8 @@ SENTENCES = {
             "`Write` is granted for the report file alone. A hook refuses any Write-tool call of yours outside a "
             "scratch folder (`<repo>/.work/`, which git ignores). **This is a guardrail, not a sandbox.** `Bash` and "
             "`PowerShell` can write anywhere on disk,",
-            "Use `write_file` for the report file alone. A hook refuses any write_file call of yours outside a scratch "
-            "folder (`<repo>/.work/`, which git ignores)" + MARK + ". **This is a guardrail, not a sandbox.** "
+            "Use `write_file` for the report file alone. A hook refuses any `write_file` or `patch` call of yours "
+            "outside a scratch folder (`<repo>/.work/`, which git ignores). **This is a guardrail, not a sandbox.** "
             "`terminal` can write anywhere on disk,",
         ),
         (
@@ -146,9 +146,9 @@ SENTENCES = {
             "refuses any Write-tool call of yours outside the scratch folders (`<repo>/.work/`, which git ignores; it "
             "does not see a file written through the shell, so write none that way).",
             "Your write_file tool exists for that file (and any results file your brief names under `.work/`): write no "
-            "other file with it, and write none through the shell to get round that. A hook refuses any write_file "
-            "call of yours outside the scratch folders (`<repo>/.work/`, which git ignores) and does not see a file "
-            "written through the shell" + MARK + ".",
+            "other file with it, and write none through the shell to get round that. A hook refuses any `write_file` "
+            "or `patch` call of yours outside the scratch folders (`<repo>/.work/`, which git ignores) and does not "
+            "see a file written through the shell.",
         ),
     ),
     "scribe": (

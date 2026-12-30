@@ -87,14 +87,17 @@ integration. How Hermes is wired and checked is in [hermes-setup.md](hermes-setu
 - **`rm_guard` does not run on Hermes.** Hermes's `pre_tool_call` blocks destructive patterns
   before approval prompts, and its approval flow does not stall delegated subagents the way
   Claude Code's bypass-mode `rm` prompt does (`wiring.DEVELOP_HOOKS`).
-- **Subagents inherit all parent tools.** Hermes gives delegated children the parent's toolset, so
-  read-only roles (`code-reviewer-*`, `rechecker`, `verifier`, `researcher`) rely on role
-  instructions rather than tool-list enforcement.
+- **Subagents inherit all parent tools.** Hermes gives delegated children the parent's toolset
+  (`.hermes/agents/*.md` omits `tools:` frontmatter). For read-only report roles (brain and
+  `<project>--*` whose canonical `.claude/agents/<role>.md` lists `Write` without `Edit`),
+  `write_boundary_adapter.py` enforces `.work/`-only `write_file` and `patch` calls via
+  `agent_guard.decide_write`; `terminal`/`execute_code` writes still rely on role instructions.
 - **Agent guard checks split between Hermes and Claude Code.** `delegate_adapter.py` enforces role
   existence, ticket sizes (`S`/`M`/`L`), `fast:` marks on prototypers, rule 420 reads, and launch
-  logging (`simplex agents`), and blocks another project's `<other>--` roles. Claude Code's
-  `agent_guard.py` Write/Skill checks and report-filename (`report*`/`summary*`...) restrictions
-  have no Hermes twin.
+  logging (`simplex agents`), and blocks another project's `<other>--` roles.
+  `write_boundary_adapter.py` enforces `.work/`-only `write_file` and `patch` calls for read-only
+  report roles (brain and `<project>--*`). `terminal`/`execute_code` writes, `Skill`, and Claude
+  Code's report-filename (`report*`/`summary*`...) restrictions have no Hermes twin.
 - **`AGENTS.md` size in context.** Hermes loads one instruction file (`AGENTS.md`) and truncates at
   `context_file_max_chars`; `scripts/hermes_setup.py --apply` sets `100000` so the full file fits
   instead of truncating silently.

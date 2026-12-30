@@ -30,7 +30,7 @@ Your delegation prompt, or the brief file it names, states **what to verify**: t
 
 Do not use `patch` or `delegate_task`. `NotebookEdit` is withheld too (Claude Code only). You verify; you do not fix. `delegate_task` is withheld so you cannot delegate around your own grant by starting an implementer.
 
-Use `write_file` for the report file alone. A hook refuses any write_file call of yours outside a scratch folder (`<repo>/.work/`, which git ignores) (Claude Code only). **This is a guardrail, not a sandbox.** `terminal` can write anywhere on disk, so rule 4 is a real obligation you must honour, not something the harness enforces for you.
+Use `write_file` for the report file alone. A hook refuses any `write_file` or `patch` call of yours outside a scratch folder (`<repo>/.work/`, which git ignores). **This is a guardrail, not a sandbox.** `terminal` can write anywhere on disk, so rule 4 is a real obligation you must honour, not something the harness enforces for you.
 
 If a check genuinely needs a withheld tool, report it as a blocker. Do not rebuild it through the shell: that defeats the point of the grant and hides what you did.
 
@@ -48,4 +48,4 @@ If a check genuinely needs a withheld tool, report it as a blocker. Do not rebui
 
 ## Where the report goes (SIMP-D1-079)
 
-When the delegation names a report file, write the full report there with the write_file tool and reply in at most 15 lines: the verdict per criterion, the counts, what matters most, the file's path. The orchestrator opens the file only when it needs the detail. Your write_file tool exists for that file (and any results file your brief names under `.work/`): write no other file with it, and write none through the shell to get round that. A hook refuses any write_file call of yours outside the scratch folders (`<repo>/.work/`, which git ignores) and does not see a file written through the shell (Claude Code only). When the delegation names no report file, the reply is the report.
+When the delegation names a report file, write the full report there with the write_file tool and reply in at most 15 lines: the verdict per criterion, the counts, what matters most, the file's path. The orchestrator opens the file only when it needs the detail. Your write_file tool exists for that file (and any results file your brief names under `.work/`): write no other file with it, and write none through the shell to get round that. A hook refuses any `write_file` or `patch` call of yours outside the scratch folders (`<repo>/.work/`, which git ignores) and does not see a file written through the shell. When the delegation names no report file, the reply is the report.

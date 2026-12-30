@@ -36,6 +36,7 @@ import importlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -352,7 +353,105 @@ def _session_chain(sid: str) -> list:
 # compaction, /branch or reset gives the user's own session a new id whose
 # state.db row has a parent.
 CHILD_PLATFORM = "subagent"
+CHILD_ROLE_HOOK = "hermes_child_role"            # hooks.db state key: a delegated child's role name
 PROJECT_RECORD_LOG = "hermes_bridge_project"   # hook_events name of the first-record writes
+# Same pattern as roles.ROLE_NAME_RE (kept here so bridge.py stays stdlib-only).
+_ROLE_NAME_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]*--)?[a-z0-9][a-z0-9_-]*$")
+# Exact prefix delegate_adapter.role_context() injects (Hermes prepends "CONTEXT:\n" in state.db).
+_ROLE_HEADER_RE = re.compile(r"^\s*(?:CONTEXT:\s*\r?\n)?\[role:\s*([^\]]+)\]")
+
+
+def extract_role_header(text):
+    """Extract and validate a leading `[role: <name>]` header (optional `CONTEXT:` prefix)."""
+    if not isinstance(text, str):
+        return None
+    match = _ROLE_HEADER_RE.match(text)
+    if not match:
+        return None
+    name = match.group(1).strip()
+    if not name or not _ROLE_NAME_RE.fullmatch(name):
+        return None
+    return name
+
+
+def _state_first_user_message(sid: str):
+    """The content of the session's first user message in Hermes's state.db, read only.
+    Returns None when there is no DB, no row, or no `messages` table. Raises on other
+    SQLite/OS errors so callers can fail open with a degraded marker."""
+    db = _hermes_state_db()
+    if not db.is_file():
+        return None
+    con = connect_db(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)
+    try:
+        row = con.execute(
+            "SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id ASC LIMIT 1",
+            (sid,),
+        ).fetchone()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e).lower():
+            return None
+        raise
+    finally:
+        con.close()
+    return row[0] if row else None
+
+
+def record_child_role(data: dict) -> None:
+    """pre_llm_call: write-once capture of a delegated child's role from its
+    leading `[role: <name>]` header (injected by delegate_adapter.role_context()).
+    Never raises and never overwrites an existing role."""
+    try:
+        raw = str(data.get("session_id") or "")
+        if not raw or session_id(data) == "unknown":
+            return
+        platform = payload_platform(data)
+        child = platform == CHILD_PLATFORM if platform else _state_source(raw) == CHILD_PLATFORM
+        if not child:
+            return
+        key = _state_session(raw)
+        existing = read_state(CHILD_ROLE_HOOK, key)
+        if existing is UNREADABLE or (isinstance(existing, str) and existing):
+            return
+        first_text = None
+        history = extra(data).get("conversation_history")
+        if isinstance(history, list):
+            for msg in history:
+                if isinstance(msg, dict) and msg.get("role") == "user":
+                    first_text = _history_text(msg.get("content"), "user")
+                    break
+        if not (first_text and first_text.strip()) and extra(data).get("is_first_turn"):
+            first_text = hermes_prompt(data)
+        role = extract_role_header(first_text)
+        if role:
+            hook_state.set_state(CHILD_ROLE_HOOK, key, role)
+    except Exception:
+        pass
+
+
+def child_role(data: dict):
+    """The delegated child's role name, or None for an unroled/default child.
+    Checks explicit `agent_type`, then cached CHILD_ROLE_HOOK, then state.db's
+    first user message (caching on hit). Raises on corrupt/unreadable state.db
+    so pre_tool_call adapters fail open with a degraded marker."""
+    for candidate in (data.get("agent_type"), extra(data).get("agent_type")):
+        if isinstance(candidate, str):
+            name = candidate.strip()
+            if name and name != CHILD_PLATFORM and _ROLE_NAME_RE.fullmatch(name):
+                return name
+    raw = str(data.get("session_id") or "")
+    if not raw or session_id(data) == "unknown":
+        return None
+    key = _state_session(raw)
+    cached = read_state(CHILD_ROLE_HOOK, key)
+    if isinstance(cached, str) and cached != CHILD_PLATFORM and _ROLE_NAME_RE.fullmatch(cached):
+        return cached
+    first_msg = _state_first_user_message(raw)
+    role = extract_role_header(first_msg)
+    if role:
+        if cached is not UNREADABLE:
+            hook_state.set_state(CHILD_ROLE_HOOK, key, role)
+        return role
+    return None
 
 
 def payload_platform(data: dict) -> str:
@@ -525,12 +624,13 @@ def hermes_worktrees(folders: list, budget: Budget = None) -> list:
     return found
 
 
-def command_cwds(data: dict, worktrees: bool = True) -> list:
+def command_cwds(data: dict, worktrees: bool = True, include_workdir: bool = True) -> list:
     """Every folder a tool call may run in, first to last, without repeats. The
     bridge cannot know a Hermes session's folder for sure (Hermes keeps its
     record in its own process), so a guard judges the call in each, most
     likely first (SIMP-D1-247: under a time budget the first ones are judged
-    before time runs out): the call's `workdir` (a leading ~ expanded); the folder remember_cwd kept
+    before time runs out): the call's `workdir` (when `include_workdir` is True;
+    a leading ~ expanded); the folder remember_cwd kept
     for the session; TERMINAL_CWD of the Hermes process (`hermes -w` and
     `terminal.cwd` point it at the folder commands start in); the folders kept
     for each ancestor (a subagent starts in its parent's folder); the state.db
@@ -539,13 +639,14 @@ def command_cwds(data: dict, worktrees: bool = True) -> list:
     worktree Hermes made for the repos of those folders (hermes_worktrees). A
     folder that cannot be read is left out. [] when none is known."""
     found = []
-    workdir = tool_input(data).get("workdir")
-    if isinstance(workdir, str) and workdir.startswith("~"):
-        try:
-            workdir = str(Path(workdir).expanduser())   # Hermes runs a ~/... workdir in $HOME/...
-        except RuntimeError:
-            pass   # an unknown ~user: left as it is, the other folders are still judged
-    found.append(workdir if isinstance(workdir, str) else None)
+    if include_workdir:
+        workdir = tool_input(data).get("workdir")
+        if isinstance(workdir, str) and workdir.startswith("~"):
+            try:
+                workdir = str(Path(workdir).expanduser())   # Hermes runs a ~/... workdir in $HOME/...
+            except RuntimeError:
+                pass   # an unknown ~user: left as it is, the other folders are still judged
+        found.append(workdir if isinstance(workdir, str) else None)
     chain = _session_chain(session_id(data))
     records = []
     for sid, _ in chain:
