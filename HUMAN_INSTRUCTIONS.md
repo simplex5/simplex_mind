@@ -5,8 +5,9 @@ ticket tracking, conversation history that survives transcript cleanup, and a co
 commit/reporting protocol. It sits **alongside** your project repos as a sibling, never inside
 them, and one brain serves all your projects.
 
-This page is the quick start. See [README.md](README.md) for what it does and how it's
-structured, and [SETUP.md](SETUP.md) for the onboarding flow your agent follows.
+This page is the quick start. Jump straight to the [Quick Cheat Sheet](#quick-cheat-sheet) once
+installed, see [README.md](README.md) for architecture and details, and [SETUP.md](SETUP.md) for the
+onboarding flow your agent follows.
 
 > ### On Windows? Read this first.
 > **Install [Git for Windows](https://gitforwindows.org/) and use Git Bash for setup and bash commands.**
@@ -164,6 +165,54 @@ python3 src/utils/agent_skills/memory/hybrid_search.py --query "test"
 
 If it reports `keyword_only (semantic backend unavailable)`, `fastembed` didn't install into the
 venv — activate the venv and re-run `pip install -r requirements.txt`.
+
+## Quick Cheat Sheet
+
+Everything below is **what you actually type to your AI** (start your AI CLI inside `simplex_mind`,
+not inside a project folder). You don't need to memorize `simplex` CLI commands — your AI runs them.
+
+### Starting & switching projects
+
+| What you want | What you type | What happens |
+|---|---|---|
+| Start a session | `cd ~/projects/simplex_mind && agy` *(or `claude` / `hermes`)* | Opens your AI with a short **Latest** briefing (project, tickets, what's waiting on you) |
+| Check active project | `what project are we on` | Shows which project this session is currently tied to |
+| Switch to a project | `switch to my-project` | Loads that project's tickets, memory, and ref file *(in Claude Code, type `/clear` right after)* |
+| Back to brain default | `change to simplex default` | Clears the project so this session works on `simplex_mind` itself |
+| Register a new project | `add a project` | Walks you through adding a project folder once |
+
+### Controlling how the AI works (4 modes)
+
+| What you want | What you type | What happens |
+|---|---|---|
+| Build it now *(default)* | `fix the login button` | **Quick mode:** builds directly; your word closes the ticket (pauses after 3 failed retries) |
+| High-stakes / reviewed work | `careful: refactor the database` | **Careful mode:** separate builder + reviewer agents, plus a manual test checklist for you |
+| Find cause before editing | `debug: why is checkout crashing` | **Debug mode:** finds and shows you the root cause before changing any file |
+| Just discuss / ask | `talk: SQLite or Postgres?` | **Talk mode:** answers only — no edits, no tickets |
+
+### Everyday work & tickets
+
+| What you want | What you type | What happens |
+|---|---|---|
+| Pick up where you left off | `continue` or `resume from the RESUME line` | Resumes the unfinished task from your last hand-over note |
+| Save a bug or idea for later | `make a ticket for <thing>` | Logs it in that project's ticket DB so it isn't forgotten |
+| See what needs your OK | `what's waiting on me?` | Lists finished fixes waiting for your confirmation |
+| Close a confirmed fix | `that works, close it` | Records your confirmation and closes the ticket |
+| Save a lasting rule | `remember that I prefer <rule>` | Saves it to memory so future sessions follow it |
+
+### Health, memory, visuals & git
+
+| What you want | What you type | What happens |
+|---|---|---|
+| Health check | `run doctor` | Checks databases, hooks, config, and repo health |
+| Back up your data | `back up the databases` | Snapshots tickets, memory, and chat history to `database/backups/` |
+| Clean up old memories | `review the memory sweep` | Shows stale/duplicate memories in a table for your yes/no (nothing is deleted) |
+| Debug memory recall | `memory audit on` *(or `off`)* | Turns live memory-recall diagnostics on/off for this session |
+| Live subagent visualizer | `office up` *(or `office down`)* | Opens/closes the local pixel-art view of running subagents |
+| Visual ticket/memory UI | `simplex-dashboard` *(in a terminal)* | Opens the optional local browser dashboard (`dashboard/bin/install` once first) |
+| Push your project code | `git push` *(in your project folder)* | **You run this yourself** — agents are blocked from pushing project repos without permission |
+
+---
 
 ## What happens from here
 
