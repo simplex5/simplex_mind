@@ -107,6 +107,12 @@ READ_TOOL = "Read"
 SHELL_TOOLS = {"Bash", "PowerShell"}
 DOC_SUFFIXES = {".md", ".txt", ".rst", ".adoc"}
 SHELL_SCOPE_MAX_CHARS = 512
+READ_COVERAGE_HOOK = "read_coverage"
+
+
+def _coverage_hook(key: str) -> str:
+    """Per-file hook_session_state name so parallel reads never overwrite each other."""
+    return f"{READ_COVERAGE_HOOK}:{hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]}"
 
 # (kind, pattern) — first match wins; keep test above build so `make test`
 # is a test run, and the doctor is a build-class check.
@@ -302,15 +308,215 @@ def _same_file(a, b) -> bool:
     return bool(a) and bool(b) and norm(a) == norm(b)
 
 
-def _whole_read(tool_input: dict) -> bool:
-    """A Read with no limit that starts at the top (no offset, or offset <= 1)."""
+def _valid_int(val):
+    """Return val if it is an int and not a bool, else None."""
+    return val if isinstance(val, int) and not isinstance(val, bool) else None
+
+
+def _whole_read(tool_input: dict, *, max_lines=None, max_bytes=None) -> bool:
+    """A Read with no limit that starts at the top (no offset, or offset <= 1),
+    and fits within optional line/byte single-read caps (kwargs or tool_input['read_cap']).
+    When no cap is set, disk is never touched (Claude Code / Hermes compatibility)."""
+    if tool_input.get("truncated"):
+        return False
     if tool_input.get("limit") is not None:
         return False
     offset = tool_input.get("offset")
     try:
-        return offset is None or int(offset) <= 1
+        if offset is not None and int(offset) > 1:
+            return False
     except (TypeError, ValueError):
         return False
+    cap = tool_input.get("read_cap") if isinstance(tool_input.get("read_cap"), dict) else {}
+    lim_lines = max_lines if max_lines is not None else cap.get("max_lines")
+    lim_bytes = max_bytes if max_bytes is not None else cap.get("max_bytes")
+    lim_lines = _valid_int(lim_lines)
+    lim_bytes = _valid_int(lim_bytes)
+    if lim_lines is not None and lim_lines <= 0:
+        lim_lines = None
+    if lim_bytes is not None and lim_bytes <= 0:
+        lim_bytes = None
+    if lim_lines is not None or lim_bytes is not None:
+        path = tool_input.get("file_path")
+        if not path:
+            return False
+        try:
+            p = Path(str(path)).expanduser()
+            if not p.is_file():
+                return False
+            raw = p.read_bytes()
+        except (OSError, ValueError):
+            return False
+        if lim_bytes is not None and len(raw) > lim_bytes:
+            return False
+        if lim_lines is not None and len(raw.splitlines()) > lim_lines:
+            return False
+    return True
+
+
+def _covers_whole_file(session_id: str, target_path, tool_input: dict, *, epoch: str = "") -> bool:
+    """Return True when this Read (or cumulative reads for this session) covers
+    the full file. Without `read_cap`, delegates directly to `_whole_read`.
+    Partial coverage is stored per file in hook_session_state inside a
+    BEGIN IMMEDIATE transaction and invalidated on size, mtime_ns, or epoch change."""
+    cap = tool_input.get("read_cap")
+    if not isinstance(cap, dict):
+        return _whole_read(tool_input)
+    try:
+        p = Path(str(target_path)).expanduser()
+        raw = p.read_bytes()
+        st = p.stat()
+    except (OSError, ValueError):
+        return False
+    total_bytes = len(raw)
+    if total_bytes == 0:
+        return True
+    lines = raw.splitlines(keepends=True)
+    total_lines = len(lines)
+    line_starts = [0]
+    pos = 0
+    for line in lines:
+        pos += len(line)
+        line_starts.append(pos)
+
+    raw_ml = _valid_int(cap.get("max_lines"))
+    raw_mb = _valid_int(cap.get("max_bytes"))
+    max_lines = raw_ml if (raw_ml is not None and raw_ml > 0) else 800
+    max_bytes = raw_mb if (raw_mb is not None and raw_mb > 0) else 46_080
+
+    start_arg = _valid_int(tool_input.get("start_line"))
+    end_arg = _valid_int(tool_input.get("end_line"))
+    bo_arg = _valid_int(tool_input.get("byte_offset"))
+
+    req_s = start_arg if (start_arg is not None and start_arg >= 1) else 1
+    req_e = min(end_arg, total_lines) if end_arg is not None else total_lines
+    req_e = min(req_e, req_s + max_lines - 1, total_lines)
+    byte_offset = bo_arg if (bo_arg is not None and bo_arg >= 0) else 0
+
+    showing = tool_input.get("showing")
+    valid_showing = None
+    if isinstance(showing, (list, tuple)) and len(showing) == 3:
+        s0, s1, s2 = _valid_int(showing[0]), _valid_int(showing[1]), _valid_int(showing[2])
+        if s0 is not None and s1 is not None and s2 is not None:
+            valid_showing = (s0, s1, s2)
+
+    showing_bytes = tool_input.get("showing_bytes")
+    valid_showing_bytes = None
+    if isinstance(showing_bytes, (list, tuple)) and len(showing_bytes) == 2:
+        b0, b1 = _valid_int(showing_bytes[0]), _valid_int(showing_bytes[1])
+        if b0 is not None and b1 is not None and 0 <= b0 < b1:
+            valid_showing_bytes = (b0, b1)
+
+    if valid_showing_bytes is None and byte_offset == 0 and valid_showing is not None:
+        show_s, show_e, _ = valid_showing
+        if 1 <= show_s <= show_e:
+            req_s = max(req_s, show_s)
+            req_e = min(req_e, show_e, total_lines)
+
+    if req_s > total_lines or req_e < req_s:
+        return False
+
+    range_start = line_starts[req_s - 1]
+    range_end = line_starts[req_e]
+    if valid_showing_bytes is not None:
+        b0, b1 = valid_showing_bytes
+        read_start = range_start + b0
+        if read_start >= range_end:
+            return False
+        read_end = min(range_end, range_start + b1, read_start + max_bytes)
+    else:
+        read_start = range_start + byte_offset
+        if read_start >= range_end:
+            return False
+        read_end = min(range_end, read_start + max_bytes)
+        if byte_offset > 0 and valid_showing is not None:
+            _, show_e, _ = valid_showing
+            if 1 <= show_e <= total_lines and line_starts[show_e] >= read_start:
+                read_end = min(read_end, line_starts[show_e])
+
+    if read_end <= read_start:
+        return False
+
+    key = os.path.normcase(str(p.resolve()))
+    cov_hook = _coverage_hook(key)
+    sid = hook_state._clean_session(session_id or "")
+    epoch_str = str(epoch or "")
+
+    con = hook_state.get_connection()
+    try:
+        con.isolation_level = None
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            if read_start == 0 and read_end >= total_bytes:
+                con.execute(
+                    "DELETE FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                    (sid, cov_hook),
+                )
+                con.execute("COMMIT")
+                return True
+
+            row = con.execute(
+                "SELECT state FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                (sid, cov_hook),
+            ).fetchone()
+            entry = None
+            if row and row[0]:
+                try:
+                    entry = json.loads(row[0])
+                except (TypeError, ValueError):
+                    entry = None
+            if (not isinstance(entry, dict)
+                    or entry.get("size") != total_bytes
+                    or entry.get("mtime_ns") != st.st_mtime_ns
+                    or entry.get("epoch", "") != epoch_str
+                    or not isinstance(entry.get("ranges"), list)):
+                ranges = []
+            else:
+                ranges = []
+                for r in entry["ranges"]:
+                    if isinstance(r, (list, tuple)) and len(r) == 2:
+                        a, b = _valid_int(r[0]), _valid_int(r[1])
+                        if a is not None and b is not None and b > a:
+                            ranges.append([a, b])
+            ranges.append([read_start, read_end])
+            ranges.sort()
+            merged = []
+            for a, b in ranges:
+                if merged and a <= merged[-1][1]:
+                    if b > merged[-1][1]:
+                        merged[-1][1] = b
+                else:
+                    merged.append([a, b])
+
+            if len(merged) == 1 and merged[0][0] == 0 and merged[0][1] >= total_bytes:
+                con.execute(
+                    "DELETE FROM hook_session_state WHERE session_id = ? AND hook = ?",
+                    (sid, cov_hook),
+                )
+                con.execute("COMMIT")
+                return True
+
+            payload = json.dumps({
+                "size": total_bytes,
+                "mtime_ns": st.st_mtime_ns,
+                "epoch": epoch_str,
+                "ranges": merged,
+            })
+            con.execute(
+                "INSERT INTO hook_session_state (session_id, hook, state, updated_at) "
+                "VALUES (?, ?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(session_id, hook) DO UPDATE SET state = excluded.state, "
+                "updated_at = CURRENT_TIMESTAMP",
+                (sid, cov_hook, payload),
+            )
+            con.execute("COMMIT")
+            return False
+        except Exception:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            raise
+    finally:
+        con.close()
 
 
 def _ref_read(session_id: str, tool_input: dict, done) -> int:
@@ -321,8 +527,17 @@ def _ref_read(session_id: str, tool_input: dict, done) -> int:
         state = hook_state.get_state(hook_state.REF_FILE_HOOK, session_id)
         if not isinstance(state, dict) or state.get("mode") != "read" or state.get("read_at"):
             return 0
-        if not (_same_file(tool_input.get("file_path"), state.get("path")) and _whole_read(tool_input)):
+        if not _same_file(tool_input.get("file_path"), state.get("path")):
             return done("skipped", "read-not-ref-file")
+        try:
+            from . import rule_guard
+        except ImportError:
+            import rule_guard
+        latest_start = rule_guard._latest_session_start(hook_state, session_id)
+        switched_at = str(state.get("switched_at") or "")
+        epoch = f"{latest_start or ''}|{switched_at}"
+        if not _covers_whole_file(session_id, state.get("path"), tool_input, epoch=epoch):
+            return done("skipped", "read-partial-ref-file")
         state["read_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
         if not hook_state.set_state(hook_state.REF_FILE_HOOK, session_id, state):
             return done("degraded", "ref-file read not recorded: hooks.db write failed")
@@ -341,11 +556,14 @@ def _rule_read(session_id: str, tool_input: dict, done) -> int:
         except ImportError:
             import rule_guard
         path = tool_input.get("file_path")
-        if not path or not _whole_read(tool_input):
+        if not path:
             return 0
         root = Path(rule_guard._REPO_ROOT)
         rule = next((r for r in rule_guard.RULES if _same_file(path, root / r["file"])), None)
         if rule is None:
+            return 0
+        epoch = str(rule_guard._latest_session_start(hook_state, session_id) or "")
+        if not _covers_whole_file(session_id, root / rule["file"], tool_input, epoch=epoch):
             return 0
         # One row per rule file, written without reading first: two reads whose hooks
         # run at once both stand (fix round 1).
@@ -379,6 +597,9 @@ def main() -> int:
             # tells it apart. Its Read puts nothing in the main agent's context.
             if data.get("agent_type"):
                 return 0
+            resp = data.get("tool_response")
+            if isinstance(resp, dict) and (resp.get("is_error") or resp.get("error")):
+                return _done("skipped", "read-error")
             _rule_read(session_id, tool_input, _done)
             return _ref_read(session_id, tool_input, _done)
         if tool in EDIT_TOOLS:

@@ -677,11 +677,17 @@ _REF_TEMPLATE = """\
 Facts every agent needs about this project. simplex_mind reads this file at session start when the project is
 active (`simplex project use {name}`).
 
+Keep this file lean: under 46,080 bytes and 800 lines (Antigravity single-read cap; target <= 20-30 KB).
+Move large file trees, inventories, and component maps into `docs/code-map.md` and link them here.
+
 ## Project
 - Path: {path}
 - Ticket prefix: {prefix}
 - What it is:
 - Tech stack:
+
+## Code map
+- Detailed file/component inventory: `docs/code-map.md` (create when this file approaches 20-30 KB).
 
 ## Git
 - Working branch: {branch}

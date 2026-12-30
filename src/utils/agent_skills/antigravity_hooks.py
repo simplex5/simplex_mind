@@ -36,6 +36,14 @@ BUILTIN_DEFAULT_MODELS: Dict[str, str] = {"browser": "flash"}
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 TRANSCRIPT_MAX_OUTPUT_CHARS = 16_000
 RESULT_PREAMBLE_MAX_CHARS = 1024
+AGY_READ_MAX_LINES = 800
+AGY_READ_MAX_BYTES = 46_080
+_READ_PREAMBLE_MAX_CHARS = 300
+_READ_PREAMBLE_MAX_LINES = 5
+_SHOWING_LINES_RE = re.compile(r"^Showing lines (\d+)-(\d+) of (\d+)\s*$")
+_PARTIAL_READ_RE = re.compile(
+    r"^Partial read \(lines (\d+)-(\d+) of (\d+)\)\.\s+Showing bytes (\d+)-(\d+) of (\d+)"
+)
 
 
 def default_output(event: str) -> Dict[str, Any]:
@@ -533,6 +541,97 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
     return {"decision": "allow"}
 
 
+def _valid_int(val: Any) -> Optional[int]:
+    return val if isinstance(val, int) and not isinstance(val, bool) else None
+
+
+def _parse_read_header(result: Any) -> Tuple[Optional[List[int]], Optional[List[int]]]:
+    """Parse `Showing lines <start>-<end> of <total>` or Antigravity's live
+    `Partial read (lines <start>-<end> of <total>). Showing bytes <b0>-<b1> of <total>`
+    preamble from a read_file result. Checks only the first few lines / <= 300 chars,
+    skipping optional blank / `Created At:` / `Completed At:` lines, and stops at the
+    first other line so file body content can never spoof the header."""
+    text = ""
+    if isinstance(result, str):
+        text = result
+    elif isinstance(result, dict):
+        for key in ("content", "text", "output", "result"):
+            val = result.get(key)
+            if isinstance(val, str) and val:
+                text = val
+                break
+    if not text:
+        return (None, None)
+    for line in text[:_READ_PREAMBLE_MAX_CHARS].splitlines()[:_READ_PREAMBLE_MAX_LINES]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("Created At:") or stripped.startswith("Completed At:"):
+            continue
+        cleaned = line.rstrip("\r\n")
+        m = _SHOWING_LINES_RE.match(cleaned)
+        if m:
+            s, e, t = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if s >= 1 and e >= s:
+                return ([s, e, t], None)
+            return (None, None)
+        pm = _PARTIAL_READ_RE.match(cleaned)
+        if pm:
+            s, e, t = int(pm.group(1)), int(pm.group(2)), int(pm.group(3))
+            b0, b1 = int(pm.group(4)), int(pm.group(5))
+            if s >= 1 and e >= s and 0 <= b0 < b1:
+                return ([s, e, t], [b0, b1])
+            return (None, None)
+        return (None, None)
+    return (None, None)
+
+
+def _parse_read_showing(result: Any) -> Optional[List[int]]:
+    showing, _ = _parse_read_header(result)
+    return showing
+
+
+def _resolve_read_path(file_path: Any, cwd: str) -> Any:
+    """Resolve a relative `file_path` against `cwd` when that file exists."""
+    if not isinstance(file_path, str) or not file_path.strip():
+        return file_path
+    try:
+        p = Path(file_path).expanduser()
+        if p.is_absolute():
+            return file_path
+        candidate = Path(cwd) / p
+        if candidate.is_file():
+            return str(candidate)
+    except (OSError, ValueError):
+        pass
+    return file_path
+
+
+def _enrich_read_tool_input(
+    tool_input: Dict[str, Any],
+    tool_call: Dict[str, Any],
+    result: Any,
+    cwd: str,
+) -> Dict[str, Any]:
+    """Attach Antigravity read_file cap, raw range args, resolved path, and
+    parsed `showing` / `showing_bytes` preamble for evidence_capture coverage tracking."""
+    enriched = dict(tool_input)
+    enriched["file_path"] = _resolve_read_path(enriched.get("file_path"), cwd)
+    enriched["read_cap"] = {
+        "max_lines": AGY_READ_MAX_LINES,
+        "max_bytes": AGY_READ_MAX_BYTES,
+    }
+    args = _extract_tool_args(tool_call)
+    for src_key, dst_key in (("StartLine", "start_line"), ("EndLine", "end_line"), ("ByteOffset", "byte_offset")):
+        val = _valid_int(args.get(src_key))
+        if val is not None:
+            enriched[dst_key] = val
+    showing, showing_bytes = _parse_read_header(result)
+    if showing is not None:
+        enriched["showing"] = showing
+    if showing_bytes is not None:
+        enriched["showing_bytes"] = showing_bytes
+    return enriched
+
+
 def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
     _ensure_subagent_follow(payload, repo_root)
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
@@ -544,6 +643,8 @@ def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
         result_resp = _parse_result_response(payload.get("result"))
         if result_resp is None:
             result_resp = _transcript_step_response(common["transcript_path"], payload.get("stepIdx"))
+    elif tool_name == "Read":
+        tool_input = _enrich_read_tool_input(tool_input, tool_call, payload.get("result"), common["cwd"])
     if err:
         tool_response: Dict[str, Any] = {"exit_code": 1, "is_error": True, "stderr": str(err)}
         if result_resp:

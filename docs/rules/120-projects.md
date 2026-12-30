@@ -87,6 +87,15 @@ projects:
 
 ## Ref files
 
+- Size ceiling: keep every project's ref file under **46,080 bytes and 800 lines** (Antigravity CLI's
+  single-read cap; recommended target **<= 20-30 KB**) so every runtime loads it in a single read
+  without silent truncation.
+- Lean-ref + `docs/code-map.md` split pattern: keep operating rules, commands, git/testing
+  conventions, architecture invariants, and use facts in the ref file; move large file trees, schema
+  inventories, endpoint catalogs, or component maps into `docs/code-map.md` (or linked `docs/*.md`)
+  and link to them from the ref file.
+- `simplex doctor` warns (`ref file sizes`) whenever any registered project's `ref_file` exceeds
+  46,080 bytes or 800 lines.
 - `ref_file` is one key, so a project has exactly one instruction file and every agent (Antigravity
   CLI, Codex, Cursor, Windsurf, Hermes, Claude Code) reads that same file. There is no per-agent project file.
 - It is the project folder's only instruction file. Agents are launched only from simplex_mind, so a

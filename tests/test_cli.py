@@ -785,6 +785,8 @@ def test_project_add_creates_the_project_files(add_env, no_checkout, capsys):
                      "--ref-file", "AGENTS.ref"]) == 0
     ref = (gamma / "AGENTS.ref").read_text(encoding="utf-8")
     assert ref.startswith("# gamma: project reference\n\n")
+    assert "46,080 bytes and 800 lines" in ref
+    assert "docs/code-map.md" in ref
     assert f"- Path: {gamma}\n- Ticket prefix: GAMA\n" in ref
     assert "- Working branch: not a git repo\n" in ref
     assert "- Pushing: the user's\n" in ref   # the fixed form the push guard reads (SIMP-D2-191)

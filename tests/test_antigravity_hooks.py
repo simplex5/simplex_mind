@@ -1345,3 +1345,171 @@ def test_ensure_subagent_follow_writes_row_only_for_distinct_root(tmp_path, monk
     # Fail-open when hook_state raises
     monkeypatch.setattr(hook_state, "agy_row_exists", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     agy_hooks._ensure_subagent_follow({"conversationId": "sub-fail", "rootConversationId": "tab-root"}, root)
+
+
+# ── SIMP-D1-343: read_file cap forwarding, preamble parsing & end-to-end ─────
+
+
+def test_post_tool_use_read_file_enriches_cap_args_path_and_showing(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    rel = Path("docs/sample.md")
+    full = tmp_path / rel
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_text("hello\n", encoding="utf-8")
+
+    payloads = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (payloads.append(json.loads(input.decode("utf-8"))), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+
+    # Relative path resolved against cwd, metadata lines skipped, valid ints forwarded, bool ignored
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": "Created At: 2026-12-29\nCompleted At: 2026-12-29\nShowing lines 1-46 of 120\nbody text\n",
+            "toolCall": {
+                "name": "read_file",
+                "args": {"Path": str(rel), "StartLine": 1, "EndLine": True, "ByteOffset": 0},
+            },
+        },
+        repo_root=root,
+    )
+    ti = payloads[-1]["tool_input"]
+    assert ti["file_path"] == str(full)
+    assert ti["read_cap"] == {"max_lines": agy_hooks.AGY_READ_MAX_LINES, "max_bytes": agy_hooks.AGY_READ_MAX_BYTES}
+    assert ti["start_line"] == 1
+    assert "end_line" not in ti  # bool rejected
+    assert ti["byte_offset"] == 0
+    assert ti["showing"] == [1, 46, 120]
+
+    # Anti-spoof: Showing lines header appearing after body text must NOT parse
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": "Normal file content line 1\nShowing lines 1-999 of 999\nmore content\n",
+            "toolCall": {"name": "read_file", "args": {"Path": str(full)}},
+        },
+        repo_root=root,
+    )
+    assert "showing" not in payloads[-1]["tool_input"]
+    assert "showing_bytes" not in payloads[-1]["tool_input"]
+
+    # Live Antigravity truncated read_file header: Partial read (...) + Showing bytes (...)
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": (
+                "Partial read (lines 1-800 of 1166). Showing bytes 0-46070 of 116545 in this line range, "
+                "truncated at the 46080-byte limit. To read the rest of this line range, call this tool "
+                "again with the same StartLine and EndLine and ByteOffset=46070.\nbody\n"
+            ),
+            "toolCall": {"name": "read_file", "args": {"Path": str(full), "StartLine": 1, "EndLine": 800}},
+        },
+        repo_root=root,
+    )
+    ti_partial = payloads[-1]["tool_input"]
+    assert ti_partial["showing"] == [1, 800, 1166]
+    assert ti_partial["showing_bytes"] == [0, 46070]
+
+    # Anti-spoof: Partial read header inside file body must NOT parse
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": (
+                "Normal file content line 1\n"
+                "Partial read (lines 1-800 of 800). Showing bytes 0-46080 of 46080 in this line range.\n"
+            ),
+            "toolCall": {"name": "read_file", "args": {"Path": str(full)}},
+        },
+        repo_root=root,
+    )
+    assert "showing" not in payloads[-1]["tool_input"]
+    assert "showing_bytes" not in payloads[-1]["tool_input"]
+
+
+def test_post_tool_use_read_file_end_to_end_with_evidence_capture(tmp_path, monkeypatch):
+    import contextlib
+    import io
+    import evidence_capture
+    from memory import hook_state
+
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    ref = tmp_path / "AGENTS.md.ref"
+    content = "a" * 50_000
+    ref.write_text(content, encoding="utf-8")
+    hook_state.set_state(
+        hook_state.REF_FILE_HOOK,
+        "agy-e2e",
+        {"mode": "read", "path": ref.as_posix(), "lines": 1, "read_at": None},
+    )
+
+    def run_real_evidence_capture(cmd, input, **kw):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(input)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = evidence_capture.main()
+        return SimpleNamespace(returncode=rc, stdout=b"")
+
+    monkeypatch.setattr(subprocess, "run", run_real_evidence_capture)
+
+    def _coverage_rows():
+        con = hook_state.get_connection()
+        try:
+            return con.execute(
+                "SELECT hook, state FROM hook_session_state WHERE session_id = ? AND hook LIKE ?",
+                ("agy-e2e", f"{evidence_capture.READ_COVERAGE_HOOK}:%"),
+            ).fetchall()
+        finally:
+            con.close()
+
+    # (c) Errored read_file leaves REF_FILE_HOOK unread and records no coverage
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "agy-e2e",
+            "cwd": str(tmp_path),
+            "error": "permission denied",
+            "toolCall": {"name": "read_file", "args": {"Path": str(ref)}},
+        },
+        repo_root=root,
+    )
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-e2e")["read_at"] is None
+    assert _coverage_rows() == []
+
+    # (a) Parameterless read of >46,080 B ref file leaves REF_FILE_HOOK unread and writes a per-file row
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "agy-e2e",
+            "cwd": str(tmp_path),
+            "result": "Showing lines 1-1 of 1\n" + "a" * 46_080,
+            "toolCall": {"name": "read_file", "args": {"Path": str(ref)}},
+        },
+        repo_root=root,
+    )
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-e2e")["read_at"] is None
+    assert len(_coverage_rows()) == 1
+
+    # (b) Subsequent ByteOffset chunk clears REF_FILE_HOOK and deletes the per-file row
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "agy-e2e",
+            "cwd": str(tmp_path),
+            "result": "Showing lines 1-1 of 1\n" + "a" * 3_920,
+            "toolCall": {"name": "read_file", "args": {"Path": str(ref), "ByteOffset": 46_080}},
+        },
+        repo_root=root,
+    )
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-e2e")["read_at"] is not None
+    assert _coverage_rows() == []
