@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside an agent session the venv is not active: use `venv/bin/simplex ...` and `venv/bin/python ...`.
@@ -25,21 +25,21 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. Focused Hermes guard/wiring/doctor/setup pytest suite and ruff pass.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && pytest tests/test_hermes_write_boundary.py tests/test_hermes_guards.py tests/test_hermes_wiring.py tests/test_hermes_bridge.py tests/test_hermes_doctor.py tests/test_hermes_setup.py && ruff check src tests
+      cd ~/projects/simplex_mind && source venv/bin/activate && pytest tests/test_hermes_write_boundary.py tests/test_hermes_guards.py tests/test_hermes_wiring.py tests/test_hermes_bridge.py tests/test_hermes_doctor.py tests/test_hermes_setup.py && ruff check src tests
       ```
       Pass: Output contains `463 passed in` (or `462 passed, 1 skipped in` when `node` is not on `PATH`) and ends with `All checks passed!` <!-- src: tests/test_hermes_write_boundary.py, tests/test_hermes_guards.py, tests/test_hermes_wiring.py, tests/test_hermes_bridge.py, tests/test_hermes_doctor.py, tests/test_hermes_setup.py -->.
       Fail: Any test fails, fewer than 462 pass, or `ruff` reports lint errors. Paste the failing output under this box.
 
 - [ ] **A2. `simplex doctor` reports `hermes hooks` OK with 20 entries including `write-boundary`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "hermes hooks:"
+      cd ~/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "hermes hooks:"
       ```
       Pass: Prints a line starting `[ OK ] hermes hooks: 20 entries as wiring.py lists them:` and containing `write-boundary` <!-- src: src/utils/agent_skills/hermes_bridge/wiring.py HOOKS, src/utils/agent_skills/hermes_bridge/doctor_checks.py check_hermes -->.
       Fail: Prints `[FAIL] hermes hooks:` (run `venv/bin/python scripts/hermes_setup.py --apply` first if not yet applied on this machine) or omits `write-boundary`. Paste the output under this box.
 
 - [ ] **A3. Isolated `write_boundary_adapter` blocks a delegated `code-reviewer-m` child writing outside `.work/` (including spoofed `workdir`) and allows writes inside `.work/`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       import contextlib, io, json, os, sqlite3, sys, tempfile
       from pathlib import Path
       sys.path.insert(0, "src/utils/agent_skills/hermes_bridge")
@@ -91,7 +91,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A4. Synced `.hermes/agents/*.md` bodies no longer mark scratch-folder write-boundary sentences `(Claude Code only)`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       from pathlib import Path
       for name in ("code-reviewer-m", "code-reviewer-l", "rechecker", "researcher", "verifier"):
           text = (Path(".hermes/agents") / f"{name}.md").read_text(encoding="utf-8")
@@ -112,7 +112,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. Confirm `hermes hooks` on this machine and note the cross-machine apply step.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "hermes hooks:"
+      cd ~/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "hermes hooks:"
       ```
       Note: `~/.hermes/config.yaml` on this machine (D1) has already been updated via `venv/bin/python scripts/hermes_setup.py --apply`. On any other machine with Hermes wired, run `venv/bin/python scripts/hermes_setup.py --apply` after pulling `develop`.
       Pass: Prints `[ OK ] hermes hooks: 20 entries as wiring.py lists them:` including `write-boundary` <!-- src: src/utils/agent_skills/hermes_bridge/doctor_checks.py check_hermes -->.

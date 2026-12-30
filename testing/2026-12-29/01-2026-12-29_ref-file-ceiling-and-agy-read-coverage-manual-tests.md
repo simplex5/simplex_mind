@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside an agent session the venv is not active: use `venv/bin/simplex ...` and `venv/bin/python ...`.
@@ -25,21 +25,21 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. Focused pytest suite and ruff pass for all changed modules.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && pytest tests/test_evidence_capture.py tests/test_antigravity_hooks.py tests/test_doctor.py tests/test_cli.py && ruff check src tests
+      cd ~/projects/simplex_mind && source venv/bin/activate && pytest tests/test_evidence_capture.py tests/test_antigravity_hooks.py tests/test_doctor.py tests/test_cli.py && ruff check src tests
       ```
       Pass: Output contains `459 passed in` and ends with `All checks passed!` <!-- src: tests/test_evidence_capture.py, tests/test_antigravity_hooks.py, tests/test_doctor.py, tests/test_cli.py -->.
       Fail: Any test fails, fewer than 459 pass, or `ruff` reports lint errors. Paste the failing output under this box.
 
 - [ ] **A2. `simplex doctor` runs the new `ref file sizes` check on this checkout.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "ref file sizes:"
+      cd ~/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "ref file sizes:"
       ```
       Pass: Prints a line starting `[ OK ] ref file sizes:` and containing `all within 46,080 B / 800 lines` (or `[WARN] ref file sizes:` if you intentionally added an oversized ref file) <!-- src: src/utils/agent_skills/doctor.py check_ref_file_size -->.
       Fail: Prints nothing (check missing) or prints a traceback / `[FAIL]`. Paste the output under this box.
 
 - [ ] **A3. `doctor.check_ref_file_size` warns when a registered project's `ref_file` exceeds 46,080 B or 800 lines (isolated temp directory).**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       import tempfile
       from pathlib import Path
       import sys
@@ -63,7 +63,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A4. `simplex project add` ref template and `docs/rules/120-projects.md` carry the 46,080 B / 800-line ceiling and `docs/code-map.md` split guidance.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       from pathlib import Path
       import sys
       sys.path.insert(0, "src")
@@ -81,7 +81,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A5. Antigravity `PostToolUse` `read_file` rejects an oversized parameterless read and clears `REF_FILE_HOOK` only after chunked continuation covers the full file (isolated temp `hooks.db`).**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       import sqlite3, tempfile
       from pathlib import Path
       import sys
@@ -140,7 +140,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. Review the new `ref file sizes` doctor output and rule 120 wording.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "ref file sizes:"
+      cd ~/projects/simplex_mind && source venv/bin/activate && simplex doctor | grep -F "ref file sizes:"
       ```
       Also skim `docs/rules/120-projects.md` under `## Ref files` to confirm the 46,080 B / 800-line ceiling and `docs/code-map.md` guidance match what you want across future projects.
       Pass: `simplex doctor` reports `[ OK ] ref file sizes:` for your registered projects and the rule 120 wording matches your intent <!-- src: src/utils/agent_skills/doctor.py check_ref_file_size, docs/rules/120-projects.md -->.

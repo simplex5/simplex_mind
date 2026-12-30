@@ -267,7 +267,7 @@ there is nothing to pull.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 960x1050, sandbox port 4407: with the narrow list scrolled to 1500 px, clicking visible row AVAT-D1-116 opened "AVAT-D1-116 · DEMO_AVATAR" beside the list; scrollTop stayed 1500 and the row stayed at y 439. Clicking DASH-D1-069 then opened it again with the list still beside it.
+      [agent] PASS: headless Chrome 960x1050, sandbox port 4407: with the narrow list scrolled to 1500 px, clicking visible row ALPH-D1-116 opened "ALPH-D1-116 · DEMO_AVATAR" beside the list; scrollTop stayed 1500 and the row stayed at y 439. Clicking DASH-D1-069 then opened it again with the list still beside it.
       ```
 - [x] **D4. Hide it, and it stays hidden.** Click `Hide the issue list`, then press F5.
       Pass: the column folds to a thin strip with a button whose tooltip reads

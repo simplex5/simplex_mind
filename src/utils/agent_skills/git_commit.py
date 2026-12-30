@@ -16,10 +16,12 @@ Usage:
 
 Commit guard (SIMP-D1-120): `commit` refuses, after staging and before
 `git commit`, a staged generated path, project content added to the tracked
-MEMORY.md / systems.md, any term of the local `private_names` list in
-database/config.json, and an added `[agent]` evidence line in a
-testing/**-manual-tests.md checklist (SIMP-D1-110: agent evidence goes to the
-runner's marks only). There is no override flag.
+MEMORY.md / systems.md or under testing/ (SIMP-D1-347, SIMP-M-D1-430), local
+home/checkout/non-C-drive paths (including Git Bash /x/... forms) added under
+testing/, any term of the local `private_names` list in database/config.json,
+and an added `[agent]` evidence line in a testing/**-manual-tests.md checklist
+(SIMP-D1-110: agent evidence goes to the runner's marks only). There is no
+override flag.
 
 File gate (SIMP-D2-233): `commit` also refuses a file the commit adds that
 nothing uses (file_sweep's reach: no hook, command, script, import or live doc
@@ -35,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -131,8 +134,13 @@ GENERATED_PATTERNS = [
 ]
 
 # Tracked files that must stay project-free (spec 3.10): the guard's
-# project-content rule reads the lines added to these two only.
+# project-content rule reads the lines added to these two and under testing/ (SIMP-D1-347).
 PROJECT_FREE_FILES = ["database/memory/MEMORY.md", "database/memory/systems.md"]
+
+# Placeholder home basenames that must remain allowed in checklists/docs (SIMP-D1-347).
+_GENERIC_HOME_NAMES = frozenset(
+    {"user", "you", "u", "me", "tester", "bob", "alice", "sam", "x", "developer", "runner"}
+)
 
 # Agent evidence (SIMP-D1-110): an agent checklist pass records its evidence in
 # the runner's marks (simplex checklist marks), never as `[agent] ...` lines in
@@ -365,6 +373,68 @@ def _guard_private_names(root: Path | None = None) -> tuple[list[tuple[str, "re.
     return [(n.strip(), _word_re(n.strip())) for n in names if n.strip()], None
 
 
+def _guard_local_paths(root: Path | None = None, home: Path | None = None) -> list[tuple[str, "re.Pattern[str]"]]:
+    """(label, pattern) pairs matching this machine's home directory, checkout
+    directory (when outside tempdir), and non-C local Windows project drives
+    (Windows and Git Bash forms) for added lines under testing/ (SIMP-D1-347,
+    SIMP-M-D1-430 Option A)."""
+    patterns: list[tuple[str, "re.Pattern[str]"]] = []
+    seen_forms: set[str] = set()
+
+    def _add_form(label: str, form: str, ci: bool = False) -> None:
+        cleaned = form.rstrip("/\\")
+        if not cleaned or cleaned in ("/", "\\") or cleaned in seen_forms:
+            return
+        seen_forms.add(cleaned)
+        flags = re.IGNORECASE if ci or ":" in cleaned or os.name == "nt" else 0
+        patterns.append((label, re.compile(re.escape(cleaned) + _PATH_END, flags)))
+
+    def _add_path_forms(label: str, path_obj: Path) -> None:
+        posix_form = path_obj.as_posix().rstrip("/")
+        _add_form(label, posix_form)
+        _add_form(label, str(path_obj).rstrip("\\/"))
+        drive_m = re.match(r"^([A-Za-z]):/(.*)$", posix_form)
+        if drive_m:
+            _add_form(label, f"/{drive_m.group(1).lower()}/{drive_m.group(2)}", ci=True)
+
+    try:
+        home_dir = Path(home) if home is not None else Path.home()
+    except (OSError, RuntimeError):
+        home_dir = None
+
+    if home_dir is not None and home_dir.name.lower() not in _GENERIC_HOME_NAMES and len(home_dir.parts) >= 2:
+        _add_path_forms("local home path", home_dir)
+
+    try:
+        repo_dir = (Path(root) if root is not None else _PROJECT_ROOT).resolve()
+        tmp_dir = Path(tempfile.gettempdir()).resolve()
+        in_temp = repo_dir == tmp_dir or tmp_dir in repo_dir.parents
+    except (OSError, RuntimeError):
+        repo_dir = None
+        in_temp = True
+
+    if repo_dir is not None and not in_temp:
+        _add_path_forms("local checkout path", repo_dir)
+
+    patterns.append((
+        "local drive path",
+        re.compile(
+            r"(?<![A-Za-z0-9_])[D-Z]:[/\\]{1,2}(?:projects|Users|code|work|dev|repos|Documents|Desktop|home)"
+            + _PATH_END,
+            re.IGNORECASE,
+        ),
+    ))
+    patterns.append((
+        "local drive path",
+        re.compile(
+            r"(?<![A-Za-z0-9_./:-])/(?:cygdrive/)?[d-z]/(?:projects|Users|code|work|dev|repos|Documents|Desktop|home)"
+            + _PATH_END,
+            re.IGNORECASE,
+        ),
+    ))
+    return patterns
+
+
 def load_guard_terms(root: Path | None = None):
     """The guard's matchers, for the guard and for memory_sync (which keeps out of
     the tracked MEMORY.md every entry the guard would refuse, SIMP-D1-120):
@@ -549,6 +619,7 @@ def _commit_guard(message: str) -> list[str]:
     private names are refused on every branch."""
     hits: list[str] = []
     projects, names, errors = load_guard_terms()
+    local_paths = _guard_local_paths()
     own = _branch_project(_current_branch())
     if own is not None:
         projects = [(label, rx) for label, rx in projects
@@ -564,9 +635,12 @@ def _commit_guard(message: str) -> list[str]:
             hits.append(f"REFUSED private name: path {p} - term '{term}'")
 
     for path, lineno, text in _staged_added_lines():
-        if path in PROJECT_FREE_FILES:
+        if path in PROJECT_FREE_FILES or path.startswith(CHECKLIST_PREFIX):
             for label in text_hits(text, projects):
                 hits.append(f"REFUSED project content: {path}:{lineno} - {label}")
+        if path.startswith(CHECKLIST_PREFIX):
+            for label in dict.fromkeys(text_hits(text, local_paths)):
+                hits.append(f"REFUSED local path: {path}:{lineno} - {label} (use ~/... or a placeholder path)")
         for term in text_hits(text, names):
             hits.append(f"REFUSED private name: {path}:{lineno} - term '{term}'")
         if (path.startswith(CHECKLIST_PREFIX) and path.endswith(CHECKLIST_SUFFIX)

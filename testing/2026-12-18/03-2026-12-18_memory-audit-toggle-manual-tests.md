@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside an agent session the venv is not
@@ -26,7 +26,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. Focused test suite covering store, CLI, hooks, Antigravity, Hermes, and consistency passes.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -m pytest tests/test_memory_audit.py tests/test_hook_state.py tests/test_protocol_gate.py tests/test_memory_recall.py tests/test_recall_miss.py tests/test_hermes_bridge.py tests/test_antigravity_hooks.py tests/test_antigravity_agents.py tests/test_cli.py tests/test_repo_consistency.py
       ```
       Pass: final summary line ends with `passed in` (0 failed, 0 errors). <!-- src: pyproject.toml addopts -->
@@ -34,7 +34,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A2. Ruff lint, agent sync check, and repo consistency audit all exit 0.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       ruff check src tests && simplex agents sync --check && simplex files audit
       ```
       Pass: prints `All checks passed!`, `OK 20 Antigravity brain agent(s) in sync`, and `0 unclassified, 0 fail, 0 warn, 0 broken chain(s)`. <!-- src: src/utils/agent_skills/antigravity_agents.py main; src/utils/agent_skills/repo_consistency.py main -->
@@ -46,7 +46,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. Per-session toggle (`on` / `status` / `off`) isolates sessions and refuses invalid scope before writing.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check && mkdir -p "$D"
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check && mkdir -p "$D"
       SID="chk285-toggle-$$"
       echo "$SID" > "$D/sid"
       simplex memory audit status --session "$SID"
@@ -63,7 +63,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B2. `tally` and `next 5 --json` return active unreviewed counts and entries with groups and full content.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       simplex memory audit tally
       simplex memory audit next 5 --json | python -c 'import json, sys; d = json.load(sys.stdin); assert d["success"] is True; assert len(d["entries"]) <= 5; assert all("content" in e and "groups" in e and "importance" in e for e in d["entries"]); print("OK next entries=", len(d["entries"]), "scope_unrev=", d["tally"]["scope_unreviewed"], "total_unrev=", d["tally"]["total_unreviewed"])'
       ```
@@ -72,7 +72,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B3. `simplex memory set-importance` updates importance in place without altering content or hash, and refuses out-of-range values.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check && mkdir -p "$D"
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check && mkdir -p "$D"
       MID=$(simplex memory write --content "SIMP-D2-285 temporary checklist test entry for importance check" --type fact --importance 5 --path simplex_mind/unsorted | sed -n 's/^OK Memory entry created with ID \([A-Z0-9-]*\).*/\1/p')
       echo "$MID" > "$D/mid"
       echo "MINTED=$MID"
@@ -89,7 +89,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B4. `simplex memory audit review` records permanent review in `hooks.db`, decrements unreviewed tally by 1, and works on retired entries too.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check
       MID=$(cat "$D/mid")
       BEFORE_UNREV=$(simplex memory audit tally --json | python -c 'import json, sys; print(json.load(sys.stdin)["total_unreviewed"])')
       simplex memory audit review "$MID" --action keep --note "checklist verify"
@@ -105,7 +105,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B5. Hooks (`protocol_gate.py` + `memory_recall.py`) toggle on line 1, emit `<memory-audit-status>` even in Talk mode, keep 0-recall turns quiet in body (Option 2A), and inject `<memory-audit>` with `recall_log` trace on recalled turns.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check && mkdir -p "$D"
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check && mkdir -p "$D"
       python -c '
 import json, subprocess, sys
 sid = "chk285-hook-demo"
@@ -144,7 +144,7 @@ print("OK hooks verified: ON, Talk status, 0-recall quiet, hit <memory-audit>, O
 
 - [ ] **B6. `simplex memory miss` auto-detects `ANTIGRAVITY_CONVERSATION_ID` (no `--session` required) and rejects `--session ""`.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check
+      cd ~/projects/simplex_mind && source venv/Scripts/activate && D=.work/SIMP-D2-285/check
       MID=$(cat "$D/mid")
       ANTIGRAVITY_CONVERSATION_ID=chk285-hook-demo simplex memory miss "$MID" --session "" || echo "EXPECTED_EMPTY_ERR=1"
       ANTIGRAVITY_CONVERSATION_ID=chk285-hook-demo simplex memory miss "$MID"
@@ -158,7 +158,7 @@ print("OK hooks verified: ON, Talk status, 0-recall quiet, hit <memory-audit>, O
 ## C. Live interactive chat walkthrough (inside your live Antigravity CLI session)
 
 - [ ] **C1. Turn Memory Audit ON in chat (`memory audit on`).**
-      Inside an interactive Antigravity CLI session in `H:/projects/simplex_mind` on `develop`, send a message whose first line is:
+      Inside an interactive Antigravity CLI session in `~/projects/simplex_mind` on `develop`, send a message whose first line is:
       ```
       memory audit on
       ```

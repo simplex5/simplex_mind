@@ -4,7 +4,7 @@ Mark each box `[x]` when the step passed, or paste what you saw under it. Send t
 back as `02-2026-11-17_project-clean-refuses-manual-tests_reviewed.md`. Ticket SIMP-D1-259 closes only on your marks.
 
 What this checks: on 2026-11-17 a Hermes session, asked only to leave demo_app, ran
-`simplex project clean --all` and took Shop Smart's agents from a Claude Code tab still using them.
+`simplex project clean --all` and took Alpha's agents from a Claude Code tab still using them.
 Now clean refuses while a session of the project was active in the last 24 hours, unless your own
 words come with it, and the note and instructions say leaving a project never needs clean.
 
@@ -36,14 +36,14 @@ code (a different branch runs different code; verify after the merge, not before
       Fail: any `ERROR` line, or no `ready` line. Paste it under this box.
       Running it again later is fine: it rebuilds the copy from scratch.
 
-- [ ] **A2. In the sandbox, switch Shop Smart on and record a Shop Smart session as active right now.**
+- [ ] **A2. In the sandbox, switch Alpha on and record an Alpha session as active right now.**
       ```
       cd /home/<user>/projects/simplex_mind && source .work/SIMP-D1-259/check/sb1/env.sh && cp -r /home/<user>/projects/demo_app/simplex.yaml /home/<user>/projects/demo_app/simplex "$SB/projects/demo_app/" && simplex project use demo_app | tail -1 && python -c "import sys,datetime; sys.path.insert(0,'src/utils/agent_skills/memory'); import hook_state as h; t=datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S'); print('stamped', h.set_state('session','checklist-tab-259',{'session_start':t,'project':'demo_app'}))" && ls .claude/agents | grep -c '^demo_app--'
       ```
       Pass: three lines: `OK generated for demo_app: 8 agent(s), 0 skill(s), 0 MCP server(s), 1 plugin(s)`, `stamped True`, `8`.
       <!-- src: src/simplex_cli/cli.py _project_use; memory/hook_state.py set_state -->
       Fail: an `ERROR` line, `stamped False`, or a count other than 8. Paste it.
-      The `stamped` line stands in for a Claude Code tab working on Shop Smart, like the one Hermes cut off.
+      The `stamped` line stands in for a Claude Code tab working on Alpha, like the one Hermes cut off.
 
 - [ ] **A3. Your scenario: leave the project the way Hermes did.**
       ```

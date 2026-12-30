@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside an agent session the venv is not active: use `venv/bin/simplex ...` and `venv/bin/python` (in Claude Code, `! venv/bin/simplex ...`).
@@ -25,7 +25,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. Consistency rule `runtime-prompts-cli-agnostic` passes with zero hits across the 6 runtime files.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       simplex files audit --rule runtime-prompts-cli-agnostic
       ```
       Pass: Output includes `0 unclassified, 0 fail, 0 warn, 0 broken chain(s)` <!-- src: src/utils/agent_skills/repo_consistency.py format_audit -->.
@@ -33,7 +33,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A2. CLI `project list` and `session_digest.py --help` print CLI-agnostic wording.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       simplex project list | head -n 2
       python src/utils/agent_skills/memory/session_digest.py --help | grep -E "hook-text limit|Claude Code"
       ```
@@ -42,7 +42,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A3. Multi-CLI `requires.skills` check resolves Hermes (top-level and category) and Antigravity skills without `~/.claude/skills`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       python -c "
       import os, tempfile
       from pathlib import Path
@@ -76,7 +76,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A4. Focused unit tests covering CLI, hooks, doctor, generator, and repo consistency pass.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       TMPDIR=/tmp pytest tests/test_cli.py tests/test_session_digest.py tests/test_protocol_gate.py tests/test_agent_guard.py tests/test_doctor.py tests/test_project_generator.py tests/test_repo_consistency.py
       ```
       Pass: Ends with `965 passed in` (or more passed, 0 failed) <!-- src: tests/test_project_generator.py test_required_skill_installed_in_hermes_or_antigravity_clears_warning -->.

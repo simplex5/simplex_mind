@@ -593,7 +593,7 @@ file holds is kept.
 - [x] **G1. Before: demo_media has no docs.** In tab 2, on the Docs page with no chip set, look at
       the `PROJECT` chips.
       Pass: there is no `demo_media` chip and no `NOTES` heading. The default globs find no `.md` file
-      in `~/projects/comfy`.
+      in `~/projects/alpha`.
       <!-- src: web/src/docs/model.ts docFilters (Project values from the docs' own projects); server/docs.py DEFAULT_GLOBS -->
       Fail: a `demo_media` chip already there. Paste the chips.
 

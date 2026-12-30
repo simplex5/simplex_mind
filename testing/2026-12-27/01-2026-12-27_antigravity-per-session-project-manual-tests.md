@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside an agent session the venv is not active: use `venv/bin/simplex ...` and `venv/bin/python` (or `! venv/bin/simplex ...` in Claude Code).
@@ -24,30 +24,30 @@ code (a different branch runs different code; verify after the merge, not before
 ## A. Reporter's scenario (live Antigravity CLI tabs — interactive)
 
 - [ ] **A1. Two open Antigravity CLI tabs show independent projects and switching one tab never flips the other.**
-      Open two Antigravity CLI (`agy`) tabs in `/home/simplex/projects/simplex_mind` (or use an existing tab on `app_test2` plus a brand-new tab):
+      Open two Antigravity CLI (`agy`) tabs in `~/projects/simplex_mind` (or use an existing tab on `alpha` plus a brand-new tab):
       1. Confirm a brand-new `agy` tab opens showing `PROJECT none (brain)` on line 2 of the statusline (expected — do not report: under Option B2, new Antigravity tabs always start with no project regardless of `database/config.json`).
-      2. Inside Tab 1 (via the agent or shell in Tab 1), switch to `app_test2`:
+      2. Inside Tab 1 (via the agent or shell in Tab 1), switch to `alpha`:
          ```
-         venv/bin/simplex project use app_test2
+         venv/bin/simplex project use alpha
          ```
-      3. Inside Tab 2 (via the agent or shell in Tab 2), switch to `comfyui`:
+      3. Inside Tab 2 (via the agent or shell in Tab 2), switch to `beta`:
          ```
-         venv/bin/simplex project use comfyui
+         venv/bin/simplex project use beta
          ```
       4. Look at line 2 (`PROJECT ...`) and the `TICKETS` line on **both** tabs' statuslines, and ask each tab what project it is on.
-      Pass: Tab 1 shows `PROJECT app_test2 (session)` with `TICKETS  app_test2` and answers `app_test2`; Tab 2 shows `PROJECT comfyui (session)` with `TICKETS  comfyui` and answers `comfyui`; switching Tab 2 to `comfyui` never flips Tab 1's statusline or shell tools to `comfyui` (`<!-- src: scripts/agy_statusline.sh L2_LEFT -->`, `<!-- src: src/simplex_cli/cli.py _project_use -->`).
-      Fail: Tab 1's statusline flips to `comfyui`, either tab shows `(setting)`, or a brand-new tab starts on a project instead of `PROJECT none (brain)`. Paste what you saw under this box.
+      Pass: Tab 1 shows `PROJECT alpha (session)` with `TICKETS  alpha` and answers `alpha`; Tab 2 shows `PROJECT beta (session)` with `TICKETS  beta` and answers `beta`; switching Tab 2 to `beta` never flips Tab 1's statusline or shell tools to `beta` (`<!-- src: scripts/agy_statusline.sh L2_LEFT -->`, `<!-- src: src/simplex_cli/cli.py _project_use -->`).
+      Fail: Tab 1's statusline flips to `beta`, either tab shows `(setting)`, or a brand-new tab starts on a project instead of `PROJECT none (brain)`. Paste what you saw under this box.
 
 - [ ] **A2. Live ref-file demand and `--clear` inside an Antigravity tab leave other tabs untouched.**
-      Inside Tab 2 right after switching to `comfyui` in A1:
-      1. Send any normal prompt in Tab 2 and confirm the agent reads `comfyui`'s ref file (`AGENTS.md.ref`) before proceeding.
+      Inside Tab 2 right after switching to `beta` in A1:
+      1. Send any normal prompt in Tab 2 and confirm the agent reads `beta`'s ref file (`AGENTS.md.ref`) before proceeding.
       2. Inside Tab 2, clear that tab's project:
          ```
          venv/bin/simplex project use --clear
          ```
       3. Check Tab 2's statusline and Tab 1's statusline.
-      Pass: Tab 2 prints `OK this Antigravity session: no project now (the simplex_mind brain); the shared setting and other sessions are unchanged` (`<!-- src: src/simplex_cli/cli.py _agy_clear -->`), Tab 2's statusline returns to `PROJECT none (brain)` with `TICKETS  simplex_mind`, and Tab 1 remains on `PROJECT app_test2 (session)`.
-      Fail: Tab 2 stays on `comfyui`, Tab 1 loses `app_test2`, or Tab 2 never demanded the ref file after switching. Paste what you saw under this box.
+      Pass: Tab 2 prints `OK this Antigravity session: no project now (the simplex_mind brain); the shared setting and other sessions are unchanged` (`<!-- src: src/simplex_cli/cli.py _agy_clear -->`), Tab 2's statusline returns to `PROJECT none (brain)` with `TICKETS  simplex_mind`, and Tab 1 remains on `PROJECT alpha (session)`.
+      Fail: Tab 2 stays on `beta`, Tab 1 loses `alpha`, or Tab 2 never demanded the ref file after switching. Paste what you saw under this box.
 
 ---
 
@@ -55,14 +55,14 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. Focused pytest suite covering all SIMP-D1-341 modules passes with zero failures.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && pytest -n auto tests/test_project_resolver.py tests/test_project_relay.py tests/test_agent_guard.py tests/test_local_ci.py tests/test_antigravity_hooks.py tests/test_session_digest.py tests/test_protocol_gate.py tests/test_project_generator.py tests/test_cli.py tests/test_agy_statusline.py tests/test_antigravity_agents.py
+      cd ~/projects/simplex_mind && source venv/bin/activate && pytest -n auto tests/test_project_resolver.py tests/test_project_relay.py tests/test_agent_guard.py tests/test_local_ci.py tests/test_antigravity_hooks.py tests/test_session_digest.py tests/test_protocol_gate.py tests/test_project_generator.py tests/test_cli.py tests/test_agy_statusline.py tests/test_antigravity_agents.py
       ```
       Pass: Ends with `passed in` and `0` failures (`<!-- src: pyproject.toml addopts -->`).
       Fail: Any `FAILED` or `ERROR` line. Paste the failing test name under this box.
 
 - [ ] **B2. Live `~/.gemini/antigravity-cli/statusline.sh` matches `scripts/agy_statusline.sh`, passes `bash -n`, and `simplex doctor` reports it OK.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && bash -n scripts/agy_statusline.sh && diff -q scripts/agy_statusline.sh "$HOME/.gemini/antigravity-cli/statusline.sh" && simplex doctor | grep -F "agy statusline"
+      cd ~/projects/simplex_mind && source venv/bin/activate && bash -n scripts/agy_statusline.sh && diff -q scripts/agy_statusline.sh "$HOME/.gemini/antigravity-cli/statusline.sh" && simplex doctor | grep -F "agy statusline"
       ```
       Pass: Prints `[ OK ] agy statusline: ~/.gemini/antigravity-cli/statusline.sh matches scripts/agy_statusline.sh` with exit code 0 (`<!-- src: src/utils/agent_skills/doctor.py check_agy_statusline -->`).
       Fail: `diff` reports differences, `bash -n` errors, or `doctor` reports `WARN`/`FAIL` for `agy statusline`. Paste the output under this box.
@@ -73,7 +73,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **C1. Brand-new Antigravity session starts with no project and ignores `database/config.json`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       import json, os, re, subprocess, sys, tempfile
       sys.path.insert(0, "src/utils/agent_skills")
       import project_resolver
@@ -104,7 +104,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **C2. Live `simplex project use` in Tab A switches only Tab A, leaves `database/config.json` byte-identical, writes `REF_FILE_HOOK` switch demand, and leaves Tab B untouched.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       import hashlib, json, os, re, subprocess, sys, tempfile
       from pathlib import Path
       sys.path.insert(0, "src/utils/agent_skills")
@@ -149,7 +149,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **C3. `simplex project use --clear` inside Tab A clears only Tab A to `PROJECT none (brain)` while Tab B keeps its project and `database/config.json` stays untouched.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       import hashlib, json, os, re, subprocess, sys, tempfile
       from pathlib import Path
       sys.path.insert(0, "src/utils/agent_skills")
@@ -189,7 +189,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **C4. Delegated Antigravity subagent follows its parent's project and is refused when attempting `simplex project use`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && python -c '
+      cd ~/projects/simplex_mind && source venv/bin/activate && python -c '
       import os, subprocess, sys
       sys.path.insert(0, "src/utils/agent_skills")
       import project_resolver

@@ -55,9 +55,13 @@ def test_build_prompt_cmd_all_backends():
     ) == ["/bin/claude", "-p", "--no-session-persistence", "--output-format", "json",
           "--model", "m", "--effort", "low", "--max-budget-usd", "0.30", "--tools", ""]
     assert headless_llm.build_prompt_cmd(
-        "agy", "/bin/agy", model="gemini-4", effort="low"
+        "agy", "/bin/agy", model="gemini-4", effort="low", no_tools=False
     ) == ["/bin/agy", "-p", "--output-format", "json", "--disable-slash-commands",
           "--model", "gemini-4", "--effort", "low"]
+    assert headless_llm.build_prompt_cmd(
+        "agy", "/bin/agy", model="gemini-4", effort="low", no_tools=True
+    ) == ["/bin/agy", "-p", "--output-format", "json", "--disable-slash-commands",
+          "--model", "gemini-4", "--effort", "low", "--mode", "plan"]
     assert headless_llm.build_prompt_cmd(
         "hermes", "/bin/hermes", model="m", effort="low", no_tools=True
     ) == ["/bin/hermes", "chat", "--query-file", "-", "--oneshot", "-Q",
@@ -82,6 +86,7 @@ def test_distiller_call_claude_uses_hermes_when_claude_absent(monkeypatch):
     out = distiller.call_claude("transcript", model="gemini-4-neon")
     assert out == {"summary": "did work", "candidates": []}
     assert seen["cmd"][:6] == ["/fake/hermes", "chat", "--query-file", "-", "--oneshot", "-Q"]
+    assert "--toolsets" in seen["cmd"] and seen["cmd"][seen["cmd"].index("--toolsets") + 1] == ""
 
 
 def test_recall_eval_call_judge_supports_agy_backend(monkeypatch):
@@ -99,7 +104,7 @@ def test_recall_eval_call_judge_supports_agy_backend(monkeypatch):
     res = recall_eval.call_judge("prompt", "gemini-4-neon", "low", 0.30, backend="agy")
     assert res == {"reply": '{"ratings": [{"m": "M1", "r": 2}]}', "cost_usd": 0.01, "error": None}
     assert seen["cmd"] == ["/fake/agy", "-p", "--output-format", "json", "--disable-slash-commands",
-                           "--model", "gemini-4-neon", "--effort", "low"]
+                           "--model", "gemini-4-neon", "--effort", "low", "--mode", "plan"]
 
 
 def test_recall_eval_call_error_failure_matches_non_claude_backends():

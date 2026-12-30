@@ -644,3 +644,96 @@ def test_plain_move_of_a_checklist_into_completed_commits(repo, capsys):
     assert _head(repo) != head
     assert "REFUSED" not in capsys.readouterr().err
     assert COMPLETED in _tracked(repo) and CHECKLIST not in _tracked(repo)
+
+
+# ── testing/ privacy guard (SIMP-D1-347, SIMP-M-D1-430 Option A) ────────────
+
+SUMMARY = "testing/2026-01-01/00-REVIEW_SUMMARY.md"
+
+
+@pytest.mark.parametrize("target", [CHECKLIST, SUMMARY, REVIEWED])
+@pytest.mark.parametrize("text", _project_terms())
+def test_project_content_added_under_testing_is_refused(repo, capsys, target, text):
+    _projects_yaml(repo)
+    _write(repo, target, f"# notes\n{text}\n")
+    head = _head(repo)
+    _refused(paths=[target])
+    assert _head(repo) == head and target in _staged(repo)
+    err = capsys.readouterr().err
+    assert f"REFUSED project content: {target}:2 - project orchard" in err
+
+
+@pytest.mark.parametrize("text", [
+    "cd /home/realuser/projects/simplex_mind",
+    "Git Bash in H:/projects/simplex_mind",
+    r"cd H:\projects\simplex_mind",
+    "cd /h/projects/simplex_mind",
+    'cd "/h/projects"',
+    "cd /h/projects && ls",
+    "cd /cygdrive/d/work/app",
+])
+def test_local_paths_added_under_testing_are_refused(repo, capsys, monkeypatch, text):
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/realuser")))
+    _write(repo, CHECKLIST, f"# check\n{text}\n")
+    head = _head(repo)
+    _refused(paths=[CHECKLIST])
+    assert _head(repo) == head and CHECKLIST in _staged(repo)
+    err = capsys.readouterr().err
+    assert f"REFUSED local path: {CHECKLIST}:2 -" in err
+    assert "(use ~/... or a placeholder path)" in err
+
+
+def test_guard_local_paths_normalizes_drive_git_bash_forms(tmp_path):
+    from pathlib import Path
+
+    patterns = git_commit._guard_local_paths(root=tmp_path, home=Path("H:/Users/RealUser"))
+    assert "local home path" in git_commit.text_hits("cd /h/Users/RealUser/proj", patterns)
+    assert "local home path" in git_commit.text_hits("cd /h/users/realuser/proj", patterns)
+    assert "local drive path" not in git_commit.text_hits("see foo/h/projects/x", patterns)
+
+
+def test_guard_local_paths_checks_non_temp_checkout_path(tmp_path, monkeypatch):
+    import tempfile
+    from pathlib import Path
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/nonexistent-temp-root")
+    patterns = git_commit._guard_local_paths(root=tmp_path, home=Path("/home/user"))
+    assert "local checkout path" in git_commit.text_hits(f"cd {tmp_path.as_posix()}", patterns)
+
+
+def test_placeholders_under_testing_are_allowed(repo, capsys, monkeypatch):
+    from pathlib import Path
+
+    _projects_yaml(repo)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/realuser")))
+    _write(
+        repo,
+        CHECKLIST,
+        "# check\n"
+        "cd ~/projects/simplex_mind\n"
+        "cd /home/user/projects/simplex_mind\n"
+        "see foo/h/projects/x\n"
+        "H:/projects2\n"
+        "switch to alpha and beta\n",
+    )
+    head = _head(repo)
+    _commit("clean checklist", paths=[CHECKLIST])
+    assert _head(repo) != head
+    assert "REFUSED" not in capsys.readouterr().err
+
+
+def test_removing_project_or_local_path_from_testing_is_allowed(repo, capsys, monkeypatch):
+    from pathlib import Path
+
+    _projects_yaml(repo)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: Path("/home/realuser")))
+    _write(repo, CHECKLIST, "# check\norchard at /home/realuser/projects/simplex_mind and H:/projects/simplex_mind\n")
+    _git(repo, "add", "-f", CHECKLIST)
+    _git(repo, "commit", "-q", "-m", "old")   # behind the guard's back
+    _write(repo, CHECKLIST, "# check\nalpha at ~/projects/simplex_mind\n")
+    head = _head(repo)
+    _commit("scrub checklist", paths=[CHECKLIST])
+    assert _head(repo) != head
+    assert "REFUSED" not in capsys.readouterr().err

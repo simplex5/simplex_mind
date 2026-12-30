@@ -73,7 +73,7 @@ with no origin recorded. A bug you report from now on raises them.
 - [x] **A1. The list loads all of them, quickly.** Click `Issues` in the side bar.
       Pass: within a few seconds the line above the list reads
       `179 OF 179 ISSUES · BUGS YOU REPORTED` (or a higher number), where it read 10 before; the
-      rows include ids of other projects such as `AVAT-D1-…` and `MBIG-…`, not only `DASH-`;
+      rows include ids of other projects such as `ALPH-D1-…` and `BETA-…`, not only `DASH-`;
       each row ends with `Nk tokens · N sessions`.
       <!-- src: web/src/issues/IssuesScreen.tsx count line `of … issues · bugs you reported`, IssueRow kTokens + plural(sessions, "session"); server/routes/issues.py is_issue (ticket_db._is_user_reported) -->
       Fail: the line reads `10 OF 10`, or the list takes more than about 10 seconds to appear.
@@ -83,7 +83,7 @@ with no origin recorded. A bug you report from now on raises them.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4407: rows appeared 192 ms after clicking Issues; line "180 OF 180 ISSUES · BUGS YOU REPORTED" (179 plus the sandbox's own DASH-D1-069 made by checklist 19 C5); prefixes DASH 7, SHOP 26, SIMP 23, CMFY 6, CMAN 3, FPT 4, VTUB 46, MBIG 26, CAT 1, HINS 6, CORN 32; all 180 rows end "Nk tokens · N session(s)".
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4407: rows appeared 192 ms after clicking Issues; line "180 OF 180 ISSUES · BUGS YOU REPORTED" (179 plus the sandbox's own DASH-D1-069 made by checklist 19 C5); prefixes DASH 7, ALPH 26, SIMP 23, BETA 6, DELTA 3, EPSI 4, ZETA 46, GAMMA 26, ETA 1, THET 6, IOTA 32; all 180 rows end "Nk tokens · N session(s)".
       ```
 - [x] **A2. Only the old ones.** Click `FILTERS` (above the list), then in the ORIGIN group click
       `+ NO ORIGIN RECORDED`.
@@ -128,9 +128,9 @@ with no origin recorded. A bug you report from now on raises them.
 - [x] **B1. An old bug from before origins were recorded.** Paste this into the second tab's
       address bar and press Enter (read only: do not type and do not press Save):
       ```
-      http://127.0.0.1:4317/review/issues?id=AVAT-D1-072
+      http://127.0.0.1:4317/review/issues?id=ALPH-D1-072
       ```
-      Pass: the editor opens on AVAT-D1-072, `Settings apply storm: every settings write
+      Pass: the editor opens on ALPH-D1-072, `Settings apply storm: every settings write
       re-dispatches ALL settings synchronously…`; its old description shows in the `Actual`
       box, starting `server.py:1138-1141 update_settings merges one key then apply_settings`.
       <!-- src: server/routes/issues.py issue_view (free text that is not a stored write-up reads as Actual); web/src/issues/IssueEditor.tsx TextArea label "Actual" -->
@@ -140,7 +140,7 @@ with no origin recorded. A bug you report from now on raises them.
 
       **Seen:**
       ```
-      [agent] PASS: headless Chrome 1440x900, sandbox port 4407: /review/issues?id=AVAT-D1-072 -> label "AVAT-D1-072 · DEMO_AVATAR", Title "Settings apply storm: every settings write re-dispatches ALL settings synchronously on the event loop", Actual starts "server.py:1138-1141 update_settings merges one key then apply_settings iterates the WHOLE settings dict"; Expected and Area empty; nothing typed or saved.
+      [agent] PASS: headless Chrome 1440x900, sandbox port 4407: /review/issues?id=ALPH-D1-072 -> label "ALPH-D1-072 · DEMO_AVATAR", Title "Settings apply storm: every settings write re-dispatches ALL settings synchronously on the event loop", Actual starts "server.py:1138-1141 update_settings merges one key then apply_settings iterates the WHOLE settings dict"; Expected and Area empty; nothing typed or saved.
       ```
 
 ---

@@ -40,6 +40,16 @@ def test_build_agy_command_enforces_opus_5_5_high_and_plan_mode():
     assert cmd2[-1] == "-p=Round 2"
 
 
+def test_build_agy_command_validates_resume_id():
+    for valid in ("conv-123", "550e8400-e29b-41d4-a716-446655440000", "sess_01.a:b-c"):
+        cmd = tr.build_agy_command("Hi", resume_id=valid, agy_bin="agy")
+        assert cmd[cmd.index("--resume") + 1] == valid
+
+    for bad in ("--foo", "-p", "abc def", "abc\ndef", "a/b", "x" * 129):
+        with pytest.raises(tr.TrinityError, match="invalid resume_id"):
+            tr.build_agy_command("Hi", resume_id=bad, agy_bin="agy")
+
+
 def test_parse_agy_json_handles_clean_and_prefixed_stdout():
     raw = json.dumps({"conversation_id": "abc", "status": "SUCCESS", "response": "Agreed."})
     assert tr.parse_agy_json(raw)["conversation_id"] == "abc"

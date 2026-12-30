@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside an agent session the venv is not active: use `venv/bin/simplex ...` and `venv/bin/python ...`
@@ -26,7 +26,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. `simplex agents sync --check` reports all Antigravity, overflow, and Hermes files in sync.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       simplex agents sync --check
       ```
       Pass: prints `OK 20 Antigravity brain agent(s) in sync with .claude/agents/ and .agents/model_map.json; 2 overflow rule chunk(s) in sync; 14 Hermes brain agent(s) in sync` and exits 0 <!-- src: src/utils/agent_skills/antigravity_agents.py main -->.
@@ -34,7 +34,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A2. Every committed brain role in `.agents/model_map.json` and `.agents/agents/*.md` matches the 2026-12-26 exact-model lineup with frontmatter `model:` omitted and `[Antigravity Model: ...]` in `description`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       python -c "
       import json, pathlib, yaml
       mm = json.loads(pathlib.Path('.agents/model_map.json').read_text(encoding='utf-8'))
@@ -67,7 +67,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. `antigravity_hooks.py PreToolUse` denies missing/mismatched `Model` on an exact-pinned role and allows the exact configured `Model`.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       python -c "
       import json, os, subprocess, sys
       def run(args):
@@ -88,7 +88,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B2. Focused Antigravity agent and hook test suites pass with zero failures.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       pytest tests/test_antigravity_agents.py tests/test_antigravity_hooks.py
       ```
       Pass: final summary line shows `passed in` (48 passed, 0 failed) <!-- src: tests/test_antigravity_agents.py test_repo_antigravity_brain_agents_are_in_sync_and_valid -->.
@@ -98,12 +98,12 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## C. Live Antigravity CLI fresh-session check
 
-- [ ] **C1. In a fresh Antigravity CLI (`agy`) session in `/home/simplex/projects/simplex_mind`, invoking `Explore` runs on `gemini-helium-high` (not Hydrogen).**
-      1. Start a fresh `agy` session in `/home/simplex/projects/simplex_mind` (an already-running session cached the pre-change `.agents/agents/*.md` files at startup and must not be used for this step).
+- [ ] **C1. In a fresh Antigravity CLI (`agy`) session in `~/projects/simplex_mind`, invoking `Explore` runs on `gemini-helium-high` (not Hydrogen).**
+      1. Start a fresh `agy` session in `~/projects/simplex_mind` (an already-running session cached the pre-change `.agents/agents/*.md` files at startup and must not be used for this step).
       2. Ask the session: `Invoke Explore (Prompt: 'Reply with a single word: ok. Do not call any tools.') and give me its transcript path.`
       3. In a terminal, inspect the logged model on the returned transcript path (or check the newest subagent transcript with the command below):
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       python -c "
       import pathlib, re
       logs = sorted(pathlib.Path.home().glob('.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl'), key=lambda p: p.stat().st_mtime, reverse=True)

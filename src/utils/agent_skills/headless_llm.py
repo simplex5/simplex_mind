@@ -106,6 +106,8 @@ def build_prompt_cmd(backend: str, exe: str, *, model: Optional[str] = None,
             cmd += ["--model", model]
         if effort:
             cmd += ["--effort", effort]
+        if no_tools:
+            cmd += ["--mode", "plan"]
         return cmd
     if backend == "hermes":
         cmd = [exe, "chat", "--query-file", "-", "--oneshot", "-Q"]

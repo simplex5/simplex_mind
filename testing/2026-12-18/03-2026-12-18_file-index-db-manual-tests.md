@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] A terminal in `/home/simplex/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] A terminal in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /home/simplex/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/bin/activate
       ```
       Inside an agent session the venv is not active: use `venv/bin/simplex ...` and `venv/bin/python ...` (at a Claude Code prompt, prefix with `! `).
@@ -25,7 +25,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. Incremental sync builds `database/file_index.db` and `simplex doctor` reports `file index` and `db integrity` OK.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       simplex files sync && simplex doctor | grep -E "file index|db integrity"
       ```
       Pass: first line starts with `File index synced: ` (`<!-- src: file_index.py _cmd_sync -->`), followed by `[ OK ] file index:` (`<!-- src: doctor.py check_file_index -->`) and `[ OK ] db integrity:` (`<!-- src: doctor.py check_db_integrity -->`).
@@ -33,7 +33,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A2. Critical-tag query `claude-ref` finds `tests/fixtures/readiness-project/CLAUDE.md.ref` (filename-only match).**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       simplex files query --tag claude-ref --no-sync | grep -F "tests/fixtures/readiness-project/CLAUDE.md.ref"
       ```
       Pass: prints `tests/fixtures/readiness-project/CLAUDE.md.ref  [tests | auto]  tags: claude,claude-ref` (`<!-- src: file_index.py _cmd_query -->`).
@@ -41,7 +41,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A3. Manual tags survive `simplex files sync --force` and remove cleanly (isolated temp DB).**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-326/check-a3
+      cd ~/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-326/check-a3
       rm -rf "${D:?}" && mkdir -p "$D"
       simplex files sync --db "$D/idx.db" >/dev/null
       BEFORE=$(simplex files query --tag checklist-smoke --no-sync --db "$D/idx.db" | grep -c "^README.md  ")
@@ -58,7 +58,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A4. `simplex files summarize --dry-run` previews eligible files with zero spend and does not create a missing DB.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-326/check-a4
+      cd ~/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-326/check-a4
       rm -rf "${D:?}" && mkdir -p "$D"
       OUT=$(simplex files summarize --role brain-cli --limit 2 --dry-run --db "$D/dry.db")
       EXISTS=$([ -e "$D/dry.db" ] && echo yes || echo no)
@@ -70,7 +70,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A5. Corrupt `database/file_index.db` self-heals on `simplex files sync` (isolated temp DB).**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-326/check-a5
+      cd ~/projects/simplex_mind && source venv/bin/activate && D=.work/SIMP-D1-326/check-a5
       rm -rf "${D:?}" && mkdir -p "$D"
       printf 'not a sqlite database' > "$D/corrupt.db"
       BEFORE=$(python -c "import sys; from pathlib import Path; sys.path.insert(0, 'src/utils/agent_skills'); import file_index; print(file_index.index_health(Path('.'), db_path=Path('$D/corrupt.db'))['status'])")
@@ -84,7 +84,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A6. SessionStart hook (`session_digest.py --hook`) refreshes `database/file_index.db` fail-open and emits valid hook JSON.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       python -c "import json, subprocess, sys; from pathlib import Path; sys.path.insert(0, 'src/utils/agent_skills'); import file_index; r = subprocess.run([sys.executable, 'src/utils/agent_skills/memory/session_digest.py', '--hook'], input=json.dumps({'session_id': 'checklist-a6', 'source': 'startup'}), text=True, capture_output=True, check=True); env = json.loads(r.stdout); ev = env['hookSpecificOutput']['hookEventName']; st = file_index.index_health(Path('.'))['status']; print(f'HOOK_JSON=ok EVENT={ev} DB_STATUS={st}')"
       ```
       Pass: prints `HOOK_JSON=ok EVENT=SessionStart DB_STATUS=ok` (`<!-- src: session_digest.py main -->`, `<!-- src: file_index.py index_health -->`).
@@ -92,7 +92,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A7. Focused automated test suite passes for file index, doctor, hooks, commit audit, rule guard, and agent sync.**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       TMPDIR=/tmp pytest -n auto tests/test_file_index.py tests/test_doctor.py tests/test_session_digest.py tests/test_git_commit.py tests/test_rule_guard.py tests/test_repo_consistency.py tests/test_antigravity_agents.py
       ```
       Pass: exits 0 and ends with `555 passed in ` (or more) with no failures (`<!-- src: tests/test_file_index.py -->`).
@@ -104,7 +104,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. Live `simplex files summarize` calls your configured headless CLI backend on one file and stores an `llm` summary (SPENDS MONEY).**
       ```
-      cd /home/simplex/projects/simplex_mind && source venv/bin/activate
+      cd ~/projects/simplex_mind && source venv/bin/activate
       simplex files summarize --path src/simplex_cli/cli.py --limit 1 && simplex files query --summary-source llm --no-sync | grep -F "src/simplex_cli/cli.py"
       ```
       Pass: prints `Summarized 1/1 file(s) via ` (`<!-- src: file_index.py _cmd_summarize -->`) followed by a line starting with `src/simplex_cli/cli.py  [brain-cli | llm]` (`<!-- src: file_index.py _cmd_query -->`).

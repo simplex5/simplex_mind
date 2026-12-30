@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,7 @@ TRINITY_MODEL_SLUG = "claude-opus-5-5-high"
 TRINITY_MODEL_DISPLAY = "Claude Opus 5.5 (High)"
 TRINITY_PROMPT_REL = ".agents/custom/trinity.md"
 DEFAULT_TIMEOUT_SECS = 300
+_RESUME_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 DEFAULT_SPEAKER_MODELS: Dict[str, str] = {
     "neo": "Gemini Neon (XHigh)",
@@ -118,8 +120,11 @@ def build_agy_command(
         "--dangerously-skip-permissions",
         "--disable-slash-commands",
     ]
-    if resume_id:
-        cmd.extend(["--resume", str(resume_id)])
+    if resume_id is not None and str(resume_id) != "":
+        rid = str(resume_id)
+        if not _RESUME_ID_RE.fullmatch(rid):
+            raise TrinityError(f"invalid resume_id: {rid!r}")
+        cmd.extend(["--resume", rid])
     cmd.append(f"-p={prompt_text}")
     return cmd
 

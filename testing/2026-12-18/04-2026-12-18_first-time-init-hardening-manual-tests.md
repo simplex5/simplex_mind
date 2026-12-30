@@ -10,9 +10,9 @@ code (a different branch runs different code; verify after the merge, not before
 
 ## Prerequisites
 
-- [ ] Git Bash in `H:/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
+- [ ] Git Bash in `~/projects/simplex_mind` with the venv active (prompt starts with `(venv)`):
       ```
-      cd /h/projects/simplex_mind
+      cd ~/projects/simplex_mind
       source venv/Scripts/activate
       ```
       PowerShell: `venv\Scripts\Activate.ps1`. Inside an agent session the venv is not
@@ -26,7 +26,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A1. Focused test suite covering Antigravity hooks, local CI, and doctor passes.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -m pytest tests/test_antigravity_hooks.py tests/test_local_ci.py tests/test_doctor.py
       ```
       Pass: final summary line reports `passed` with `0 failed` (no errors, e.g. `254 passed in ...`). <!-- src: tests/test_antigravity_hooks.py test_repo_agents_hooks_json_bare_clone_live_shell; tests/test_local_ci.py test_clone_env_and_bootstrap_isolate_hermes_home; tests/test_doctor.py test_agy_config_states -->
@@ -34,7 +34,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A2. Ruff lint and `.github/workflows/ci.yml` YAML parse cleanly.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       ruff check . && python -c "import yaml, pathlib; data = yaml.safe_load(pathlib.Path('.github/workflows/ci.yml').read_text(encoding='utf-8')); print('ci.yml jobs:', sorted(data['jobs'].keys()))"
       ```
       Pass: prints `All checks passed!` and `ci.yml jobs: ['bootstrap', 'test']`. <!-- src: .github/workflows/ci.yml jobs -->
@@ -42,7 +42,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A3. `simplex doctor` reports both `agy hooks` and the new `agy config` check as `[ OK ]`.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       simplex doctor | grep -E "agy hooks:|agy config:"
       ```
       Pass: prints both lines:
@@ -52,7 +52,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A4. `simplex agents sync --check` confirms all Antigravity and Hermes brain agents and overflow rules are in sync.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       simplex agents sync --check
       ```
       Pass: exits 0 and prints `OK 20 Antigravity brain agent(s) in sync with .claude/agents/ and .agents/model_map.json;` with `N overflow rule chunk(s) in sync; 14 Hermes brain agent(s) in sync`. <!-- src: src/utils/agent_skills/antigravity_agents.py main -->
@@ -60,7 +60,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **A5. `database/ARCHITECTURE.md` documents hooks.db table 7 (`memory_audit_reviews`), `MEMORY_AUDIT_HOOK`, `memory/memory_audit.py`, and `memory/memory_set_importance.py`.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -c "import pathlib; t = pathlib.Path('database/ARCHITECTURE.md').read_text(encoding='utf-8'); missing = [k for k in ('memory_audit_reviews', 'MEMORY_AUDIT_HOOK', 'memory/memory_audit.py', 'memory_set_importance.py') if k not in t]; print('OK all 4 documented' if not missing else f'MISSING: {missing}')"
       ```
       Pass: prints `OK all 4 documented`. <!-- src: database/ARCHITECTURE.md section 4 -->
@@ -72,7 +72,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B1. Live `local_ci.step_fresh_clone` on a bare clone of HEAD verifies `.agents/hooks.json` falls back to system Python without `venv/` and emits `ONBOARDING INCOMPLETE`.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -c "import pathlib, sys, tempfile; sys.path.insert(0, 'src/utils/agent_skills'); import local_ci; repo = pathlib.Path('.').resolve(); sha = local_ci.resolve_sha(repo, 'HEAD'); tmp = pathlib.Path(tempfile.mkdtemp(prefix='chk287-fresh-')).resolve(); clone = local_ci.clone_at(repo, sha, tmp / 'brain'); r = local_ci.step_fresh_clone({'clone': clone, 'env': local_ci._clone_env(clone), 'tmp': tmp, 'repo_root': repo, 'sha': sha}); print(f'fresh_clone ok={r.ok} detail={r.detail!r}'); local_ci._remove_tree(tmp); sys.exit(0 if r.ok else 1)"
       ```
       Pass: exits 0 and prints `fresh_clone ok=True detail=''`. <!-- src: src/utils/agent_skills/local_ci.py step_fresh_clone -->
@@ -80,7 +80,7 @@ code (a different branch runs different code; verify after the merge, not before
 
 - [ ] **B2. Live `local_ci.step_bootstrap` on a temp clone of HEAD isolates `HERMES_HOME`, runs `bootstrap.sh` twice, verifies `.agents/hooks.json` venv resolution + `Session Digest` + `simplex agents sync --check`, and passes `readiness_check.sh`.**
       ```
-      cd /h/projects/simplex_mind && source venv/Scripts/activate
+      cd ~/projects/simplex_mind && source venv/Scripts/activate
       python -c "import pathlib, sys, tempfile; sys.path.insert(0, 'src/utils/agent_skills'); import local_ci; repo = pathlib.Path('.').resolve(); sha = local_ci.resolve_sha(repo, 'HEAD'); tmp = pathlib.Path(tempfile.mkdtemp(prefix='chk287-boot-')).resolve(); r = local_ci.step_bootstrap({'clone': tmp / 'brain', 'env': {}, 'tmp': tmp, 'repo_root': repo, 'sha': sha, 'bootstrap': True}); hits = [ln.strip() for ln in r.output.splitlines() if any(k in ln for k in ('[ OK ] agy config:', '[ OK ] hermes:', 'READINESS:'))]; print(f'bootstrap ok={r.ok} detail={r.detail!r}'); print('\n'.join(hits[-4:])); local_ci._remove_tree(tmp); sys.exit(0 if r.ok else 1)"
       ```
       Expected — do not report: takes ~1 to 2 minutes because it creates a fresh venv and runs `bootstrap.sh` twice (reusing cached pip wheels and fastembed model).

@@ -36,6 +36,7 @@ Design (user decision SIMP-M-D2-372, Option A; fixes SIMP-D4-013):
 
 import json
 import os
+import posixpath
 import re
 import sys
 import time
@@ -180,7 +181,8 @@ def _is_doc_or_scratch_edit(tool_input: dict) -> bool:
     raw = str((tool_input or {}).get("file_path") or (tool_input or {}).get("notebook_path") or "").strip()
     if not raw:
         return False
-    norm = Path(raw.replace("\\", "/"))
+    norm_str = posixpath.normpath(raw.replace("\\", "/"))
+    norm = Path(norm_str)
     if norm.suffix.lower() in evidence_capture.DOC_SUFFIXES:
         return True
     return ".work" in norm.parts

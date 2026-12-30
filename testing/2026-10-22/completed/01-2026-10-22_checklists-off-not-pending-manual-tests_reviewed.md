@@ -7,7 +7,7 @@ A project whose `projects.yaml` entry says `checklists: false` closes its work o
 overview already counted 0 pending checklists for it. The checklist list and the Issues screen still
 counted its files as pending (simplex_mind group plan C15, piece 7, item B5). Now they agree: such a
 file stays listed, shows a neutral `Checklists off` badge, and is left out of every pending count.
-Section B switches checklists off for `deals` (it has 1 pending checklist), looks, and switches them on again.
+Section B switches checklists off for `alpha` (it has 1 pending checklist), looks, and switches them on again.
 
 **Verified against:** 1fa6bf355a68ea8bea3eb0ca6f318880db030146
 **Covers:** server/routes/checklists.py, web/src/checklist/ChecklistList.tsx, web/src/issues/IssuesScreen.tsx, web/src/issues/checklistProgress.ts
@@ -77,13 +77,13 @@ code (a different branch runs different code; verify after the merge, not before
       [agent] PASS: Test Files 35 passed (35); Tests 774 passed (774).
       ```
 
-## B. Switch deals' checklists off and look (yours: it restarts your dashboard and uses your browser)
+## B. Switch alpha's checklists off and look (yours: it restarts your dashboard and uses your browser)
 
-- [x] **B1. Switch checklists off for deals and restart the dashboard.** First:
+- [x] **B1. Switch checklists off for alpha and restart the dashboard.** First:
       ```
-      cp ~/projects/simplex_mind/projects.yaml /tmp/dash073-projects.yaml.bak && ~/projects/simplex_mind/venv/bin/python -c "import pathlib; p=pathlib.Path.home()/'projects/simplex_mind/projects.yaml'; s=p.read_text(); n=s.replace('    ticket_prefix: DEAL\n', '    ticket_prefix: DEAL\n    checklists: false\n', 1); assert n != s, 'deals entry not found'; p.write_text(n); print('OK deals: checklists: false')"
+      cp ~/projects/simplex_mind/projects.yaml /tmp/dash073-projects.yaml.bak && ~/projects/simplex_mind/venv/bin/python -c "import pathlib; p=pathlib.Path.home()/'projects/simplex_mind/projects.yaml'; s=p.read_text(); n=s.replace('    ticket_prefix: ALPH\n', '    ticket_prefix: ALPH\n    checklists: false\n', 1); assert n != s, 'alpha entry not found'; p.write_text(n); print('OK alpha: checklists: false')"
       ```
-      Pass: `OK deals: checklists: false`.
+      Pass: `OK alpha: checklists: false`.
       Then restart the dashboard so it runs the new code: in the terminal where `simplex-dashboard` is running, press
       Ctrl-C, then run `simplex-dashboard` again.
       Pass: the browser opens the dashboard.
@@ -93,57 +93,57 @@ code (a different branch runs different code; verify after the merge, not before
 
       **Seen:**
       ```
-      [agent] For you: it restarts your own dashboard. In a sandbox copy the same insert printed OK deals: checklists: false.
+      [agent] For you: it restarts your own dashboard. In a sandbox copy the same insert printed OK alpha: checklists: false.
       ```
 
-- [x] **B2. The server says deals' checklist is pending with checklists off, and the overview counts 0.**
+- [x] **B2. The server says alpha's checklist is pending with checklists off, and the overview counts 0.**
       ```
-      TOK=$(cat data/token); curl -s -H "X-SM-Token: $TOK" http://127.0.0.1:4317/api/checklists | ~/projects/simplex_mind/venv/bin/python -c "import sys, json; [print(r['project'], 'pending=%s' % r['pending'], 'checklists_enabled=%s' % r.get('checklists_enabled')) for r in json.load(sys.stdin) if r['project'] == 'deals' and r['pending']]"; curl -s -H "X-SM-Token: $TOK" http://127.0.0.1:4317/api/overview | ~/projects/simplex_mind/venv/bin/python -c "import sys, json; print([p['pending_checklists'] for p in json.load(sys.stdin)['per_project'] if p['name'] == 'deals'])"
+      TOK=$(cat data/token); curl -s -H "X-SM-Token: $TOK" http://127.0.0.1:4317/api/checklists | ~/projects/simplex_mind/venv/bin/python -c "import sys, json; [print(r['project'], 'pending=%s' % r['pending'], 'checklists_enabled=%s' % r.get('checklists_enabled')) for r in json.load(sys.stdin) if r['project'] == 'alpha' and r['pending']]"; curl -s -H "X-SM-Token: $TOK" http://127.0.0.1:4317/api/overview | ~/projects/simplex_mind/venv/bin/python -c "import sys, json; print([p['pending_checklists'] for p in json.load(sys.stdin)['per_project'] if p['name'] == 'alpha'])"
       ```
-      Pass: `deals pending=True checklists_enabled=False`, then `[0]`.
+      Pass: `alpha pending=True checklists_enabled=False`, then `[0]`.
       <!-- src: server/routes/checklists.py _row checklists_enabled; server/routes/overview.py per_project -->
       Fail: `checklists_enabled=None` (the dashboard still runs the old code: redo B1's restart) or `=True`.
 
       **Seen:**
       ```
-      [agent] For you, after B1 on your dashboard. In a sandbox copy: before B1 deals pending=True checklists_enabled=True and [1]; after it deals pending=True checklists_enabled=False and [0].
+      [agent] For you, after B1 on your dashboard. In a sandbox copy: before B1 alpha pending=True checklists_enabled=True and [1]; after it alpha pending=True checklists_enabled=False and [0].
       ```
 
-- [x] **B3. The Checklists page leaves deals out of Pending and shows the badge.** In the dashboard, open Checklists
-      (`http://127.0.0.1:4317/checklists`) and choose the project `deals`.
-      Pass: the tab reads `PENDING 0` and lists no checklist; under `ALL 1`, deals' one checklist shows the grey
+- [x] **B3. The Checklists page leaves alpha out of Pending and shows the badge.** In the dashboard, open Checklists
+      (`http://127.0.0.1:4317/checklists`) and choose the project `alpha`.
+      Pass: the tab reads `PENDING 0` and lists no checklist; under `ALL 1`, alpha's one checklist shows the grey
       `CHECKLISTS OFF` badge (not `PENDING`). The page draws these labels in capitals. <!-- src: web/src/checklist/ChecklistList.tsx countsAsPending, the badge -->
       **Expected, do not report:** the empty Pending list may say `NO CHECKLISTS MATCH THESE FILTERS` rather than `NO
       PENDING CHECKLISTS`: that wording looks at every project's rows, and other projects still have pending checklists.
-      Fail: deals' checklist is under `Pending`, or shows the `Pending` badge.
+      Fail: alpha's checklist is under `Pending`, or shows the `Pending` badge.
 
       **Seen:**
       ```
-      [agent] For you: the look in your browser. In a sandbox copy with deals off: the tabs read ALL 1 and PENDING 0, and deals' row showed the grey CHECKLISTS OFF badge.
+      [agent] For you: the look in your browser. In a sandbox copy with alpha off: the tabs read ALL 1 and PENDING 0, and alpha's row showed the grey CHECKLISTS OFF badge.
       ```
 
-- [x] **B4. The Issues screen leaves deals out too.** Open Issues (`http://127.0.0.1:4317/review/issues`) and choose
-      only the project `deals`.
+- [x] **B4. The Issues screen leaves alpha out too.** Open Issues (`http://127.0.0.1:4317/review/issues`) and choose
+      only the project `alpha`.
       Pass: the tab reads `CHECKLIST 0` and the `CHECKLIST` readout at the top right shows `-`.
-      Fail: the tab counts 1, or the readout names deals' checklist.
+      Fail: the tab counts 1, or the readout names alpha's checklist.
 
       **Seen:**
       ```
-      [agent] For you: in a sandbox copy with deals off, Issues for deals showed CHECKLIST 0 on the tab and - as the CHECKLIST readout.
+      [agent] For you: in a sandbox copy with alpha off, Issues for alpha showed CHECKLIST 0 on the tab and - as the CHECKLIST readout.
       ```
 
-- [x] **B5. Switch deals' checklists on again** (run it even if this box already shows a mark).
+- [x] **B5. Switch alpha's checklists on again** (run it even if this box already shows a mark).
       ```
       cp /tmp/dash073-projects.yaml.bak ~/projects/simplex_mind/projects.yaml && rm /tmp/dash073-projects.yaml.bak && grep -c "checklists: false" ~/projects/simplex_mind/projects.yaml
       ```
-      Pass: `0`. Reload the Checklists page: deals' checklist shows `PENDING` again (the server reads `projects.yaml`
+      Pass: `0`. Reload the Checklists page: alpha's checklist shows `PENDING` again (the server reads `projects.yaml`
       on every request, so no restart is needed).
       Fail: a number above `0`, or `No such file` (B1's backup is missing: remove the `checklists: false` line under
-      `deals:` by hand).
+      `alpha:` by hand).
 
       **Seen:**
       ```
-      [agent] For you, run it even with this note: it restores your projects.yaml. In the sandbox the line was removed, grep counted 0 and deals showed checklists_enabled=True again.
+      [agent] For you, run it even with this note: it restores your projects.yaml. In the sandbox the line was removed, grep counted 0 and alpha showed checklists_enabled=True again.
       ```
 
 ---
@@ -165,6 +165,6 @@ code (a different branch runs different code; verify after the merge, not before
 | `npx vitest run` (in `web/`) | The dashboard's web tests; no spend |
 | `simplex-dashboard` | Starts the dashboard and opens the browser |
 | `curl -s -H "X-SM-Token: $TOK" http://127.0.0.1:4317/api/...` | Reads the dashboard's API with its token (read-only) |
-| the B1 and B5 commands | Write your local `projects.yaml` (B1 adds one line under `deals:`, B5 restores the copy) |
+| the B1 and B5 commands | Write your local `projects.yaml` (B1 adds one line under `alpha:`, B5 restores the copy) |
 
 Nothing here writes anything unless a step says so.
