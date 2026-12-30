@@ -630,7 +630,13 @@ inherit their SessionStart stamp, `simplex project use <name>` / `--clear` switc
 without touching `database/config.json`, `antigravity_hooks.py` propagates conversation ids and writes
 subagent `follow` rows, the resolver (step 0b), relay, agent guard, digest, protocol gate, and
 `simplex project clean` all read `agy_project`, and `scripts/agy_statusline.sh` displays only that
-session's project (`PROJECT <name> (session)` or `PROJECT none (brain)`).
+session's project (`PROJECT <name> (session)` or `PROJECT none (brain)`). Since SIMP-D1-348 (2026-12-30),
+Antigravity CLI tabs persist their active project across `/clear` and `/resume` via a dedicated `agy_tab`
+pointer row in `database/hooks.db` (keyed on the interactive `agy` ancestor process; synced on root
+`SessionStart` and root `PreInvocation` turn 0; checked by `doctor.py`'s `check_agy_tab_anchor`), and
+root `SessionStart` (`antigravity_hooks.py` -> `session_digest.py --hook --agy-inline-ref`) emits 2-step
+`injectSteps` placing the static formatted ref file first (`refContext`, `<= 46,080` UTF-8 bytes, falling
+back to `mode="read"` with `budget_label` above that) and the dynamic digest second (`additionalContext`).
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands

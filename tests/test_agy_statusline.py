@@ -599,3 +599,87 @@ def test_bash_finds_git_bash_for_mingw64_and_cmd_layouts(tmp_path, monkeypatch):
         git_exe.write_text("", encoding="utf-8")
         monkeypatch.setattr(shutil, "which", lambda name, g=str(git_exe): g if name == "git" else None)
         assert _bash(is_windows=True) == str(bash_exe)
+
+
+def _install_stub_hook_state(ws: Path, tab_key: str) -> None:
+    """Place a deterministic `hook_state.py` inside `ws` so statusline's
+    `agy_tab_key()` fallback works identically across Linux, macOS, and Windows."""
+    hs = ws / "src" / "utils" / "agent_skills" / "memory" / "hook_state.py"
+    hs.parent.mkdir(parents=True, exist_ok=True)
+    hs.write_text(
+        f"def agy_tab_key():\n    return {tab_key!r}\n",
+        encoding="utf-8",
+    )
+
+
+def test_agy_statusline_falls_back_to_agy_tab_after_clear_and_with_empty_session_id(tmp_path):
+    """SIMP-D1-348: when a brand-new cleared conversation has no agy_project/session row
+    yet — or conversation_id is empty — statusline resolves via agy_tab -> last_root,
+    never collides on a shared `-default` cache file, and respects explicit project=''."""
+    ws = tmp_path / "brain"
+    proj_a = tmp_path / "alpha"
+    proj_b = tmp_path / "beta"
+    (ws / "database").mkdir(parents=True)
+    (proj_a / "database").mkdir(parents=True)
+    (proj_b / "database").mkdir(parents=True)
+    (ws / "projects.yaml").write_text(
+        f"projects:\n"
+        f"  alpha:\n    path: {proj_a}\n    prefix: ALPH\n"
+        f"  beta:\n    path: {proj_b}\n    prefix: BETA\n",
+        encoding="utf-8",
+    )
+    _install_stub_hook_state(ws, "agy-555-777")
+    db = _seed_hooks_db(ws, [
+        ("conv-old", "agy_project", json.dumps({"project": "alpha", "by": "use", "at": "2026-12-30 00:00:00"})),
+        ("agy-555-777", "agy_tab", json.dumps({"last_root": "conv-old", "updated_at": "2026-12-30 00:00:00"})),
+        ("conv-cleared", "agy_project", json.dumps({"project": "", "by": "clear", "at": "2026-12-30 00:00:01"})),
+    ])
+
+    # 1. Brand-new cleared conversation id with no row yet -> falls back to agy_tab -> alpha
+    out_new = _run_statusline(tmp_path, {
+        "cwd": str(ws),
+        "conversation_id": "conv-brand-new",
+        "model": {"display_name": "Gemini"},
+        "workspace": {"current_dir": str(ws)},
+    }, workspace=ws)
+    assert "PROJECT alpha (session)" in out_new
+
+    # 2. Explicit empty agy_project on current session does NOT fall back to agy_tab
+    out_cleared = _run_statusline(tmp_path, {
+        "cwd": str(ws),
+        "conversation_id": "conv-cleared",
+        "model": {"display_name": "Gemini"},
+        "workspace": {"current_dir": str(ws)},
+    }, workspace=ws)
+    assert "PROJECT none (brain)" in out_cleared
+
+    # 3. Empty conversation_id resolves via agy_tab and NEVER writes `...-default` cache
+    out_empty_1 = _run_statusline(tmp_path, {
+        "cwd": str(ws),
+        "conversation_id": "",
+        "model": {"display_name": "Gemini"},
+        "workspace": {"current_dir": str(ws)},
+    }, workspace=ws)
+    assert "PROJECT alpha (session)" in out_empty_1
+    assert not (tmp_path / "cache" / "agy-statusline-session-project-default").exists()
+
+    # 4. Second tab / updated agy_tab with empty conversation_id sees beta immediately (no -default collision)
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) VALUES (?, ?, ?)",
+        ("conv-b", "agy_project", json.dumps({"project": "beta", "by": "use", "at": "2026-12-30 00:00:02"})),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) VALUES (?, ?, ?)",
+        ("agy-555-777", "agy_tab", json.dumps({"last_root": "conv-b", "updated_at": "2026-12-30 00:00:02"})),
+    )
+    conn.commit()
+    conn.close()
+
+    out_empty_2 = _run_statusline(tmp_path, {
+        "cwd": str(ws),
+        "model": {"display_name": "Gemini"},
+        "workspace": {"current_dir": str(ws)},
+    }, workspace=ws)
+    assert "PROJECT beta (session)" in out_empty_2
+    assert not (tmp_path / "cache" / "agy-statusline-session-project-default").exists()

@@ -41,10 +41,15 @@ projects:
 - On `master` or `develop` with no setting, no project is active.
 - A Hermes or Antigravity CLI session keeps its own project: a record in `database/hooks.db` keyed on
   `HERMES_SESSION_ID` (`hermes_project`) or `ANTIGRAVITY_CONVERSATION_ID` (`agy_project`), never the
-  shared setting or git branch. A new Hermes or Antigravity CLI session starts with no project
-  (pre-existing stamped Antigravity tabs inherit their `SessionStart` stamp); a delegated subagent
-  child follows its parent's project (`follow` row / `ANTIGRAVITY_ROOT_CONVERSATION_ID` fallback) and
-  cannot switch.
+  shared setting or git branch. A fresh Hermes session or fresh Antigravity CLI tab starts with no
+  project (pre-existing stamped Antigravity tabs inherit their `SessionStart` stamp); an
+  Antigravity tab persists its active project across `/clear` and `/resume` via a dedicated
+  `agy_tab` pointer row in `database/hooks.db` (keyed on the interactive `agy` ancestor process,
+  synced on root `SessionStart` and root `PreInvocation` turn 0), and root `SessionStart` injects
+  the project's `ref_file` inline in Step 1 of a 2-step `injectSteps` payload whenever its formatted
+  section is `<= 46,080` UTF-8 bytes (falling back to `read_file` above that). A delegated subagent
+  child follows its parent's project (`follow` row / `ANTIGRAVITY_ROOT_CONVERSATION_ID` fallback),
+  does not use `agy_tab` or `--agy-inline-ref`, and cannot switch.
 
 ## Switching
 

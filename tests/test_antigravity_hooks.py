@@ -1513,3 +1513,208 @@ def test_post_tool_use_read_file_end_to_end_with_evidence_capture(tmp_path, monk
     )
     assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-e2e")["read_at"] is not None
     assert _coverage_rows() == []
+
+
+# ── SIMP-D1-348: root detection, mismatch guard & PreInvocation agy_tab sync ─
+
+
+def test_is_root_session_uses_payload_not_stale_env(monkeypatch):
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "stale-env-root")
+    assert agy_hooks._is_root_session({"conversationId": "c1"}) is True
+    assert agy_hooks._is_root_session({"conversationId": "c1", "rootConversationId": "c1"}) is True
+    assert agy_hooks._is_root_session({"conversationId": "c2", "rootConversationId": "c1"}) is False
+    assert agy_hooks._is_root_session({"session_id": "c2", "root_conversation_id": "c1"}) is False
+    assert agy_hooks._is_root_session({}) is False
+    assert agy_hooks._is_root_session({"conversationId": "   "}) is False
+
+
+def test_mismatch_guard_sets_simplex_agy_no_tab_before_child_env_overwrite(tmp_path, monkeypatch):
+    # Mismatched env vs payload -> SIMPLEX_AGY_NO_TAB=1 set before ANTIGRAVITY_CONVERSATION_ID overwrite
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "live-tab-conv")
+    payload = {"conversationId": "hand-run-conv"}
+    assert agy_hooks._is_mismatched_invocation(payload) is True
+    env = agy_hooks._child_env(tmp_path, payload)
+    assert env["SIMPLEX_AGY_NO_TAB"] == "1"
+    assert env["ANTIGRAVITY_CONVERSATION_ID"] == "hand-run-conv"
+
+    # Matching env vs payload -> no suppression
+    matching = {"conversationId": "live-tab-conv"}
+    assert agy_hooks._is_mismatched_invocation(matching) is False
+    env_match = agy_hooks._child_env(tmp_path, matching)
+    assert "SIMPLEX_AGY_NO_TAB" not in env_match
+
+    # Unset env -> no suppression
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID")
+    assert agy_hooks._is_mismatched_invocation(payload) is False
+    env_unset = agy_hooks._child_env(tmp_path, payload)
+    assert "SIMPLEX_AGY_NO_TAB" not in env_unset
+
+
+def test_pre_invocation_syncs_agy_tab_on_resume_and_skips_when_current_or_guarded(tmp_path, monkeypatch):
+    from memory import hook_state
+
+    root = _make_fake_repo(tmp_path, ["memory/protocol_gate.py", "memory/memory_recall.py"])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"{}"))
+    monkeypatch.setattr(hook_state, "_find_agy_ancestor", lambda: (321, "654"))
+
+    # Seed tab pointing at conv-A
+    assert hook_state.set_agy_tab("agy-321-654", "conv-A")
+
+    # 1. /resume of conv-B fires PreInvocation(invocationNum=0) -> updates agy_tab to conv-B
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "conv-B", "invocationNum": 0, "lastUserInput": "continue"},
+        repo_root=root,
+    )
+    assert hook_state.read_agy_tab("agy-321-654") == ("ok", "conv-B")
+
+    # 2. Steady-state turn on conv-B: fast path skips set_agy_tab (zero writes!)
+    writes = []
+    real_set = hook_state.set_agy_tab
+    monkeypatch.setattr(hook_state, "set_agy_tab", lambda k, s: writes.append((k, s)) or real_set(k, s))
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "conv-B", "invocationNum": 0, "lastUserInput": "next"},
+        repo_root=root,
+    )
+    assert writes == []
+
+    # 3. invocationNum > 0 skips sync
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "conv-C", "invocationNum": 1, "lastUserInput": "tool step"},
+        repo_root=root,
+    )
+    assert writes == []
+    assert hook_state.read_agy_tab("agy-321-654") == ("ok", "conv-B")
+
+    # 4. Delegated subagent skips sync
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "sub-1", "rootConversationId": "conv-B", "invocationNum": 0, "lastUserInput": "go"},
+        repo_root=root,
+    )
+    assert writes == []
+    assert hook_state.read_agy_tab("agy-321-654") == ("ok", "conv-B")
+
+    # 5. Mismatched env skips sync
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-B")
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "fake-conv", "invocationNum": 0, "lastUserInput": "hand run"},
+        repo_root=root,
+    )
+    assert writes == []
+    assert hook_state.read_agy_tab("agy-321-654") == ("ok", "conv-B")
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID")
+
+    # 6. SIMPLEX_AGY_NO_TAB=1 skips sync
+    monkeypatch.setenv("SIMPLEX_AGY_NO_TAB", "1")
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "conv-D", "invocationNum": 0, "lastUserInput": "suppressed"},
+        repo_root=root,
+    )
+    assert writes == []
+    assert hook_state.read_agy_tab("agy-321-654") == ("ok", "conv-B")
+    monkeypatch.delenv("SIMPLEX_AGY_NO_TAB")
+
+    # 7. Omitted invocationNum (None) on root conv-E still syncs
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "conv-E", "lastUserInput": "resumed"},
+        repo_root=root,
+    )
+    assert writes == [("agy-321-654", "conv-E")]
+    assert hook_state.read_agy_tab("agy-321-654") == ("ok", "conv-E")
+
+
+# ── SIMP-D1-348 Piece 2: root-only --agy-inline-ref & 2-step injectSteps ─────
+
+
+def test_session_start_root_emits_two_inject_steps_ref_first(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    seen_cmds = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "systemMessage": "Latest greeting",
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "refContext": "## Project Ref File\nSTATIC REF\n",
+                    "additionalContext": "# Session Digest\nDYNAMIC DIGEST\n",
+                },
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "root-conv-1"},
+        repo_root=root,
+    )
+    assert "--hook" in seen_cmds[0]
+    assert "--agy-inline-ref" in seen_cmds[0]
+    assert out == {
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": "## Project Ref File\nSTATIC REF\n"}},
+            {"systemMessage": {"systemMessage": "# Session Digest\nDYNAMIC DIGEST\n"}},
+        ]
+    }
+
+
+def test_session_start_root_without_ref_context_emits_single_step(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    seen_cmds = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "systemMessage": "Latest greeting",
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "DIGEST ONLY",
+                },
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "root-conv-2"},
+        repo_root=root,
+    )
+    assert "--agy-inline-ref" in seen_cmds[0]
+    assert out == {"injectSteps": [{"systemMessage": {"systemMessage": "DIGEST ONLY"}}]}
+
+
+def test_session_start_delegated_subagent_omits_agy_inline_ref(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    seen_cmds = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "SUBAGENT DIGEST",
+                },
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "sub-conv-1", "rootConversationId": "root-conv-1"},
+        repo_root=root,
+    )
+    assert "--hook" in seen_cmds[0]
+    assert "--agy-inline-ref" not in seen_cmds[0]
+    assert out == {"injectSteps": [{"systemMessage": {"systemMessage": "SUBAGENT DIGEST"}}]}

@@ -500,9 +500,10 @@ def check_ref_unread(session_id: str, state: dict) -> str:
             f"and {ref.get('path')} ({ref.get('lines')} lines) is that project's ref file. Read the whole "
             f"file now with the Read tool, before anything else, and follow it for the rest of the session."
         )
+    limit_label = ref.get("budget_label") or "10,000-character hook limit"
     return (
         f"- REF FILE NOT READ: {ref.get('path')} ({ref.get('lines')} lines) was too large for "
-        f"the 10,000-character hook limit, so it was not injected at session start. "
+        f"the {limit_label}, so it was not injected at session start. "
         f"Read the whole file now with the Read tool, before anything else, and follow it for "
         f"the rest of the session."
     )

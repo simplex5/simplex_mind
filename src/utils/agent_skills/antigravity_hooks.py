@@ -302,11 +302,55 @@ def _transcript_step_response(transcript_path: str, step_idx: Any) -> Optional[D
     return None
 
 
+def _clean_id(value: Any) -> str:
+    """Clean a conversation id to the hooks' spelling (matching hook_state._clean_session)."""
+    if not isinstance(value, str):
+        return ""
+    stripped = value.strip()
+    if not stripped:
+        return ""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", stripped)[:64]
+
+
+def _is_root_session(payload: Dict[str, Any]) -> bool:
+    """True when `payload` describes a root Antigravity conversation (not a
+    delegated subagent and with a non-empty conversation id; SIMP-D1-348).
+    Reads `rootConversationId` / `root_conversation_id` strictly from `payload`,
+    never from a potentially stale `ANTIGRAVITY_ROOT_CONVERSATION_ID` env var."""
+    if not isinstance(payload, dict):
+        return False
+    sid = _clean_id(payload.get("conversationId") or payload.get("session_id") or "")
+    if not sid:
+        return False
+    root_sid = _clean_id(payload.get("rootConversationId") or payload.get("root_conversation_id") or "")
+    if root_sid and root_sid != sid:
+        return False
+    return True
+
+
+def _is_mismatched_invocation(payload: Dict[str, Any]) -> bool:
+    """True when the process already carries an `ANTIGRAVITY_CONVERSATION_ID`
+    that names a different conversation than `payload` (e.g. a hook run by hand
+    from an interactive tab's shell; SIMP-D1-348). Checked BEFORE `_child_env`
+    overwrites `ANTIGRAVITY_CONVERSATION_ID`."""
+    if not isinstance(payload, dict):
+        return False
+    env_conv = _clean_id(os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or "")
+    if not env_conv:
+        return False
+    payload_conv = _clean_id(payload.get("conversationId") or payload.get("session_id") or "")
+    if not payload_conv:
+        return False
+    return env_conv != payload_conv
+
+
 def _child_env(repo_root: Path, payload: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     env = dict(os.environ)
     env["CLAUDE_PROJECT_DIR"] = str(repo_root)
     env["PYTHONUTF8"] = "1"
     if isinstance(payload, dict):
+        if _is_mismatched_invocation(payload):
+            env["SIMPLEX_AGY_NO_TAB"] = "1"
         conv_id = payload.get("conversationId") or payload.get("session_id")
         if isinstance(conv_id, str) and conv_id.strip():
             env["ANTIGRAVITY_CONVERSATION_ID"] = conv_id.strip()
@@ -314,6 +358,40 @@ def _child_env(repo_root: Path, payload: Optional[Dict[str, Any]] = None) -> Dic
         if isinstance(root_id, str) and root_id.strip():
             env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] = root_id.strip()
     return env
+
+
+def _sync_agy_tab_pointer(payload: Dict[str, Any]) -> None:
+    """On root `PreInvocation` turn 0 (covers `/resume`, which skips
+    `SessionStart`), keep this tab's `agy_tab` pointer pointing at the current
+    root conversation (SIMP-D1-348). Fast path: one read-only SQLite lookup,
+    zero write on steady-state turns. Fail-open: never raises."""
+    if not isinstance(payload, dict):
+        return
+    try:
+        inv_num = payload.get("invocationNum")
+        if inv_num is not None and (isinstance(inv_num, bool) or not isinstance(inv_num, int) or inv_num != 0):
+            return
+        if os.environ.get("SIMPLEX_AGY_NO_TAB") == "1":
+            return
+        if _is_mismatched_invocation(payload):
+            return
+        if not _is_root_session(payload):
+            return
+        clean_sid = _clean_id(payload.get("conversationId") or payload.get("session_id") or "")
+        if not clean_sid:
+            return
+        try:
+            from memory import hook_state
+        except ImportError:
+            from .memory import hook_state
+        tab_key = hook_state.agy_tab_key()
+        if not tab_key:
+            return
+        status, last_root = hook_state.read_agy_tab(tab_key)
+        if status != "ok" or last_root != clean_sid:
+            hook_state.set_agy_tab(tab_key, clean_sid)
+    except Exception:
+        pass
 
 
 def _ensure_subagent_follow(payload: Dict[str, Any], repo_root: Path) -> None:
@@ -399,10 +477,28 @@ def _extract_context(output: Optional[Dict[str, Any]]) -> str:
     return ""
 
 
+def _extract_ref_context(output: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(output, dict):
+        return ""
+    hso = output.get("hookSpecificOutput")
+    if isinstance(hso, dict):
+        ctx = hso.get("refContext")
+        if isinstance(ctx, str) and ctx.strip():
+            return ctx
+    return ""
+
+
 def _inject_response(text: str) -> Dict[str, Any]:
     if not text.strip():
         return {}
     return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+
+
+def _inject_steps(texts: List[str]) -> Dict[str, Any]:
+    cleaned = [t for t in texts if isinstance(t, str) and t.strip()]
+    if not cleaned:
+        return {}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": t}} for t in cleaned]}
 
 
 def _handle_session_start(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
@@ -412,15 +508,16 @@ def _handle_session_start(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
         "source": "startup",
         **_common_fields(payload, repo_root),
     }
+    extra_args = ("--hook", "--agy-inline-ref") if _is_root_session(payload) else ("--hook",)
     res = _run_script(
         "memory/session_digest.py",
         hook_input,
         timeout=25,
-        extra_args=("--hook",),
+        extra_args=extra_args,
         repo_root=repo_root,
         source_payload=payload,
     )
-    return _inject_response(_extract_context(res))
+    return _inject_steps([_extract_ref_context(res), _extract_context(res)])
 
 
 def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
@@ -430,6 +527,7 @@ def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str
     inv_num = payload.get("invocationNum")
     if isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num != 0:
         return _inject_response("\n\n".join(advisories))
+    _sync_agy_tab_pointer(payload)
     prompt = payload.get("lastUserInput")
     if prompt is None:
         prompt = payload.get("prompt")

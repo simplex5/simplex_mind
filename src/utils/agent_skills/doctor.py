@@ -862,6 +862,54 @@ def check_tab_project(root: Path) -> dict:
     return _result(name, OK, f"newest /clear had CLAUDE_PID (why={words.get('why', 'unknown')})")
 
 
+def check_agy_tab_anchor(root: Path) -> dict:
+    """Whether Antigravity CLI root SessionStart found an interactive `agy`
+    ancestor process (SIMP-D1-348): a tab keeps its project across /clear and
+    /resume through `agy_tab`, keyed on that ancestor's pid + start time.
+    Reads the newest real Antigravity root SessionStart trace row in 7 days
+    (UUID session id; ignores `subagent`, `suppressed`, and non-UUID test ids).
+    Never FAIL."""
+    name = "agy tab anchor"
+    db = root / "database" / "hooks.db"
+    if not db.exists():
+        return _result(name, OK, "no hooks.db yet (created on first hook run)")
+    try:
+        con = connect_db(f"file:{db.as_posix()}?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT session_id, reason FROM hook_events WHERE hook = 'session_digest' "
+                "AND check_name = 'session_start' AND reason LIKE '% agy_anchor=%' "
+                "AND created_at > datetime('now', '-7 days') ORDER BY id DESC").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return _result(name, WARN, f"hooks.db unreadable ({e})", "see the hook events line")
+    picked = None
+    for s, r in rows:
+        if not (isinstance(s, str) and _UUID_RE.fullmatch(s)):
+            continue
+        words = dict(w.split("=", 1) for w in str(r).split() if "=" in w)
+        if words.get("agy_anchor") in ("subagent", "suppressed"):
+            continue
+        picked = words
+        break
+    if picked is None:
+        return _result(name, OK, "no Antigravity SessionStart seen in 7 days")
+    if picked.get("agy_anchor") == "missing":
+        return _result(
+            name,
+            WARN,
+            "Antigravity SessionStart could not find an interactive agy ancestor process: "
+            "a tab loses its project on /clear (SIMP-D1-348)",
+            "check the newest session_digest / session_start row in database/hooks.db",
+        )
+    return _result(
+        name,
+        OK,
+        f"newest Antigravity SessionStart had tab anchor (why={picked.get('why', 'unknown')})",
+    )
+
+
 def check_git_identity(root: Path) -> dict:
     def _config(key):
         try:
@@ -1901,6 +1949,7 @@ CHECKS = [
     check_rule_index,
     check_hook_events,
     check_tab_project,
+    check_agy_tab_anchor,
     check_local_ci,
     check_db_integrity,
     check_git_identity,
