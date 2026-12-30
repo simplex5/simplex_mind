@@ -1095,6 +1095,31 @@ def test_a_broken_ref_unread_check_degrades_visibly(gate_env, monkeypatch):
     assert rc == 0 and "ref_unread check failed (RuntimeError)" in out["systemMessage"]
 
 
+def test_ref_unread_uses_budget_label_when_present_and_defaults_when_absent(gate_env):
+    """SIMP-D1-348: Antigravity >46,080 B ref files store budget_label so the
+    unread demand names the actual limit instead of Claude's 10,000-char cap."""
+    _ref_state(
+        "ru-agy-label",
+        mode="read",
+        path=REF_UNREAD_PATH,
+        lines=600,
+        read_at=None,
+        budget_label="46,080-byte Antigravity inline limit",
+    )
+    rc, out = gate_env.run("ru-agy-label", prompt="what is next")
+    assert rc == 0
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "was too large for the 46,080-byte Antigravity inline limit, so it was not injected" in ctx
+    assert "10,000-character hook limit" not in ctx
+
+    _ref_state("ru-default-label", mode="read", path=REF_UNREAD_PATH, lines=434, read_at=None)
+    rc2, out2 = gate_env.run("ru-default-label", prompt="what is next")
+    assert rc2 == 0
+    assert "was too large for the 10,000-character hook limit, so it was not injected" in (
+        out2["hookSpecificOutput"]["additionalContext"]
+    )
+
+
 # ── SIMP-D2-207: the mode word at the start of the user's message ─────────────
 
 SWITCHES = [("careful", "careful"), ("Careful:", "careful"), ("careful: fix the gate", "careful"),

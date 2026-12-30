@@ -31,8 +31,17 @@ check with the full health checks.
 ## The ref file
 
 - The hook finds the session's project: the `active_project` setting at a fresh start, the tab's own
-  project after a `/clear` or a compaction, else the `projects.yaml` entry whose `branch:` matches the
-  brain's branch. It injects `<path>/<ref_file>` whole under `[ref-file: <path> injected — N lines]`.
+  project after a `/clear` or a compaction (for Antigravity CLI tabs, `agy_tab` in `database/hooks.db`
+  persists the tab's active project across `/clear` and `/resume`), else the `projects.yaml` entry
+  whose `branch:` matches the brain's branch. It injects `<path>/<ref_file>` whole under
+  `[ref-file: <path> injected — N lines]`.
+- On Antigravity CLI **root** `SessionStart`, `antigravity_hooks.py` passes `--agy-inline-ref` and
+  emits two `injectSteps` entries when the formatted ref section is `<= 46,080` UTF-8 bytes: Step 1
+  is the static ref file (`refContext`, placed first for prefix caching across `/clear`) and Step 2
+  is the dynamic digest (`additionalContext`, shortened independently within the 9,500-unit budget
+  without ever dropping the ref file). Above `46,080` UTF-8 bytes it falls back to `read_file`
+  (`mode="read"`, reporting the `46,080-byte Antigravity inline limit`). Delegated Antigravity
+  subagents, Claude Code, and Hermes stay on the single-step `9,500`-unit hook path.
 - **`[ref-file: <path> — N lines, not injected: …]`** near the top: the file did not fit. Read that
   whole file at once, before anything else. Until the read is recorded, every prompt repeats
   `[ref-file-unread: …]`, and again after a compaction.

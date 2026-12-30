@@ -906,7 +906,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
     assert names[-1] == "check_hermes"               # SIMP-D1-319: optional Hermes wiring check
     assert names[names.index("check_agy_hooks") + 1] == "check_agy_config"
-    assert len(doctor.CHECKS) == 44   # SIMP-D1-343 added check_ref_file_size; SIMP-D1-326 added check_file_index; SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert len(doctor.CHECKS) == 45   # SIMP-D1-348 added check_agy_tab_anchor; SIMP-D1-343 added check_ref_file_size; SIMP-D1-326 added check_file_index; SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 
@@ -2255,6 +2255,77 @@ def test_tab_project_ignores_rows_older_than_7_days_and_never_fails(fake_repo, m
     (root / "database" / "hooks.db").unlink()
     (root / "database" / "hooks.db").write_bytes(b"not a database at all, just bytes" * 20)
     assert doctor.check_tab_project(root)["level"] != doctor.FAIL
+
+
+# ── SIMP-D1-348: Antigravity CLI tab anchor observability ───────────────────
+
+def test_agy_tab_anchor_check_runs_right_after_tab_project():
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_tab_project") + 1] == "check_agy_tab_anchor"
+
+
+def test_agy_tab_anchor_ok_without_db_or_rows_or_with_valid_anchor(fake_repo, monkeypatch):
+    root = fake_repo()
+    res = doctor.check_agy_tab_anchor(root)
+    assert (res["name"], res["level"], res["detail"]) == (
+        "agy tab anchor", doctor.OK, "no hooks.db yet (created on first hook run)")
+
+    # Claude Code row without agy_anchor= -> no Antigravity SessionStart seen
+    _start_rows(root, monkeypatch, [(UUID_A, "source=startup pid=4321 project=none why=setting")])
+    res = doctor.check_agy_tab_anchor(root)
+    assert (res["level"], res["detail"]) == (doctor.OK, "no Antigravity SessionStart seen in 7 days")
+
+    # Valid root Antigravity SessionStart row
+    _start_rows(
+        root,
+        monkeypatch,
+        [(UUID_B, "source=startup pid=missing project=alpha why=agy-tab agy_anchor=agy-123-456")],
+    )
+    res = doctor.check_agy_tab_anchor(root)
+    assert (res["level"], res["detail"]) == (
+        doctor.OK,
+        "newest Antigravity SessionStart had tab anchor (why=agy-tab)",
+    )
+
+
+def test_agy_tab_anchor_warns_on_missing_and_ignores_non_uuid_subagent_suppressed(fake_repo, monkeypatch):
+    root = fake_repo()
+    _start_rows(
+        root,
+        monkeypatch,
+        [
+            (UUID_A, "source=startup pid=missing project=alpha why=agy-start agy_anchor=agy-123-456"),
+            (UUID_B, "source=startup pid=missing project=none why=agy-start agy_anchor=missing"),
+            ("test-conv-1", "source=startup pid=missing project=alpha why=agy-tab agy_anchor=agy-999-1"),
+            (UUID_A, "source=startup pid=missing project=alpha why=agy-record agy_anchor=subagent"),
+            (UUID_B, "source=startup pid=missing project=none why=agy-start agy_anchor=suppressed"),
+        ],
+    )
+    res = doctor.check_agy_tab_anchor(root)
+    assert (res["level"], res["detail"], res["remedy"]) == (
+        doctor.WARN,
+        "Antigravity SessionStart could not find an interactive agy ancestor process: "
+        "a tab loses its project on /clear (SIMP-D1-348)",
+        "check the newest session_digest / session_start row in database/hooks.db",
+    )
+
+
+def test_agy_tab_anchor_ignores_rows_older_than_7_days_and_never_fails(fake_repo, monkeypatch):
+    import sqlite3
+    root = fake_repo()
+    _start_rows(
+        root,
+        monkeypatch,
+        [(UUID_A, "source=startup pid=missing project=none why=agy-start agy_anchor=missing")],
+    )
+    con = sqlite3.connect(root / "database" / "hooks.db")
+    con.execute("UPDATE hook_events SET created_at = datetime('now', '-8 days')")
+    con.commit()
+    con.close()
+    assert doctor.check_agy_tab_anchor(root)["detail"] == "no Antigravity SessionStart seen in 7 days"
+    (root / "database" / "hooks.db").unlink()
+    (root / "database" / "hooks.db").write_bytes(b"not a database at all, just bytes" * 20)
+    assert doctor.check_agy_tab_anchor(root)["level"] != doctor.FAIL
 
 
 # ── SIMP-D2-223: the rule files the index names and rule_guard guards exist ──

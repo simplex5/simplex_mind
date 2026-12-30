@@ -1627,3 +1627,94 @@ def test_pre_invocation_syncs_agy_tab_on_resume_and_skips_when_current_or_guarde
     )
     assert writes == [("agy-321-654", "conv-E")]
     assert hook_state.read_agy_tab("agy-321-654") == ("ok", "conv-E")
+
+
+# ── SIMP-D1-348 Piece 2: root-only --agy-inline-ref & 2-step injectSteps ─────
+
+
+def test_session_start_root_emits_two_inject_steps_ref_first(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    seen_cmds = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "systemMessage": "Latest greeting",
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "refContext": "## Project Ref File\nSTATIC REF\n",
+                    "additionalContext": "# Session Digest\nDYNAMIC DIGEST\n",
+                },
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "root-conv-1"},
+        repo_root=root,
+    )
+    assert "--hook" in seen_cmds[0]
+    assert "--agy-inline-ref" in seen_cmds[0]
+    assert out == {
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": "## Project Ref File\nSTATIC REF\n"}},
+            {"systemMessage": {"systemMessage": "# Session Digest\nDYNAMIC DIGEST\n"}},
+        ]
+    }
+
+
+def test_session_start_root_without_ref_context_emits_single_step(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    seen_cmds = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "systemMessage": "Latest greeting",
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "DIGEST ONLY",
+                },
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "root-conv-2"},
+        repo_root=root,
+    )
+    assert "--agy-inline-ref" in seen_cmds[0]
+    assert out == {"injectSteps": [{"systemMessage": {"systemMessage": "DIGEST ONLY"}}]}
+
+
+def test_session_start_delegated_subagent_omits_agy_inline_ref(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    seen_cmds = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen_cmds.append(cmd)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "SUBAGENT DIGEST",
+                },
+            }).encode("utf-8"),
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "sub-conv-1", "rootConversationId": "root-conv-1"},
+        repo_root=root,
+    )
+    assert "--hook" in seen_cmds[0]
+    assert "--agy-inline-ref" not in seen_cmds[0]
+    assert out == {"injectSteps": [{"systemMessage": {"systemMessage": "SUBAGENT DIGEST"}}]}

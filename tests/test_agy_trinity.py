@@ -174,4 +174,5 @@ def test_ask_trinity_strips_antigravity_session_and_ls_env_vars(monkeypatch):
     assert len(seen_envs) == 1 and isinstance(seen_envs[0], dict)
     for key in stripped:
         assert key not in seen_envs[0]
+    assert seen_envs[0].get("SIMPLEX_AGY_NO_TAB") == "1"
     assert seen_envs[0].get("TRINITY_TEST_KEEP") == "keep-me"

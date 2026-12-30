@@ -61,11 +61,25 @@ log = logging.getLogger(__name__)
 
 # Paths
 try:
-    from .._common import REPO_ROOT as PROJECT_ROOT, HOOK_TEXT_LIMIT, HOOK_TEXT_BUDGET, hook_text_len  # noqa: F401
+    from .._common import (  # noqa: F401
+        AGY_REF_INLINE_MAX_BYTES,
+        HOOK_TEXT_BUDGET,
+        HOOK_TEXT_LIMIT,
+        REPO_ROOT as PROJECT_ROOT,
+        hook_text_len,
+        utf8_byte_len,
+    )
 except ImportError:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from _common import REPO_ROOT as PROJECT_ROOT, HOOK_TEXT_LIMIT, HOOK_TEXT_BUDGET, hook_text_len  # noqa: F401
+    from _common import (  # noqa: F401
+        AGY_REF_INLINE_MAX_BYTES,
+        HOOK_TEXT_BUDGET,
+        HOOK_TEXT_LIMIT,
+        REPO_ROOT as PROJECT_ROOT,
+        hook_text_len,
+        utf8_byte_len,
+    )
 MEMORY_DIR = PROJECT_ROOT / "database" / "memory"
 DIGEST_DECISIONS = 5      # newest decisions shown (SIMP-D2-071)
 DECISION_CHARS = 800      # per-decision cap; avg entry is ~800 chars, 150 made the section decorative
@@ -1168,16 +1182,47 @@ SHRINK_ORDER = (("awaiting", lambda d: d["tickets"].get("pending_user") or []),
                 ("commits", lambda d: d["commits"]))
 
 
-def ref_read_directive(path: Path, lines: int) -> str:
+def ref_read_directive(path: Path, lines: int,
+                       limit_label: str = "10,000-character hook limit") -> str:
     """The line that replaces an oversized ref file near the digest's top."""
     return (f"[ref-file: {path.as_posix()} — {lines} lines, not injected: too large for the "
-            f"10,000-character hook limit] Read the whole file now with the Read tool, "
+            f"{limit_label}] Read the whole file now with the Read tool, "
             f"before anything else, and follow it for the rest of the session; these are the "
             f"active project's standing instructions. The protocol gate repeats this demand on "
             f"every prompt until the read is recorded.")
 
 
-_hook_data = None   # the last render_hook()'s _collect() data, for the greeting
+_hook_data = None   # the last render_hook() / render_hook_split_ref()'s _collect() data, for the greeting
+
+
+def _fit_digest_to_budget(data: Dict[str, Any], directive: str, tail: str) -> str:
+    """Shrink the digest body (plus optional `tail`) to fit within
+    HOOK_TEXT_BUDGET using SHRINK_ORDER, then whole-line trimming as last resort."""
+    limits: Dict[str, Any] = {}
+
+    def build(shortened: bool) -> str:
+        body = _cap_lines(_compose(data, directive, **limits)).rstrip('\n')
+        if tail:
+            body += '\n\n' + tail.rstrip('\n')
+        return body + ('\n\n' + SHORTENED_LINE if shortened else '') + '\n'
+
+    text = build(False)
+    if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+        return text
+    for key, rows in SHRINK_ORDER:
+        for keep in range(len(rows(data)) - 1, -1, -1):
+            limits[key] = keep
+            text = build(True)
+            if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+                return text
+    # Last resort: whole lines from the end, the directive near the top stays.
+    lines = build(False).rstrip('\n').split('\n')
+    while lines:
+        text = '\n'.join(lines) + '\n\n' + SHORTENED_LINE + '\n'
+        if hook_text_len(text) <= HOOK_TEXT_BUDGET:
+            break
+        lines.pop()
+    return text
 
 
 def render_hook():
@@ -1206,31 +1251,50 @@ def render_hook():
         marker = f"[ref-file: {path.as_posix()} — {n} lines, too large to inject: the agent must Read it]"
         ref_state = {"mode": "read", "path": path.as_posix(), "lines": n, "read_at": None}
 
-    limits: Dict[str, Any] = {}
+    return _fit_digest_to_budget(data, directive, tail), marker, ref_state
 
-    def build(shortened: bool) -> str:
-        body = _cap_lines(_compose(data, directive, **limits)).rstrip('\n')
-        if tail:
-            body += '\n\n' + tail.rstrip('\n')
-        return body + ('\n\n' + SHORTENED_LINE if shortened else '') + '\n'
 
-    text = build(False)
-    if hook_text_len(text) <= HOOK_TEXT_BUDGET:
-        return text, marker, ref_state
-    for key, rows in SHRINK_ORDER:
-        for keep in range(len(rows(data)) - 1, -1, -1):
-            limits[key] = keep
-            text = build(True)
-            if hook_text_len(text) <= HOOK_TEXT_BUDGET:
-                return text, marker, ref_state
-    # Last resort: whole lines from the end, the directive near the top stays.
-    lines = build(False).rstrip('\n').split('\n')
-    while lines:
-        text = '\n'.join(lines) + '\n\n' + SHORTENED_LINE + '\n'
-        if hook_text_len(text) <= HOOK_TEXT_BUDGET:
-            break
-        lines.pop()
-    return text, marker, ref_state
+def render_hook_split_ref(max_ref_bytes: int = AGY_REF_INLINE_MAX_BYTES):
+    """Antigravity root SessionStart variant (SIMP-D1-348): returns
+    (ref_context, digest_text, marker, ref_state).
+
+    When the active project has a readable ref file whose formatted section fits
+    within `max_ref_bytes` UTF-8 bytes, it is returned separately in
+    `ref_context` (for Step 1 of Antigravity `injectSteps`, preserving a
+    byte-stable prefix across `/clear`) while `digest_text` carries only the
+    digest body within HOOK_TEXT_BUDGET (never dropping `ref_context` when the
+    digest shrinks). Above `max_ref_bytes`, `ref_context` is empty and
+    `ref_state` falls back to `mode="read"` with `budget_label`. With no active
+    project or a missing/unreadable ref file, `ref_context` is empty and the
+    ref section stays in `digest_text`."""
+    global _hook_data
+    data = _collect()
+    _hook_data = data
+    info = _get_ref_file()
+    section, marker = _ref_section_for(info)
+
+    if info is not None and info[1] is not None:
+        candidate = section.rstrip('\n') + '\n'
+        if utf8_byte_len(candidate) <= max_ref_bytes:
+            digest_text = _fit_digest_to_budget(data, "", "")
+            return candidate, digest_text, marker, {"mode": "inline"}
+        path, content, _ = info
+        n = len(content.splitlines())
+        limit_label = f"{max_ref_bytes:,}-byte Antigravity inline limit"
+        directive = ref_read_directive(path, n, limit_label=limit_label)
+        marker = f"[ref-file: {path.as_posix()} — {n} lines, too large to inject: the agent must Read it]"
+        ref_state = {
+            "mode": "read",
+            "path": path.as_posix(),
+            "lines": n,
+            "read_at": None,
+            "budget_label": limit_label,
+        }
+        digest_text = _fit_digest_to_budget(data, directive, "")
+        return "", digest_text, marker, ref_state
+
+    digest_text = _fit_digest_to_budget(data, "", section)
+    return "", digest_text, marker, {"mode": "inline"}
 
 
 def _hook_state():
@@ -1626,7 +1690,12 @@ def main(argv=None):
                     help='SessionStart hook mode: JSON envelope with additionalContext + a '
                          'visible systemMessage (the Latest tickets greeting, the ref-file '
                          'marker last), within the hook-text limit (plain text otherwise)')
+    ap.add_argument('--agy-inline-ref', action='store_true',
+                    help='Antigravity root SessionStart mode (with --hook): return the active '
+                         'project ref file separately in hookSpecificOutput.refContext when '
+                         'within AGY_REF_INLINE_MAX_BYTES UTF-8 bytes')
     args = ap.parse_args(argv)
+    ref_context = ""
     if args.hook:
         global _hook_data, _session_source, _stamp_why, _agy_anchor_trace
         _hook_data = None
@@ -1636,7 +1705,10 @@ def main(argv=None):
         _trace_session_start(sid)
         _record_process(sid)
         _refresh_file_index(sid)
-        text, marker, ref_state = render_hook()
+        if args.agy_inline_ref:
+            ref_context, text, marker, ref_state = render_hook_split_ref()
+        else:
+            text, marker, ref_state = render_hook()
         _record_ref_state(sid, ref_state)
         visible = marker
         try:
@@ -1647,10 +1719,15 @@ def main(argv=None):
     else:
         text, marker = render()
     if args.hook:
+        hso: Dict[str, Any] = {
+            "hookEventName": "SessionStart",
+            "additionalContext": text,
+        }
+        if ref_context:
+            hso["refContext"] = ref_context
         print(json.dumps({
             "systemMessage": visible,
-            "hookSpecificOutput": {"hookEventName": "SessionStart",
-                                   "additionalContext": text},
+            "hookSpecificOutput": hso,
         }))
     else:
         print(text)

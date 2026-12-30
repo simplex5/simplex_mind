@@ -2514,3 +2514,136 @@ def test_session_start_hook_file_index_failure_fails_open_and_logs_degraded(isol
     assert len(rows) == 1
     assert rows[0][0] == "degraded"
     assert "RuntimeError: boom" in rows[0][1]
+
+
+# ── SIMP-D1-348 Piece 2: root-only split refContext (<= 46,080 UTF-8 B) ───────
+
+def test_utf8_byte_len_measures_utf8_bytes():
+    assert session_digest.utf8_byte_len("abc") == 3
+    assert session_digest.utf8_byte_len("—") == 3          # 1 UTF-16 unit, 3 UTF-8 bytes
+    assert session_digest.utf8_byte_len("\U0001F600") == 4  # 2 UTF-16 units, 4 UTF-8 bytes
+    assert session_digest.AGY_REF_INLINE_MAX_BYTES == 46_080
+
+
+def test_split_ref_case_a_inlines_ref_separately_and_never_drops_on_digest_shrink(animal_sized):
+    """A 36 KB ref file (over 9,500 chars, under 46,080 UTF-8 B) is emitted in
+    ref_context while an oversized digest shrinks independently within HOOK_TEXT_BUDGET."""
+    ref_ctx, digest_text, marker, state = session_digest.render_hook_split_ref()
+    assert state == {"mode": "inline"}
+    assert marker.endswith("injected — 434 lines]")
+    assert ref_ctx.startswith("## Project Ref File\n")
+    assert f"{REF_SENTINEL} 000 " in ref_ctx and f"{REF_SENTINEL} 433 " in ref_ctx
+    assert session_digest.utf8_byte_len(ref_ctx) <= session_digest.AGY_REF_INLINE_MAX_BYTES
+    # Ref is not duplicated in digest_text, and digest body shrank independently.
+    assert REF_SENTINEL not in digest_text and "## Project Ref File" not in digest_text
+    assert session_digest.hook_text_len(digest_text) <= session_digest.HOOK_TEXT_BUDGET
+    assert digest_text.rstrip("\n").splitlines()[-1] == session_digest.SHORTENED_LINE
+
+
+def test_split_ref_case_b_multibyte_utf8_boundary_falls_back_to_read_mode(
+    monkeypatch, fake_projects, on_branch
+):
+    """A ref file under 46,080 chars/UTF-16 units but over 46,080 UTF-8 bytes
+    (em-dashes are 3 UTF-8 bytes each) triggers Case B read mode with budget_label."""
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    # 16,000 em-dashes = 16,000 chars / UTF-16 units, 48,000 UTF-8 bytes (> 46,080).
+    content = ("—" * 80 + "\n") * 200
+    ref.write_text(content, encoding="utf-8")
+    assert len(content) < session_digest.AGY_REF_INLINE_MAX_BYTES
+    assert session_digest.hook_text_len(content) < session_digest.AGY_REF_INLINE_MAX_BYTES
+    assert session_digest.utf8_byte_len(content) > session_digest.AGY_REF_INLINE_MAX_BYTES
+
+    ref_ctx, digest_text, marker, state = session_digest.render_hook_split_ref()
+    expected_label = "46,080-byte Antigravity inline limit"
+    assert ref_ctx == ""
+    assert state == {
+        "mode": "read",
+        "path": ref.as_posix(),
+        "lines": 200,
+        "read_at": None,
+        "budget_label": expected_label,
+    }
+    assert marker == f"[ref-file: {ref.as_posix()} — 200 lines, too large to inject: the agent must Read it]"
+    assert f"not injected: too large for the {expected_label}" in digest_text
+    assert "## Project Ref File" not in digest_text
+    assert session_digest.hook_text_len(digest_text) <= session_digest.HOOK_TEXT_BUDGET
+
+
+def test_split_ref_case_c_no_project_and_missing_ref(monkeypatch, fake_projects, on_branch):
+    """No active project and missing ref file both return empty ref_context and
+    keep the status section inside digest_text with mode='inline'."""
+    _activate(monkeypatch, fake_projects, on_branch, branch="develop")
+    ref_ctx, digest_text, marker, state = session_digest.render_hook_split_ref()
+    assert ref_ctx == ""
+    assert state == {"mode": "inline"}
+    assert marker == "[ref-file: none — branch develop, no active project]"
+    assert "No active project on branch `develop`" in digest_text
+
+    # Missing ref file on active project
+    _activate(monkeypatch, fake_projects, on_branch)
+    ref = fake_projects["proj_dir"] / "CLAUDE.md.ref"
+    if ref.exists():
+        ref.unlink()
+    ref_ctx, digest_text, marker, state = session_digest.render_hook_split_ref()
+    assert ref_ctx == ""
+    assert state == {"mode": "inline"}
+    assert marker.startswith("[ref-file MISSING:")
+    assert "REF FILE MISSING:" in digest_text
+
+
+def test_main_agy_inline_ref_flag_and_default_hook_unchanged(
+    animal_sized, monkeypatch, fake_projects, capsys
+):
+    """main(['--hook', '--agy-inline-ref']) emits hookSpecificOutput.refContext
+    only in Case A, omits it in Case B/C, and main(['--hook']) stays unchanged
+    even when ANTIGRAVITY_CONVERSATION_ID is set in env."""
+    from memory import hook_state
+
+    def run_main(sid, argv):
+        raw = _json.dumps({"session_id": sid, "hook_event_name": "SessionStart", "source": "startup"}).encode()
+        monkeypatch.setattr(_sys, "stdin", _NS(buffer=_io.BytesIO(raw), isatty=lambda: False))
+        capsys.readouterr()
+        session_digest.main(argv)
+        return _json.loads(capsys.readouterr().out)
+
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-split-a")
+    hook_state.set_agy_project("agy-split-a", "alpha", "use")
+
+    # Case A with --agy-inline-ref: refContext present, mode=inline
+    out_a = run_main("agy-split-a", ["--hook", "--agy-inline-ref"])
+    hso_a = out_a["hookSpecificOutput"]
+    assert "refContext" in hso_a
+    assert f"{REF_SENTINEL} 000 " in hso_a["refContext"]
+    assert REF_SENTINEL not in hso_a["additionalContext"]
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-split-a") == {"mode": "inline"}
+
+    # Without --agy-inline-ref (even with ANTIGRAVITY_CONVERSATION_ID set):
+    # existing 10,000-character Claude Code behavior is unchanged.
+    out_default = run_main("agy-split-a", ["--hook"])
+    hso_default = out_default["hookSpecificOutput"]
+    assert "refContext" not in hso_default
+    assert "10,000-character hook limit" in hso_default["additionalContext"]
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-split-a") == {
+        "mode": "read",
+        "path": animal_sized.as_posix(),
+        "lines": 434,
+        "read_at": None,
+    }
+
+    # Case B with --agy-inline-ref (> 46,080 UTF-8 B): refContext omitted, budget_label stored
+    animal_sized.write_text(("—" * 80 + "\n") * 200, encoding="utf-8")
+    out_b = run_main("agy-split-a", ["--hook", "--agy-inline-ref"])
+    hso_b = out_b["hookSpecificOutput"]
+    assert "refContext" not in hso_b
+    assert "46,080-byte Antigravity inline limit" in hso_b["additionalContext"]
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-split-a")["budget_label"] == (
+        "46,080-byte Antigravity inline limit"
+    )
+
+    # Case C with --agy-inline-ref (no project): refContext omitted, mode=inline
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "agy-split-c")
+    hook_state.set_agy_project("agy-split-c", "", "start")
+    out_c = run_main("agy-split-c", ["--hook", "--agy-inline-ref"])
+    assert "refContext" not in out_c["hookSpecificOutput"]
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-split-c") == {"mode": "inline"}

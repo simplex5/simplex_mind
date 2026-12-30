@@ -847,8 +847,8 @@ def agy_state_from_text(text):
 def set_agy_project(session_id, project, by) -> bool:
     """Write Antigravity session `session_id`'s record {"project": project,
     "by": by, "at": now}; project is a name or "" (no project), by one of
-    start, inherit, use, clear. Overwrites the row. Fail-open: False, never
-    raises."""
+    start, inherit, tab, use, clear. Overwrites the row. Fail-open: False,
+    never raises."""
     return _set_session_project(AGY_PROJECT_HOOK, session_id, project, by)
 
 

@@ -347,6 +347,7 @@ def ask_trinity(
     cmd = build_agy_command(full_prompt, resume_id=resume_id, agy_bin=resolved_bin)
     run_cwd = str(cwd) if cwd else str(Path.cwd())
     child_env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_AGY_ENV}
+    child_env["SIMPLEX_AGY_NO_TAB"] = "1"
 
     t0 = time.monotonic()
     try:

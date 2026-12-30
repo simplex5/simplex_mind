@@ -477,10 +477,28 @@ def _extract_context(output: Optional[Dict[str, Any]]) -> str:
     return ""
 
 
+def _extract_ref_context(output: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(output, dict):
+        return ""
+    hso = output.get("hookSpecificOutput")
+    if isinstance(hso, dict):
+        ctx = hso.get("refContext")
+        if isinstance(ctx, str) and ctx.strip():
+            return ctx
+    return ""
+
+
 def _inject_response(text: str) -> Dict[str, Any]:
     if not text.strip():
         return {}
     return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+
+
+def _inject_steps(texts: List[str]) -> Dict[str, Any]:
+    cleaned = [t for t in texts if isinstance(t, str) and t.strip()]
+    if not cleaned:
+        return {}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": t}} for t in cleaned]}
 
 
 def _handle_session_start(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
@@ -490,15 +508,16 @@ def _handle_session_start(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
         "source": "startup",
         **_common_fields(payload, repo_root),
     }
+    extra_args = ("--hook", "--agy-inline-ref") if _is_root_session(payload) else ("--hook",)
     res = _run_script(
         "memory/session_digest.py",
         hook_input,
         timeout=25,
-        extra_args=("--hook",),
+        extra_args=extra_args,
         repo_root=repo_root,
         source_payload=payload,
     )
-    return _inject_response(_extract_context(res))
+    return _inject_steps([_extract_ref_context(res), _extract_context(res)])
 
 
 def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
