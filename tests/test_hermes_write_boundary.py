@@ -130,6 +130,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_guard.fastcheck, "HOOKS_DB", str(hooks_db))
     monkeypatch.setattr(agent_guard, "_REPO_ROOT", REPO)
     monkeypatch.setattr(review_package, "work_roots", lambda: [brain / ".work", proj / ".work"])
+    monkeypatch.setattr(session_digest_adapter, "run_script", lambda *a, **kw: {})
 
     def fake_get_project(name):
         if name == "demo":
