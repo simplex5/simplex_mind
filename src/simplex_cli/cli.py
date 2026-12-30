@@ -89,6 +89,7 @@ COMMANDS = {
     ("review-package",): ("review_package", []),
     ("agents",): ("agent_usage", ["launches"]),
     ("agents", "sync"): ("antigravity_agents", []),
+    ("trinity",): ("agy_trinity", []),
     ("cost",): ("agent_usage", ["cost"]),
     ("ci",): ("local_ci", ["run"]),
     ("ci", "status"): ("local_ci", ["status"]),
@@ -277,13 +278,16 @@ def _switch_tab(project_resolver, name: str, label: str) -> None:
 
 
 class _RecordError(Exception):
-    """This Hermes session's record could not be written to database/hooks.db;
-    the generator puts its files back."""
+    """This Hermes or Antigravity session's record could not be written to
+    database/hooks.db; the generator puts its files back."""
 
 
 _HERMES_CHILD = ("ERROR this is a delegated Hermes session; it uses its parent's project and cannot switch "
                  "(run simplex project use in the parent session)")
-_HERMES_UNCHANGED = "the shared setting and other sessions are unchanged"
+_AGY_CHILD = ("ERROR this is a delegated Antigravity session; it uses its parent's project and cannot switch "
+              "(run simplex project use in the parent session)")
+_SESSION_UNCHANGED = "the shared setting and other sessions are unchanged"
+_HERMES_UNCHANGED = _SESSION_UNCHANGED
 
 
 def _hermes_session(project_resolver):
@@ -312,19 +316,49 @@ def _hermes_record(hook_state, sid, name: str, by: str):
     return write
 
 
-def _record_refused() -> None:
-    print("ERROR this Hermes session's project could not be written to database/hooks.db; nothing was "
+def _agy_session(project_resolver):
+    """(hook_state, session id) when this process is an Antigravity session
+    (hook_state.agy_session_id, SIMP-D1-341), else None."""
+    hook_state = project_resolver._hook_state()
+    sid = hook_state.agy_session_id()
+    return (hook_state, sid) if sid is not None else None
+
+
+def _agy_child(hook_state, sid) -> bool:
+    """True when this Antigravity session is a delegated subagent: either its
+    own agy_project record is a `follow` row, or ANTIGRAVITY_ROOT_CONVERSATION_ID
+    names a different conversation than `sid`."""
+    status, record = hook_state.read_agy_record(sid)
+    if status == "ok" and "follow" in record:
+        return True
+    root = hook_state.agy_root_session_id()
+    return root is not None and root != sid
+
+
+def _agy_record(hook_state, sid, name: str, by: str):
+    """The callable the generator runs last on the Antigravity path: writes
+    this session's agy_project record (`name`, "" for no project) in place of
+    the setting; a failed write raises _RecordError so the generator undoes."""
+    def write():
+        if not hook_state.set_agy_project(sid, name, by):
+            raise _RecordError("database/hooks.db write failed")
+    return write
+
+
+def _record_refused(label: str = "Hermes") -> None:
+    print(f"ERROR this {label} session's project could not be written to database/hooks.db; nothing was "
           "changed - run simplex doctor", file=sys.stderr)
 
 
-def _hermes_ref(hook_state, sid, project) -> None:
-    """After a Hermes switch to `project` (None: no project), write the
-    session's ref-file row so the protocol gate demands the new ref file and
-    evidence capture ends the demand on a whole Read (SIMP-D2-176's row, with
-    reason `switch` and the UTC `switched_at` the gate's ref-drift check
-    compares with): mode `read` for a project whose ref file can be read,
-    mode `none` otherwise, so no demand for the old file remains. Prints the
-    NOTE, or a WARN when the file cannot be read or the row cannot be written."""
+def _session_ref(hook_state, sid, project) -> None:
+    """After a per-session switch (Hermes SIMP-D1-260 or Antigravity SIMP-D1-341)
+    to `project` (None: no project), write the session's ref-file row so the
+    protocol gate demands the new ref file and evidence capture ends the demand
+    on a whole Read (SIMP-D2-176's row, with reason `switch` and the UTC
+    `switched_at` the gate's ref-drift check compares with): mode `read` for a
+    project whose ref file can be read, mode `none` otherwise, so no demand for
+    the old file remains. Prints the NOTE, or a WARN when the file cannot be
+    read or the row cannot be written."""
     switched_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")   # the gate's ref drift reads it
     state = {"mode": "none", "reason": "switch", "switched_at": switched_at}
     path = None
@@ -343,6 +377,9 @@ def _hermes_ref(hook_state, sid, project) -> None:
         print(f"NOTE read {path.resolve().as_posix()} before going on: it is this session's project instructions")
 
 
+_hermes_ref = _session_ref
+
+
 def _project_use(args: list) -> int:
     clear = "--clear" in args
     names = [a for a in args if a != "--clear"]
@@ -352,11 +389,19 @@ def _project_use(args: list) -> int:
     _ensure_skills_path()
     import project_resolver
     hermes = _hermes_session(project_resolver)
+    agy = None if hermes else _agy_session(project_resolver)
     if hermes and _hermes_child(*hermes):        # refused before anything is read or written
         print(_HERMES_CHILD, file=sys.stderr)
         return 1
+    if agy and _agy_child(*agy):                 # refused before anything is read or written
+        print(_AGY_CHILD, file=sys.stderr)
+        return 1
     if clear:
-        return _hermes_clear(*hermes) if hermes else _project_clear(project_resolver)
+        if hermes:
+            return _hermes_clear(*hermes)
+        if agy:
+            return _agy_clear(*agy)
+        return _project_clear(project_resolver)
     name = names[0]
     project = project_resolver.get_project(name)
     if not project:
@@ -382,6 +427,12 @@ def _project_use(args: list) -> int:
         current = project_resolver.get_active_project()
         already = bool(current) and current.get("name") == name
         set_setting = (lambda: None) if already else _hermes_record(*hermes, name, "use")
+    elif agy:
+        # An Antigravity session (SIMP-D1-341): its own record changes, at once; the
+        # shared setting and config.json are neither read nor written.
+        current = project_resolver.get_active_project()
+        already = bool(current) and current.get("name") == name
+        set_setting = (lambda: None) if already else _agy_record(*agy, name, "use")
     else:
         try:
             _read_config(project_resolver)         # an unreadable config.json: refused before any write
@@ -401,7 +452,7 @@ def _project_use(args: list) -> int:
         _setting_refused(e)
         return 1
     except _RecordError:
-        _record_refused()
+        _record_refused("Antigravity" if agy else "Hermes")
         return 1
     except ManifestError as e:
         print(f"ERROR manifest of {name}: {e}; nothing was changed", file=sys.stderr)
@@ -421,12 +472,15 @@ def _project_use(args: list) -> int:
             counts = ": " + _counts(generator.read_record()["generated"].get(name) or {})
         except Exception as e:
             print(f"WARN the generation record cannot be read back ({e}); the counts are unavailable")
-    if hermes and already:
-        print(f"OK this Hermes session is already on {name}"
-              + (f"; generated files refreshed{counts}" if has_manifest else "") + f"; {_HERMES_UNCHANGED}")
-    elif hermes:
-        print(f"OK this Hermes session: {name} now; {_HERMES_UNCHANGED}")
-        _hermes_ref(*hermes, project)
+    if (hermes or agy) and already:
+        label = "Hermes" if hermes else "Antigravity"
+        print(f"OK this {label} session is already on {name}"
+              + (f"; generated files refreshed{counts}" if has_manifest else "") + f"; {_SESSION_UNCHANGED}")
+    elif hermes or agy:
+        label = "Hermes" if hermes else "Antigravity"
+        session = hermes or agy
+        print(f"OK this {label} session: {name} now; {_SESSION_UNCHANGED}")
+        _session_ref(*session, project)
         if has_manifest:
             print(f"OK generated for {name}{counts}")
     elif already:
@@ -477,10 +531,29 @@ def _hermes_clear(hook_state, sid) -> int:
     --clear, and the same NOTE names them."""
     damaged, remaining = _remaining_outputs()
     if not hook_state.set_hermes_project(sid, "", "clear"):
-        _record_refused()
+        _record_refused("Hermes")
         return 1
-    print(f"OK this Hermes session: no project now (the simplex_mind brain); {_HERMES_UNCHANGED}")
-    _hermes_ref(hook_state, sid, None)
+    print(f"OK this Hermes session: no project now (the simplex_mind brain); {_SESSION_UNCHANGED}")
+    _session_ref(hook_state, sid, None)
+    if damaged is not None:
+        print(f"WARN database/generated.json is damaged ({damaged}); which generated files remain is unknown: "
+              "run simplex doctor")
+    elif remaining:
+        print(_remaining_note(remaining))
+    return 0
+
+
+def _agy_clear(hook_state, sid) -> int:
+    """--clear inside an Antigravity session (SIMP-D1-341): this session's
+    record becomes "" (no project) at once; the shared setting and config.json
+    are neither read nor written. Generated files stay, as after the setting's
+    --clear, and the same NOTE names them."""
+    damaged, remaining = _remaining_outputs()
+    if not hook_state.set_agy_project(sid, "", "clear"):
+        _record_refused("Antigravity")
+        return 1
+    print(f"OK this Antigravity session: no project now (the simplex_mind brain); {_SESSION_UNCHANGED}")
+    _session_ref(hook_state, sid, None)
     if damaged is not None:
         print(f"WARN database/generated.json is damaged ({damaged}); which generated files remain is unknown: "
               "run simplex doctor")
@@ -604,11 +677,17 @@ _REF_TEMPLATE = """\
 Facts every agent needs about this project. simplex_mind reads this file at session start when the project is
 active (`simplex project use {name}`).
 
+Keep this file lean: under 46,080 bytes and 800 lines (Antigravity single-read cap; target <= 20-30 KB).
+Move large file trees, inventories, and component maps into `docs/code-map.md` and link them here.
+
 ## Project
 - Path: {path}
 - Ticket prefix: {prefix}
 - What it is:
 - Tech stack:
+
+## Code map
+- Detailed file/component inventory: `docs/code-map.md` (create when this file approaches 20-30 KB).
 
 ## Git
 - Working branch: {branch}

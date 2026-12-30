@@ -1,9 +1,8 @@
 ---
 name: rechecker
-description: Re-checks a fix round. Given the findings from a review and the fix diff, it says for each finding ADDRESSED or NOT ADDRESSED, and reports any new breakage in the fix diff only. Read-only, never fixes, saves its report as a file and replies in 15 lines or fewer. Not a first review - first reviews go to code-reviewer-m or code-reviewer-l.
+description: "Re-checks a fix round. Given the findings from a review and the fix diff, it says for each finding ADDRESSED or NOT ADDRESSED, and reports any new breakage in the fix diff only. Read-only, never fixes, saves its report as a file and replies in 15 lines or fewer. Not a first review - first reviews go to code-reviewer-m or code-reviewer-l. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash
 tools:
   - read_file
   - run_command

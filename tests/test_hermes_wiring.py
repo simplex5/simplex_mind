@@ -108,6 +108,10 @@ def test_matchers_only_on_tool_events_and_fail_closed_only_for_push_and_pip():
     ("push_guard_adapter.py", "terminal_x", False),
     ("pip_guard_adapter.py", "terminal", True),
     ("delegate_adapter.py", "delegate_task", True),
+    ("write_boundary_adapter.py", "write_file", True),
+    ("write_boundary_adapter.py", "patch", True),
+    ("write_boundary_adapter.py", "read_file", False),
+    ("write_boundary_adapter.py", "terminal", False),
     ("rule_guard_adapter.py", "terminal", True),
     ("rule_guard_adapter.py", "write_file", True),
     ("rule_guard_adapter.py", "patch", True),
@@ -146,6 +150,7 @@ def test_every_timeout_lies_above_its_adapters_budget_and_under_hermess_cap():
         "rule_guard_adapter.py": bridge.GUARD_BUDGET_S, "private_data_guard_adapter.py": bridge.GUARD_BUDGET_S,
         "quick_loop_guard_adapter.py": bridge.GUARD_BUDGET_S,
         "pip_guard_adapter.py": bridge.GUARD_BUDGET_S, "delegate_adapter.py": bridge.GUARD_BUDGET_S,
+        "write_boundary_adapter.py": bridge.GUARD_BUDGET_S,
         "ingest_adapter.py": ingest_adapter.INGEST_TIMEOUT,
         "doctor_stop_adapter.py": doctor_stop_adapter.DOCTOR_TIMEOUT,
     }

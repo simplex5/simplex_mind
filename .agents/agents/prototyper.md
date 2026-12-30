@@ -1,9 +1,8 @@
 ---
 name: prototyper
-description: "Fast mode only (a ticket with a fast mark). Builds an idea quickly in the fast worktree the orchestrator made at <repo>/.work/<ID>/tree (on its fast/<ID>-<slug> branch), so it can be seen working; brain code only (the Python tools under src/, the hooks, the simplex CLI, scripts/ and tests/). Skips tests, lint and review on purpose: those come later, when the ticket is hardened by the sized implementer and reviewer. Saves a short report, never commits. Not for a project's code - that goes to project-prototyper."
+description: "Fast mode only (a ticket with a fast mark). Builds an idea quickly in the fast worktree the orchestrator made at <repo>/.work/<ID>/tree (on its fast/<ID>-<slug> branch), so it can be seen working; brain code only (the Python tools under src/, the hooks, the simplex CLI, scripts/ and tests/). Skips tests, lint and review on purpose: those come later, when the ticket is hardened by the sized implementer and reviewer. Saves a short report, never commits. Not for a project's code - that goes to project-prototyper. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash
 tools:
   - read_file
   - edit_file

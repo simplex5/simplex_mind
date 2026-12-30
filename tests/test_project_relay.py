@@ -1226,6 +1226,186 @@ def test_a_hermes_session_runs_its_records_project_end_to_end(relay):
     assert [r["id"] for r in relay.runs()] == ["hello"]
 
 
+# ── an Antigravity session's own record (SIMP-D1-341) ────────────────────────
+
+def test_fastcheck_agy_keys_match_hook_state():
+    assert fastcheck.AGY_PROJECT_HOOK == hook_state.AGY_PROJECT_HOOK == "agy_project"
+    assert fastcheck.SESSION_FOLLOW_HOPS == hook_state.SESSION_FOLLOW_HOPS == 5
+
+
+@pytest.mark.parametrize("agy,root,pid,own,hermes", [
+    ("agy-abc", None, None, None, None),
+    (" agy/abc ", " root/0 ", None, None, None),
+    ("x" * 70, "y" * 70, None, None, None),
+    (None, "root-0", None, None, None),
+    ("", "root-0", None, None, None),
+    ("  ", "root-0", None, None, None),
+    ("agy-abc", "root-0", "4321", None, None),
+    ("agy-abc", "root-0", None, "cc", None),
+    ("agy-abc", "root-0", None, None, "hermes-1"),
+    ("agy-abc", "root-0", "garbage", None, None),
+    ("agy-abc", "", "", "", ""),
+])
+def test_fastcheck_agy_env_session_mirrors_hook_state(monkeypatch, agy, root, pid, own, hermes):
+    for name, value in (
+        ("ANTIGRAVITY_CONVERSATION_ID", agy),
+        ("ANTIGRAVITY_ROOT_CONVERSATION_ID", root),
+        ("CLAUDE_PID", pid),
+        ("CLAUDE_CODE_SESSION_ID", own),
+        ("HERMES_SESSION_ID", hermes),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert fastcheck.agy_env_session() == hook_state.agy_session_id()
+    assert fastcheck.agy_root_env_session() == hook_state.agy_root_session_id()
+
+
+@pytest.mark.parametrize("text", ['{"project": ""}', '{"project": "alpha", "by": "use", "at": "x"}',
+                                  '{"follow": "p", "by": "child"}', '{"follow": "a/b"}', '{"follow": ""}',
+                                  '{"follow": 7}', '{"project": 3}', '{"project": "a", "follow": "b"}', "{}",
+                                  "{not json", "[1]", '"text"', "", None])
+def test_fastcheck_agy_parse_mirrors_hook_state(text):
+    assert fastcheck.agy_state_from_text(text) == hook_state.agy_state_from_text(text)
+
+
+def test_fastcheck_agy_project_and_chain_mirror_hook_state(relay):
+    import sqlite3
+
+    def both(sid):
+        return fastcheck.agy_project(sid), hook_state.read_agy_project(sid)
+
+    assert both("a1") == (("unreadable", ""),) * 2                     # no hooks.db
+    hook_state.set_agy_project("a0", "alpha", "use")
+    for i in range(1, 7):
+        hook_state.set_agy_follow(f"a{i}", f"a{i - 1}")
+    hook_state.set_agy_follow("loop-a", "loop-b")
+    hook_state.set_agy_follow("loop-b", "loop-a")
+    hook_state.set_agy_follow("orphan", "nobody")
+    for sid, want in (("a0", ("ok", "alpha")), ("a5", ("ok", "alpha")), ("a6", ("unreadable", "")),
+                      ("loop-a", ("unreadable", "")), ("orphan", ("none", "")), ("nobody", ("none", "")),
+                      ("", ("none", ""))):
+        assert both(sid) == (want, want), sid
+    conn = sqlite3.connect(fastcheck.sqlite_uri(str(hook_state.DB_PATH)), uri=True)
+    try:
+        assert fastcheck._agy_chain(conn, "a5") == ("ok", "alpha")
+        assert fastcheck._agy_chain(conn, "orphan") == ("none", "nobody")
+        assert fastcheck._agy_chain(conn, "a6") == ("unreadable", "")
+        assert fastcheck._agy_chain(conn, "loop-a") == ("unreadable", "")
+    finally:
+        conn.close()
+    hook_state.set_agy_project("a0", "", "clear")
+    assert both("a3") == (("ok", ""),) * 2
+
+
+def test_fastcheck_agy_answer_mirrors_hook_state(relay):
+    def both(sid):
+        return fastcheck.agy_answer(sid), hook_state.read_agy_answer(sid)
+
+    assert both("a1") == (("unreadable", ""),) * 2                     # no hooks.db
+    hook_state.stamp_session_start("stamped", "2026-12-27 08:00:00", project="alpha")
+    hook_state.stamp_session_start("bare", "2026-12-27 08:00:00")
+    hook_state.set_agy_follow("child", "stamped")
+    hook_state.stamp_session_start("recorded", "2026-12-27 08:00:00", project="alpha")
+    hook_state.set_agy_project("recorded", "", "clear")
+    hook_state.set_agy_follow("loop-a", "loop-b")
+    hook_state.set_agy_follow("loop-b", "loop-a")
+    for sid, want in (("stamped", ("stamp", "alpha")), ("bare", ("stamp", "")), ("nobody", ("none", "")),
+                      ("child", ("stamp", "alpha")), ("recorded", ("ok", "")), ("loop-a", ("unreadable", "")),
+                      ("", ("none", ""))):
+        assert both(sid) == (want, want), sid
+    assert fastcheck.agy_project("stamped") == hook_state.read_agy_project("stamped") == ("none", "")
+
+
+def test_fastcheck_agy_reads_fail_open(monkeypatch, tmp_path):
+    bad = tmp_path / "not-a-db.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    monkeypatch.setattr(fastcheck, "HOOKS_DB", str(bad))
+    assert fastcheck.agy_project("a1") == ("unreadable", "")
+    assert fastcheck.agy_answer("a1") == ("unreadable", "")
+    assert fastcheck.is_agy_session("a1") is False
+
+
+def test_is_agy_session_by_env_or_row(relay, monkeypatch):
+    assert fastcheck.is_agy_session("a1") is False
+    hook_state.set_agy_project("a1", "", "start")
+    assert fastcheck.is_agy_session("a1") is True
+    assert fastcheck.is_agy_session("s1") is False
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a1")
+    assert fastcheck.is_agy_session("s1") is True
+    monkeypatch.setenv("CLAUDE_PID", "4321")
+    assert fastcheck.is_agy_session("s1") is False
+    assert fastcheck.is_agy_session("a1") is True                      # its row still marks it
+    monkeypatch.delenv("CLAUDE_PID")
+    monkeypatch.setenv("HERMES_SESSION_ID", "h1")
+    assert fastcheck.is_agy_session("s1") is False
+    assert fastcheck.is_agy_session("a1") is True                      # its row still marks it
+
+
+def test_the_relay_answers_an_agy_session_from_its_record(relay, monkeypatch):
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "a1")
+    pr.set_active_setting("alpha")
+    monkeypatch.setenv("SIMPLEX_PROJECT", "alpha")
+    assert claude_code.setting_possible("a1") is False                 # no hooks.db
+    assert claude_code.setting_project("a1", "prompt") is None
+    hook_state.set_state("other", "x", {})
+    assert claude_code.setting_possible("a1") is False                 # no record and no stamp
+    assert claude_code.setting_project("a1", "session_start", "startup") is None
+    hook_state.stamp_session_start("a1", "2026-12-27 08:00:00", project="alpha")
+    assert claude_code.setting_possible("a1") is True                  # stamp fallback
+    assert claude_code.setting_project("a1", "prompt")["name"] == "alpha"
+    hook_state.set_agy_project("a1", "", "clear")                      # record wins over stamp
+    assert claude_code.setting_possible("a1") is False
+    assert claude_code.setting_project("a1", "prompt") is None
+    hook_state.set_agy_project("a1", "alpha", "use")
+    assert claude_code.setting_possible("a1") is True
+    assert claude_code.setting_project("a1", "prompt")["name"] == "alpha"
+    hook_state.set_agy_project("a1", "nosuch", "use")                  # unregistered
+    assert claude_code.setting_project("a1", "prompt") is None
+    pr.use_session("a1")
+    for record in ("alpha", "", "nosuch"):
+        hook_state.set_agy_project("a1", record, "use")
+        resolved = pr.get_active_project()
+        assert claude_code.setting_project("a1", "prompt") == resolved
+
+
+def test_the_relay_falls_back_to_agy_root_for_unstamped_subagent(relay, monkeypatch):
+    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "sub-1")
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "root-1")
+    hook_state.set_agy_project("root-1", "alpha", "use")
+    assert claude_code.setting_possible("sub-1") is True
+    assert claude_code.setting_project("sub-1", "prompt")["name"] == "alpha"
+    hook_state.set_agy_project("root-1", "", "clear")
+    assert claude_code.setting_possible("sub-1") is False
+    assert claude_code.setting_project("sub-1", "prompt") is None
+
+
+def test_an_unreadable_agy_record_shows_the_degraded_marker(relay):
+    relay.manifest({"prompt": [cmd("hello", answer(context="c"))]})
+    hook_state.set_state("other", "x", {})
+    conn = hook_state.get_connection()
+    conn.execute("INSERT INTO hook_session_state (session_id, hook, state) VALUES ('a1', 'agy_project', '{not')")
+    conn.commit()
+    conn.close()
+    pr.set_active_setting("alpha")
+    assert claude_code.setting_possible("a1") is True
+    out = relay.run("UserPromptSubmit", session="a1", prompt="hi")
+    assert out == {"systemMessage": "[project-hook degraded: RuntimeError - run simplex doctor]"}
+    assert relay.runs() == []
+
+
+def test_an_agy_session_runs_its_records_project_end_to_end(relay):
+    relay.manifest({"prompt": [cmd("hello", answer(context="c"))]})
+    hook_state.set_agy_project("a1", "alpha", "use")
+    out = relay.run("UserPromptSubmit", session="a1", prompt="hi")
+    assert out == {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "c"}}
+    hook_state.set_agy_project("a1", "", "clear")
+    pr.set_active_setting("alpha")                                     # the setting never counts
+    assert relay.run("UserPromptSubmit", session="a1", prompt="hi") is None
+    assert [r["id"] for r in relay.runs()] == ["hello"]
+
+
 # ── generation record ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("content", [None, "{not json", json.dumps({"version": 2, "projects": {}}),

@@ -70,6 +70,7 @@ HOOKS = (
     Hook("pre_tool_call", "push_guard_adapter.py", TERMINAL, 25, True),
     Hook("pre_tool_call", "pip_guard_adapter.py", TERMINAL, 25, True),
     Hook("pre_tool_call", "delegate_adapter.py", "delegate_task", 25, False),
+    Hook("pre_tool_call", "write_boundary_adapter.py", "write_file|patch", 25, False),
     Hook("pre_tool_call", "rule_guard_adapter.py", "terminal|write_file|patch", 25, False),
     Hook("pre_tool_call", "project_relay_adapter.py", None, 27, False),
     # terminal too: its result's cwd is the session folder the guards judge in (bridge.remember_cwd)
@@ -108,7 +109,9 @@ DEVELOP_HOOKS = {
     "src/utils/agent_skills/rm_guard.py": (
         None, "Hermes's approval flow does not stall delegated subagents, and pre_tool_call blocks first"),
     "src/utils/agent_skills/agent_guard.py": (
-        "delegate_adapter.py", "the launch rules and log only; its Write and Skill rules have no Hermes twin"),
+        "delegate_adapter.py",
+        "launch rules and log in delegate_adapter.py; scratch-root Write/patch boundary in write_boundary_adapter.py; "
+        "Skill and report-name rules have no Hermes twin"),
     "src/utils/agent_skills/rule_guard.py": (
         "rule_guard_adapter.py", "a launch is judged by delegate_adapter.py"),
     "src/utils/agent_skills/private_data_guard.py": ("private_data_guard_adapter.py", ""),

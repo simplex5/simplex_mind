@@ -207,11 +207,23 @@ it; the rest of this section does not apply, except Tests.
 - No piece starts until the previous one is built, reviewed, fixed and committed.
 
 **For every agent you launch, in any mode:**
-- Model and effort are set only in the agent definition files (`.claude/agents/*.md`, synced to
-  `.agents/agents/*.md` via `.agents/model_map.json` and `.hermes/agents/*.md` via
-  `.hermes/model_map.json`). Never pass them at launch. Never `xhigh` or
-  `max`. A headless CLI run (`claude -p`, `agy -p`, or `hermes chat --oneshot`) names both model
-  and effort (a checklist pass uses low effort).
+- Model and effort are set in `.claude/agents/*.md` (Claude Code), `.hermes/model_map.json` ->
+  `.hermes/agents/*.md` (Hermes), and `.agents/model_map.json` (Antigravity CLI). Never pass model
+  or effort at launch on Claude Code or Hermes; on Antigravity CLI, exact-pinned roles omit
+  `model:` in `.agents/agents/*.md`, advertise `[Antigravity Model: <name>]` in their
+  description, and pass that exact `Model` on `invoke_subagent` (enforced by
+  `antigravity_hooks.py`). Never `xhigh` or `max`, except the manual-only Antigravity
+  Fable-equivalent roles `agent-smith` and `neo` (`Gemini Neon (XHigh)`; `neo-low` is
+  `Gemini Neon (Low)`). A headless CLI run (`claude -p`, `agy -p`, or `hermes chat --oneshot`)
+  names both model and effort (a checklist pass uses low effort).
+- **Antigravity-only `trinity` (`Claude Opus 5.5 (High)`) & `neo` <-> `trinity` discussions:**
+  `trinity` (`.agents/custom/trinity.md`, `src/utils/agent_skills/agy_trinity.py`) exists ONLY on
+  Antigravity CLI (never Claude Code or Hermes), runs read-only (`--mode plan`) via headless
+  `agy --model claude-opus-5-5-high`, and never solves or edits files on her own. Launched only
+  when the user asks for `trinity` by name: either the orchestrator discusses directly via
+  `agy_trinity.py ask`, or (the usual flow) `neo` (`Gemini Neon (XHigh)`) holds a multi-turn
+  discussion with `trinity` using `--session-file` and `--transcript <repo>/.work/<ID>/discussions/<slug>.json`,
+  records the outcome with `agy_trinity.py conclude`, and reports what they agreed on.
 - Mechanical work, record-keeping and document edits go to `scribe`.
 - tickets.db and memory.db are the only record, written when it happens: a dispatch is a note on
   the ticket; a deferred finding is a finding; a ruling made for the user is a memory (`--type
@@ -276,6 +288,7 @@ current mode: quick (default) - I build it now, asking first only when it change
     careful: your task is reviewed with a checklist (old simplex_mind workflow)
     debug: agent finds the cause and shows you before changing anything
     talk: answer only, no changes
+project: <active project> / none (brain)
 status:
   branch: on develop / created feature/PROJ-L1-NNN
   commit: <message> / no commit - <reason>
@@ -301,6 +314,8 @@ status:
   modes that are not the current one, one per line, with these words: `quick: agent builds it now, asking first
   only when it changes what you do; your word closes it`, `careful: your task is reviewed with a checklist (old simplex_mind workflow)`,
   `debug: agent finds the cause and shows you before changing anything`, `talk: answer only, no changes`.
+- **project** always appears (also when `status: nothing changed`): the active project's name, or
+  `none (brain)` when no project is active.
 - **status:** a turn that wrote nothing anywhere has the single line `status: nothing changed`,
   followed only by an indented `rules` line when one is due and `memory audit` when ON, never by
   `notes`.

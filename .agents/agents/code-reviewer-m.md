@@ -1,9 +1,8 @@
 ---
 name: code-reviewer-m
-description: M track (one coherent change built in one go). Reviews a diff (working tree, branch, or commit range) for bugs, regressions, and protocol violations before commit. Read-only — returns findings ranked by severity with file:line references. Use before committing non-trivial work.
+description: "M track (one coherent change built in one go). Reviews a diff (working tree, branch, or commit range) for bugs, regressions, and protocol violations before commit. Read-only — returns findings ranked by severity with file:line references. Use before committing non-trivial work. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash
 tools:
   - read_file
   - run_command

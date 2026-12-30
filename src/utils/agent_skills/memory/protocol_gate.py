@@ -515,10 +515,12 @@ def stamped_project(session_id: str):
     return (stamp.get("project") or None) if isinstance(stamp, dict) else None
 
 
-def check_branch_drift(state: dict, stamped: str = None, hermes: bool = False) -> str:
+def check_branch_drift(state: dict, stamped: str = None, hermes: bool = False,
+                       agy: bool = False) -> str:
     """Checkout branch differs from the session's starting branch -> demand every prompt.
-    For a Hermes session (SIMP-D1-260) `stamped` is its current project (None:
-    no project): routing follows its own record, never the branch."""
+    For a Hermes (SIMP-D1-260) or Antigravity (SIMP-D1-341) session `stamped` is
+    its current project (None: no project): routing follows its own record,
+    never the branch."""
     current = project_resolver._get_current_branch()
     if not current:
         return ""
@@ -529,11 +531,12 @@ def check_branch_drift(state: dict, stamped: str = None, hermes: bool = False) -
     if current == start_branch:
         return ""
     state["branch_drift"] = [start_branch, current]
-    if hermes:
+    if hermes or agy:
+        kind = "a Hermes" if hermes else "an Antigravity"
         here = f"'{stamped}'" if stamped else "no project"
         return (
             f"- BRANCH DRIFT: this session started on simplex_mind branch '{start_branch}' but "
-            f"the checkout is now on '{current}'. This is a Hermes session: ticket and memory routing "
+            f"the checkout is now on '{current}'. This is {kind} session: ticket and memory routing "
             f"follows this session's own project ({here}), never the branch, so it did not move. The "
             f"brain code that runs changed with the checkout, while your context belongs to "
             f"'{start_branch}'. Return to '{start_branch}' unless the switch was meant."
@@ -560,7 +563,7 @@ def check_branch_drift(state: dict, stamped: str = None, hermes: bool = False) -
 
 
 def check_setting_drift(state: dict, stamped: str = None, process_key: str = None,
-                        hermes: bool = False) -> str:
+                        hermes: bool = False, agy: bool = False) -> str:
     """Where this tab goes next differs from the project this session was
     stamped with -> demand every prompt, like branch drift.
     With a process key and a readable process record (SIMP-D2-211): only the
@@ -573,10 +576,11 @@ def check_setting_drift(state: dict, stamped: str = None, process_key: str = Non
     (SIMP-D1-121). A setting that names no registered project counts as none:
     sessions ignore it, so a restart would not change anything
     (check_setting_invalid says so instead). state["setting_drift"] is
-    [start, target, "tab" | "setting"]. Never for a Hermes session
-    (SIMP-D1-260): its project is its own record, which `simplex project use`
-    changes at once, and the shared setting is not its project."""
-    if hermes:
+    [start, target, "tab" | "setting"]. Never for a Hermes (SIMP-D1-260) or
+    Antigravity (SIMP-D1-341) session: its project is its own record, which
+    `simplex project use` changes at once, and the shared setting is not its
+    project."""
+    if hermes or agy:
         return ""
     start = stamped or None
     status, record = hook_state.read_process_record(process_key) if process_key else ("none", {})
@@ -1112,10 +1116,13 @@ def main() -> int:
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     session_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(data.get("session_id", "unknown")))[:64]
     project_resolver.use_session(session_id)   # resolve through this session's stamp (SIMP-D1-121)
-    # A Hermes session (SIMP-D1-260): the resolver's own rule for the pinned
-    # session. Its project is its record, which a switch changes mid-session,
-    # so "this session's project" below is the resolver's answer, not the stamp.
+    # A Hermes (SIMP-D1-260) or Antigravity (SIMP-D1-341) session: the
+    # resolver's own rule for the pinned session. Its project is its record,
+    # which a switch changes mid-session, so "this session's project" below is
+    # the resolver's answer, not the stamp.
     hermes = project_resolver._hermes_session() is not None
+    agy = (not hermes) and (project_resolver._agy_session() is not None)
+    per_session = hermes or agy
     raw_prompt = str(data.get("prompt") or data.get("user_input") or "").strip()
     is_slash = raw_prompt.startswith("/")
     prompt = "" if is_slash else raw_prompt
@@ -1168,7 +1175,7 @@ def main() -> int:
     # This Claude Code process's key for its record (SIMP-D2-211), computed once:
     # the seed below uses it, and the checks run where it is in scope.
     process_key = hook_state.process_key(session_id)
-    if process_key and not hermes and not state.get("process_seeded"):
+    if process_key and not per_session and not state.get("process_seeded"):
         try:
             if seed_process_record(session_id, process_key):
                 state["process_seeded"] = True
@@ -1185,7 +1192,7 @@ def main() -> int:
         project = active["name"] if active else None
     except Exception:
         project = None
-    if hermes:
+    if per_session:
         stamped = project
     try:
         last_mem_global = _last_memory_write()
@@ -1209,8 +1216,8 @@ def main() -> int:
         ("reframe", lambda: check_reframe(state)),
         ("ref_drift", lambda: check_ref_drift(state, active, session_id)),
         ("ref_unread", lambda: check_ref_unread(session_id, state)),
-        ("branch_drift", lambda: check_branch_drift(state, stamped, hermes)),
-        ("setting_drift", lambda: check_setting_drift(state, stamped, process_key, hermes)),
+        ("branch_drift", lambda: check_branch_drift(state, stamped, hermes, agy)),
+        ("setting_drift", lambda: check_setting_drift(state, stamped, process_key, hermes, agy)),
         ("setting_invalid", lambda: check_setting_invalid(state)),
         ("preference", lambda: check_preference(prompt, last_mem_global, state, reasons)),
         ("delegation", lambda: check_delegation(session_id, state, reasons)),
@@ -1290,11 +1297,13 @@ def main() -> int:
             a, b = state.get("branch_drift", ["?", "?"])
             # The marker names the remedy and the risk (SIMP-D2-160): a user who
             # did not build the guard cannot know a restart clears it.
-            if hermes:
-                # A Hermes session: routing follows its own record (SIMP-D1-260).
+            if hermes or agy:
+                # A Hermes (SIMP-D1-260) or Antigravity (SIMP-D1-341) session:
+                # routing follows its own record.
+                label = "Hermes" if hermes else "Antigravity"
                 out["systemMessage"] += (
                     f" [branch-drift: session started on {a}, now on {b}; the brain code changed with the"
-                    f" checkout; tickets and memory stay with this Hermes session's project"
+                    f" checkout; tickets and memory stay with this {label} session's project"
                     f" {stamped or '(no project)'}]")
             elif stamped:
                 # Setting mode: routing follows the stamp, not the branch (SIMP-D1-121).

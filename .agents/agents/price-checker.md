@@ -1,9 +1,8 @@
 ---
 name: price-checker
-description: Fetches current prices and nothing else - calls the read-only quote tool of a market-data MCP server that its prompt names, for the symbols its prompt lists, and writes the numbers to the file its prompt names. A pure fetch with no judgment (Haiku at effort low, the one named exception to Haiku-never-below-high, SIMP-D1-239). Never places, changes or cancels an order.
+description: "Fetches current prices and nothing else - calls the read-only quote tool of a market-data MCP server that its prompt names, for the symbols its prompt lists, and writes the numbers to the file its prompt names. A pure fetch with no judgment (Haiku at effort low, the one named exception to Haiku-never-below-high, SIMP-D1-239). Never places, changes or cancels an order. [Antigravity Model: Gemini Helium (High)]"
 subagent: true
 mainAgent: false
-model: flash_lite
 tools:
   - read_file
   - write_file

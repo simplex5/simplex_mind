@@ -1248,7 +1248,9 @@ _session_source = "unknown"   # this SessionStart payload's source, sanitised (S
 # "unregistered" when the record named a project that is not registered; for a
 # Hermes session (SIMP-D1-260) hermes-record, hermes-start, hermes-inherit (a
 # kept stamp whose project the new record inherited), hermes-record-unreadable
-# or hermes-record-write-failed (_hermes_choice).
+# or hermes-record-write-failed (_hermes_choice); for an Antigravity session
+# (SIMP-D1-341) agy-record, agy-start, agy-inherit, agy-record-unreadable or
+# agy-record-write-failed (_agy_choice).
 _stamp_why = None
 
 
@@ -1322,6 +1324,56 @@ def _hermes_choice(hook_state, sid: str, before):
     return None, "hermes-record"
 
 
+def _is_agy_session(hook_state, sid: str) -> bool:
+    """True when this SessionStart is an Antigravity session's (SIMP-D1-341):
+    the process is an Antigravity one (hook_state.agy_session_id) or hooks.db
+    holds an agy_project row for `sid`. Checked only when `_is_hermes_session`
+    is False so Hermes always takes precedence."""
+    return hook_state.agy_session_id() is not None or hook_state.agy_row_exists(sid)
+
+
+def _agy_choice(hook_state, sid: str, before):
+    """(project or None, why) for an Antigravity session's stamp (SIMP-D1-341,
+    Option B2), from its own agy_project record and never the setting.
+    Decided on the session's own row:
+    - none with a stamp already there (`before`: a pre-existing tab open before
+      agy_project rows existed, resumed) -> a record inheriting the stamp's
+      project ("" when it names none) is written (`by="inherit"`), and the
+      caller keeps the stamp (`agy-inherit`);
+    - none with no stamp and a different `agy_root_session_id()` -> subagent
+      `follow` row written (`by="child"`), resolved through read_agy_answer
+      (`agy-record`);
+    - none with no stamp (brand-new root Antigravity tab) -> record
+      `{"project": ""}` written (`by="start"`) and no project (`agy-start`);
+    - unreadable row -> left intact, no project (`agy-record-unreadable`);
+    - readable row -> project followed through any `follow` link when it names
+      a registered project (`agy-record`).
+    A failed record write is traced `agy-record-write-failed`."""
+    status, _ = hook_state.read_agy_record(sid)
+    if status == "none":
+        if isinstance(before, dict) and before.get("session_start"):
+            stamped = before.get("project")
+            written = hook_state.set_agy_project(sid, stamped if isinstance(stamped, str) else "", "inherit")
+            return None, "agy-inherit" if written else "agy-record-write-failed"
+        root = hook_state.agy_root_session_id()
+        if root and root != sid:
+            written = hook_state.set_agy_follow(sid, root)
+            if not written:
+                return None, "agy-record-write-failed"
+            status, name = hook_state.read_agy_answer(sid)
+            if status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
+                return name, "agy-record"
+            return None, "agy-record"
+        written = hook_state.set_agy_project(sid, "", "start")
+        return None, "agy-start" if written else "agy-record-write-failed"
+    if status != "ok":
+        return None, "agy-record-unreadable"
+    status, name = hook_state.read_agy_answer(sid)
+    if status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
+        return name, "agy-record"
+    return None, "agy-record"
+
+
 def _stamp_session_start_from_stdin() -> str:
     """SIMP-D2-108: the SessionStart hook is the only event guaranteed to run
     before any work, so it writes the session's authoritative session_start
@@ -1364,13 +1416,22 @@ def _stamp_session_start_from_stdin() -> str:
         before = hook_state.get_state(hook_state.SESSION_HOOK, sid)
         project = None
         hermes = _is_hermes_session(hook_state, sid, data)
+        agy = (not hermes) and _is_agy_session(hook_state, sid)
         if hermes:
             hermes_project, hermes_why = _hermes_choice(hook_state, sid, before)
+        elif agy:
+            agy_project, agy_why = _agy_choice(hook_state, sid, before)
         if isinstance(before, dict) and before.get("session_start"):
-            _stamp_why = (hermes_why if hermes and hermes_why in ("hermes-inherit", "hermes-record-write-failed")
-                          else "kept")
+            if hermes and hermes_why in ("hermes-inherit", "hermes-record-write-failed"):
+                _stamp_why = hermes_why
+            elif agy and agy_why in ("agy-inherit", "agy-record-write-failed"):
+                _stamp_why = agy_why
+            else:
+                _stamp_why = "kept"
         elif hermes:
             project, _stamp_why = hermes_project, hermes_why
+        elif agy:
+            project, _stamp_why = agy_project, agy_why
         else:
             project, _stamp_why = _choose_project(hook_state, sid)
         hook_state.stamp_session_start(sid, project=project)

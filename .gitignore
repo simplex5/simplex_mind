@@ -10,6 +10,7 @@ __pycache__/
 *.egg-info/
 *.egg
 .pytest_cache/
+.ruff_cache/
 .coverage
 
 # Virtual environments

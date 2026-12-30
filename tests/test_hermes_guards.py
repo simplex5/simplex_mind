@@ -166,7 +166,9 @@ def test_a_covered_write_and_every_path_of_a_patch_are_judged(hermes):
 
 def test_patch_paths_ignore_a_patch_text_hermes_does_not_apply():
     text = "*** Update File: b.md"
-    assert guard_calls.patch_paths({"path": "a.md", "patch": text}) == ["a.md"]
+    assert guard_calls.patch_paths({"mode": "replace", "path": "a.md", "patch": text}) == ["a.md"]
+    assert guard_calls.patch_paths({"path": "a.md", "patch": text}) == ["a.md", "b.md"]
+    assert guard_calls.patch_paths({"mode": "", "patch": text}) == ["b.md"]
     assert guard_calls.patch_paths({"mode": "patch", "patch": text}) == ["b.md"]
 
 

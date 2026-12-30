@@ -46,7 +46,7 @@ def _write_map(root: Path, overrides=None, local=None):
             "WebSearch": ["search_web"],
             "ToolSearch": [],
         },
-        "mcp_tools": ["call_mcp_tool", "list_resources", "read_resource"],
+        "mcp_tools": [],
         "all_tools": [
             "read_file",
             "edit_file",
@@ -54,9 +54,6 @@ def _write_map(root: Path, overrides=None, local=None):
             "run_command",
             "manage_task",
             "search_web",
-            "call_mcp_tool",
-            "list_resources",
-            "read_resource",
         ],
     }
     if overrides:
@@ -171,14 +168,11 @@ def test_render_maps_tools_mcp_omitted_and_unquoted_colon_description(tmp_path):
         "edit_file",
         "run_command",
         "manage_task",
-        "call_mcp_tool",
-        "list_resources",
-        "read_resource",
         "send_message",
     ]
     assert body == "\nExact body.\n"
 
-    # Omitted tools (like neo.md) -> full native all_tools + send_message
+    # Omitted tools (like neo.md) -> full native all_tools + send_message (no invalid MCP tool names)
     neo_raw = (
         "---\nname: neo\ndescription: Full specialist.\nmodel: claude-fable-5-2\neffort: high\n---\n\nNeo body.\n"
     ).encode("utf-8")
@@ -186,6 +180,7 @@ def test_render_maps_tools_mcp_omitted_and_unquoted_colon_description(tmp_path):
     neo_meta = yaml.safe_load(neo_out.decode("utf-8").split("\n---\n", 1)[0].removeprefix("---\n"))
     assert set(model_map["all_tools"]) <= set(neo_meta["tools"])
     assert "send_message" in neo_meta["tools"]
+    assert not ({"call_mcp_tool", "list_resources", "read_resource"} & set(neo_meta["tools"]))
 
 
 def test_render_returns_none_for_skip_tier(tmp_path):
@@ -231,12 +226,26 @@ def test_sync_and_check_ignore_project_files_and_remove_stale_brain_files(tmp_pa
 
 def test_repo_antigravity_brain_agents_are_in_sync_and_valid():
     """CI guard: committed .agents/agents/*.md match .claude/agents/*.md + .agents/model_map.json,
-    parse as strict YAML, use only accepted Antigravity tiers and native tool names, and never use `pro`."""
+    parse as strict YAML, pin every committed brain role and project default rule to an exact
+    non-Hydrogen Antigravity model (omitting frontmatter `model:` and tagging `description`),
+    use only native tool names, and never use `pro`, `(Max)`, legacy tiers, or unauthorized `(XHigh)`."""
     res = agy.sync_brain_agents(REPO, check=True)
     assert res["missing"] == [], f"missing .agents/agents files: {res['missing']} (run: simplex agents sync)"
     assert res["drifted"] == [], f"drifted .agents/agents files: {res['drifted']} (run: simplex agents sync)"
     assert res["extra"] == [], f"extra .agents/agents files: {res['extra']} (run: simplex agents sync)"
     assert len(res["unchanged"]) >= 1
+
+    model_map = agy.load_model_map(REPO, include_local=False)
+    for section_name in ("brain_roles", "project_default_rules"):
+        for key, value in model_map[section_name].items():
+            assert agy.is_exact_model(value), f"{section_name}.{key}: must be an exact model, got {value!r}"
+            assert value not in agy.ALLOWED_TIERS, f"{section_name}.{key}: legacy tier {value!r} forbidden"
+            assert "Hydrogen" not in value, f"{section_name}.{key}: Hydrogen model {value!r} forbidden"
+            assert "(Max)" not in value, f"{section_name}.{key}: (Max) forbidden"
+            if value in agy.XHIGH_EXACT_MODELS:
+                assert section_name == "brain_roles" and key in agy.XHIGH_ALLOWED_BRAIN_ROLES, (
+                    f"{section_name}.{key}: unauthorized XHigh"
+                )
 
     agy_dir = REPO / agy.AGY_AGENTS_REL
     for name in res["unchanged"]:
@@ -244,14 +253,184 @@ def test_repo_antigravity_brain_agents_are_in_sync_and_valid():
         assert not text.startswith("\ufeff"), f"{name}: UTF-8 BOM breaks frontmatter"
         head = text.split("\n---\n", 1)[0].removeprefix("---\n")
         meta = yaml.safe_load(head)
-        assert meta["name"] == Path(name).stem
+        role = Path(name).stem
+        assert meta["name"] == role
         assert meta["subagent"] is True
         assert meta["mainAgent"] is False
-        assert meta["model"] in agy.VALID_TIERS
-        assert meta["model"] != "pro", f"{name}: pro routes to Hydrogen XHigh (ruled out)"
+        assert role in model_map["brain_roles"], f"{name}: missing brain_roles entry"
+        pinned = model_map["brain_roles"][role]
+        assert agy.is_exact_model(pinned)
+        assert "model" not in meta, f"{name}: exact-pinned role must omit frontmatter model:"
+        assert meta["description"].endswith(f"[Antigravity Model: {pinned}]")
         assert "effort" not in meta
         assert isinstance(meta["tools"], list) and meta["tools"]
         assert set(meta["tools"]) <= agy.VALID_NATIVE_TOOLS
+
+
+def test_render_exact_display_model_omits_frontmatter_and_tags_description(tmp_path):
+    _write_map(
+        tmp_path,
+        overrides={
+            "brain_roles": {
+                "implementer-m": "Gemini Helium (High)",
+                "neo": "Gemini Neon (XHigh)",
+            }
+        },
+    )
+    model_map = agy.load_model_map(tmp_path)
+    raw = (
+        "---\n"
+        "name: implementer-m\n"
+        "description: M builder: handles pieces.\n"
+        "tools: Read, Edit\n"
+        "model: opus\n"
+        "effort: medium\n"
+        "---\n\nBody.\n"
+    ).encode("utf-8")
+    out = agy.render_from_claude_bytes(raw, model_map, is_project=False, label="implementer-m.md")
+    assert out is not None
+    head = out.decode("utf-8").split("\n---\n", 1)[0].removeprefix("---\n")
+    assert "\nmodel:" not in f"\n{head}"
+    meta = yaml.safe_load(head)
+    assert meta["description"] == "M builder: handles pieces. [Antigravity Model: Gemini Helium (High)]"
+    assert "model" not in meta
+
+    # Already tagged description is not double-appended
+    already_tagged = (
+        "---\n"
+        "name: implementer-m\n"
+        "description: M builder. [Antigravity Model: Gemini Helium (High)]\n"
+        "tools: Read\n"
+        "model: opus\n"
+        "effort: medium\n"
+        "---\n\nBody.\n"
+    ).encode("utf-8")
+    out2 = agy.render_from_claude_bytes(already_tagged, model_map, is_project=False, label="implementer-m.md")
+    assert out2 is not None
+    meta2 = yaml.safe_load(out2.decode("utf-8").split("\n---\n", 1)[0].removeprefix("---\n"))
+    assert meta2["description"].count("[Antigravity Model:") == 1
+
+
+def test_load_model_map_exact_models_and_xhigh_restrictions(tmp_path):
+    _write_map(
+        tmp_path,
+        overrides={
+            "brain_roles": {
+                "implementer-l": "Gemini Neon (High)",
+                "implementer-m": "Gemini Helium (High)",
+                "code-reviewer-l": "Gemini Neon (Medium)",
+                "neo": "Gemini Neon (XHigh)",
+                "agent-smith": "Gemini Neon (XHigh)",
+                "neo-low": "Gemini Neon (Low)",
+                "scribe": "Gemini Carbon (Medium)",
+            },
+            "project_default_rules": {
+                "opus_or_fable_high": "Gemini Neon (High)",
+                "opus_or_fable_medium": "Gemini Neon (Medium)",
+                "haiku_high": "Gemini Helium (High)",
+                "haiku_low": "Gemini Helium (High)",
+            },
+        },
+    )
+    loaded = agy.load_model_map(tmp_path)
+    assert loaded["brain_roles"]["neo"] == "Gemini Neon (XHigh)"
+    assert loaded["brain_roles"]["agent-smith"] == "Gemini Neon (XHigh)"
+    assert loaded["brain_roles"]["implementer-m"] == "Gemini Helium (High)"
+
+    # XHigh rejected on any other brain role
+    _write_map(tmp_path, overrides={"brain_roles": {"implementer-l": "Gemini Neon (XHigh)"}})
+    with pytest.raises(agy.ModelMapError, match="not allowed"):
+        agy.load_model_map(tmp_path)
+
+    # Non-Neon XHigh rejected even on neo
+    _write_map(tmp_path, overrides={"brain_roles": {"neo": "Gemini Helium (XHigh)"}})
+    with pytest.raises(agy.ModelMapError, match="not allowed"):
+        agy.load_model_map(tmp_path)
+
+    # Max rejected everywhere
+    _write_map(tmp_path, overrides={"brain_roles": {"neo": "Gemini Neon (Max)"}})
+    with pytest.raises(agy.ModelMapError, match="not allowed"):
+        agy.load_model_map(tmp_path)
+
+    # XHigh rejected in project_default_rules
+    _write_map(
+        tmp_path,
+        overrides={
+            "project_default_rules": {
+                "opus_or_fable_high": "Gemini Neon (XHigh)",
+                "opus_or_fable_medium": "Gemini Neon (Medium)",
+                "haiku_high": "Gemini Helium (High)",
+                "haiku_low": "Gemini Helium (High)",
+            }
+        },
+    )
+    with pytest.raises(agy.ModelMapError, match="not allowed"):
+        agy.load_model_map(tmp_path)
+
+    # XHigh rejected in project_role_overrides (both committed and local)
+    _write_map(tmp_path, overrides={"project_role_overrides": {"demo--builder": "Gemini Neon (XHigh)"}})
+    with pytest.raises(agy.ModelMapError, match="not allowed"):
+        agy.load_model_map(tmp_path)
+
+    _write_map(tmp_path, local={"project_role_overrides": {"demo--builder": "Gemini Neon (XHigh)"}})
+    with pytest.raises(agy.ModelMapError, match="not allowed"):
+        agy.load_model_map(tmp_path)
+
+    # Invalid raw model slug rejected
+    _write_map(tmp_path, overrides={"brain_roles": {"implementer-l": "gemini-4-neon-high"}})
+    with pytest.raises(agy.ModelMapError, match="invalid tier"):
+        agy.load_model_map(tmp_path)
+
+
+def test_expected_invoke_model_brain_project_and_fallbacks(tmp_path):
+    assert agy.expected_invoke_model("implementer-m", tmp_path) is None  # missing model_map.json -> None
+
+    _write_map(
+        tmp_path,
+        overrides={
+            "brain_roles": {
+                "implementer-m": "Gemini Helium (High)",
+                "legacy-role": "flash",
+                "skipped-role": "skip",
+            },
+            "project_default_rules": {
+                "opus_or_fable_high": "Gemini Neon (High)",
+                "opus_or_fable_medium": "Gemini Neon (Medium)",
+                "haiku_high": "Gemini Helium (High)",
+                "haiku_low": "Gemini Helium (High)",
+            },
+            "project_role_overrides": {
+                "demo--pinned": "Gemini Carbon (High)",
+            },
+        },
+        local={
+            "project_role_overrides": {
+                "demo--local": "Gemini Helium (Medium)",
+            },
+        },
+    )
+    _write_claude_agent(
+        tmp_path,
+        "demo--builder",
+        "name: demo--builder\ndescription: Project builder.\nmodel: opus\neffort: high",
+    )
+
+    assert agy.expected_invoke_model("", tmp_path) is None
+    assert agy.expected_invoke_model("implementer-m", tmp_path) == "Gemini Helium (High)"
+    assert agy.expected_invoke_model("legacy-role", tmp_path) is None
+    assert agy.expected_invoke_model("skipped-role", tmp_path) is None
+    assert agy.expected_invoke_model("browser", tmp_path) is None
+    assert agy.expected_invoke_model("demo--builder", tmp_path) == "Gemini Neon (High)"
+    assert agy.expected_invoke_model("demo--pinned", tmp_path) == "Gemini Carbon (High)"
+    assert agy.expected_invoke_model("demo--local", tmp_path) == "Gemini Helium (Medium)"
+    assert agy.expected_invoke_model("demo--missing", tmp_path) is None
+
+    # Broken local model_map.local.json: brain role still resolves; project role falls back safely
+    (tmp_path / agy.LOCAL_MODEL_MAP_REL).write_text("{broken json", encoding="utf-8")
+    assert agy.expected_invoke_model("implementer-m", tmp_path) == "Gemini Helium (High)"
+    assert agy.expected_invoke_model("demo--builder", tmp_path) == "Gemini Neon (High)"
+    assert agy.expected_invoke_model("demo--pinned", tmp_path) == "Gemini Carbon (High)"
+    assert agy.expected_invoke_model("demo--local", tmp_path) is None
 
 
 def test_overflow_rules_skipped_when_agents_md_fits_under_cap(tmp_path):

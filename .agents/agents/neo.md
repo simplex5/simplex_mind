@@ -1,9 +1,8 @@
 ---
 name: neo
-description: Launched ONLY when the user asks for neo by name; never choose it on your own, never as part of a procedure. Open scope - investigates, builds and runs whatever its brief asks (experiments, prototypes, sandboxes, reviews of a plan). Never commits or pushes.
+description: "Launched ONLY when the user asks for neo by name; never choose it on your own, never as part of a procedure. Open scope - investigates, builds and runs whatever its brief asks (experiments, prototypes, sandboxes, reviews of a plan). Never commits or pushes. [Antigravity Model: Gemini Neon (XHigh)]"
 subagent: true
 mainAgent: false
-model: inherit
 tools:
   - read_file
   - edit_file
@@ -11,9 +10,6 @@ tools:
   - run_command
   - manage_task
   - search_web
-  - call_mcp_tool
-  - list_resources
-  - read_resource
   - send_message
 ---
 

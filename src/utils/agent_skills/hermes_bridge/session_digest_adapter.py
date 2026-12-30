@@ -30,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bridge import (UNREADABLE, _state_session, digest_context, ensure_project_record, extra, hook_state,
-                    read_payload, read_state, run_script, session_id)
+                    read_payload, read_state, record_child_role, run_script, session_id)
 
 DIGEST_HOOK = "hermes_bridge_digest"   # hooks.db state key: the session has had the digest
 DIGEST_TIMEOUT_S = 25                  # below Hermes's 30 s hook cap
@@ -53,6 +53,7 @@ def main() -> int:
         if record is UNREADABLE or (record is not None and not isinstance(record, dict)):
             return 0
         ensure_project_record(data)   # before reading/stamping the project (SIMP-D1-260)
+        record_child_role(data)       # capture [role: <name>] write-once before any tool call (SIMP-D1-344)
         status, current_project = hook_state.read_hermes_answer(key)
         if status == "unreadable":
             return 0

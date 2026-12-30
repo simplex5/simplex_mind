@@ -569,3 +569,366 @@ def test_long_shell_commands_do_not_collide_at_120_or_512_chars(env):
     assert len(scopes[2]) <= evidence_capture.SHELL_SCOPE_MAX_CHARS
     assert len(scopes[3]) <= evidence_capture.SHELL_SCOPE_MAX_CHARS
     assert scopes[2] != scopes[3] and "[#" in scopes[2] and "[#" in scopes[3]
+
+
+# ── SIMP-D1-343: single-read caps and cumulative chunked-read coverage ───────
+
+def _ref_owed_with_text(env, content: str, session_id="s1"):
+    ref = env.tmp / "proj" / "AGENTS.md.ref"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    ref.write_text(content, encoding="utf-8")
+    hook_state.set_state(hook_state.REF_FILE_HOOK, session_id,
+                         {"mode": "read", "path": ref.as_posix(), "lines": len(content.splitlines()), "read_at": None})
+    return ref
+
+
+def _coverage_rows(env, session_id="s1"):
+    con = sqlite3.connect(env.tmp / "hooks.db")
+    try:
+        return con.execute(
+            "SELECT hook, state FROM hook_session_state WHERE session_id = ? AND hook LIKE ? ORDER BY hook",
+            (session_id, f"{evidence_capture.READ_COVERAGE_HOOK}:%"),
+        ).fetchall()
+    finally:
+        con.close()
+
+
+def _cap(max_lines=800, max_bytes=46_080):
+    return {"max_lines": max_lines, "max_bytes": max_bytes}
+
+
+def test_whole_read_respects_truncated_and_read_cap_boundaries(tmp_path):
+    exact_bytes = tmp_path / "exact_bytes.md"
+    exact_bytes.write_bytes(b"a" * 46_080)
+    over_bytes = tmp_path / "over_bytes.md"
+    over_bytes.write_bytes(b"a" * 46_081)
+    exact_lines = tmp_path / "exact_lines.md"
+    exact_lines.write_text("x\n" * 800, encoding="utf-8")
+    over_lines = tmp_path / "over_lines.md"
+    over_lines.write_text("x\n" * 801, encoding="utf-8")
+
+    # truncated=True always fails
+    assert evidence_capture._whole_read({"file_path": str(exact_bytes), "truncated": True}) is False
+
+    # No read_cap -> disk not checked, passes even when oversized (Claude Code / Hermes behavior)
+    assert evidence_capture._whole_read({"file_path": str(over_bytes)}) is True
+    assert evidence_capture._whole_read({"file_path": str(over_lines)}) is True
+
+    # Exact boundaries pass under read_cap
+    assert evidence_capture._whole_read({"file_path": str(exact_bytes), "read_cap": _cap()}) is True
+    assert evidence_capture._whole_read({"file_path": str(exact_lines), "read_cap": _cap()}) is True
+
+    # Over bytes only or over lines only fails under read_cap
+    assert evidence_capture._whole_read({"file_path": str(over_bytes), "read_cap": _cap()}) is False
+    assert evidence_capture._whole_read({"file_path": str(over_lines), "read_cap": _cap()}) is False
+
+    # Kwargs override
+    assert evidence_capture._whole_read({"file_path": str(exact_bytes)}, max_bytes=100) is False
+    assert evidence_capture._whole_read({"file_path": str(exact_lines)}, max_lines=50) is False
+
+
+def test_read_cap_over_bytes_requires_byte_offset_continuation(env, rules_root):
+    content = "a" * 50_000  # 1 line, > 46,080 B
+    ref = _ref_owed_with_text(env, content)
+    rules_root.path.write_text(content, encoding="utf-8")
+
+    # Parameterless read of ref file stops at 46,080 B -> NOT cleared
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()})
+    assert _read_at() is None
+    assert _coverage_rows(env) and len(_coverage_rows(env)) == 1
+
+    # Gap leaves it unread (e.g. start at 46,081 leaves 1-byte gap at 46,080)
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "byte_offset": 46_081})
+    assert _read_at() is None
+
+    # Continuation starting at 46,080 closes the gap and clears both ref_file and per-file coverage row
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "byte_offset": 46_080})
+    assert _read_at() is not None
+    assert _coverage_rows(env) == []
+
+    # Same for rule file
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap()})
+    assert _rule_reads() == {}
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap(), "byte_offset": 46_080})
+    assert list(_rule_reads()) == [rules_root.rel]
+
+
+def test_read_cap_over_lines_requires_line_continuation(env, rules_root):
+    content = "".join(f"line {i:04d}\n" for i in range(1, 901))  # 900 lines, < 46,080 B
+    ref = _ref_owed_with_text(env, content)
+    rules_root.path.write_text(content, encoding="utf-8")
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()})
+    assert _read_at() is None
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "start_line": 801, "end_line": 900})
+    assert _read_at() is not None
+
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap()})
+    assert _rule_reads() == {}
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap(), "start_line": 801, "end_line": 950})
+    assert list(_rule_reads()) == [rules_root.rel]
+
+
+def test_read_cap_out_of_order_overlapping_and_showing_no_double_count(env):
+    # 100 lines, each exactly 1,000 bytes (total 100,000 bytes)
+    content = "".join((f"{i:03d}:" + "x" * 995 + "\n") for i in range(1, 101))
+    assert len(content.encode("utf-8")) == 100_000
+    ref = _ref_owed_with_text(env, content)
+
+    # Read tail first (out of order) using byte_offset + showing header (must NOT double-count!)
+    env.run("Read", {
+        "file_path": str(ref),
+        "read_cap": _cap(),
+        "byte_offset": 92_000,
+        "showing": [93, 100, 100],
+    })
+    assert _read_at() is None
+
+    # Read first chunk [0, 46000]
+    env.run("Read", {
+        "file_path": str(ref),
+        "read_cap": _cap(),
+        "showing": [1, 46, 100],
+    })
+    assert _read_at() is None
+
+    # Read middle chunk with byte_offset=46000 and showing=[47, 92, 100]
+    # If byte_offset were double-counted, range_start (46000) + byte_offset (46000) would skip [46000, 92000]!
+    env.run("Read", {
+        "file_path": str(ref),
+        "read_cap": _cap(),
+        "byte_offset": 46_000,
+        "showing": [47, 92, 100],
+    })
+    assert _read_at() is not None
+
+
+def test_read_cap_small_file_with_oversized_end_line_clears_in_one_call(env, rules_root):
+    content = "rule line\n" * 50
+    ref = _ref_owed_with_text(env, content)
+    rules_root.path.write_text(content, encoding="utf-8")
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "start_line": 1, "end_line": 300,
+                     "offset": 1, "limit": 300})
+    assert _read_at() is not None
+
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap(), "start_line": 1, "end_line": 300,
+                     "offset": 1, "limit": 300})
+    assert list(_rule_reads()) == [rules_root.rel]
+
+
+def test_read_cap_resets_coverage_when_file_changes_size_or_mtime(env):
+    import os
+    content = "a" * 50_000
+    ref = _ref_owed_with_text(env, content)
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()})
+    assert _read_at() is None
+
+    # Change file size
+    ref.write_text("b" * 51_000, encoding="utf-8")
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "byte_offset": 46_080})
+    assert _read_at() is None
+
+    # Same size, changed mtime -> still resets prior [46080, 51000) coverage
+    st = ref.stat()
+    os.utime(ref, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "start_line": 1, "end_line": 1})
+    assert _read_at() is None
+
+    # Wait: single line 51,000 B needs byte_offset=46,080 now to finish current mtime
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "byte_offset": 46_080})
+    assert _read_at() is not None
+
+
+def test_failed_read_never_marks_read_or_records_coverage(env, rules_root):
+    content = "a" * 50_000
+    ref = _ref_owed_with_text(env, content)
+    rules_root.path.write_text("small\n", encoding="utf-8")
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()}, tool_response={"is_error": True, "stderr": "boom"})
+    assert _read_at() is None
+    assert _coverage_rows(env) == []
+
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap()}, tool_response={"error": "not found"})
+    assert _rule_reads() == {}
+
+
+def test_read_cap_over_both_lines_and_bytes_with_overlapping_chunks(env):
+    # 900 lines x 80 bytes = 72,000 bytes (over both 800 lines and 46,080 bytes)
+    content = "".join((f"{i:04d}:" + "y" * 74 + "\n") for i in range(1, 901))
+    assert len(content.encode("utf-8")) == 72_000
+    ref = _ref_owed_with_text(env, content)
+
+    # First read: lines 1..500 (40,000 B)
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "start_line": 1, "end_line": 500})
+    assert _read_at() is None
+    # Overlapping read: lines 400..900 (bytes 31,920..72,000 = 40,080 B <= 46,080 B)
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "start_line": 400, "end_line": 900})
+    assert _read_at() is not None
+
+
+def test_read_cap_non_dict_or_missing_preserves_legacy_whole_read(env):
+    content = "a" * 50_000
+    ref = _ref_owed_with_text(env, content)
+    # Without read_cap (Claude Code / Hermes path), parameterless read still clears immediately
+    env.run("Read", {"file_path": str(ref)})
+    assert _read_at() is not None
+
+
+def test_read_cap_epoch_invalidation_on_session_start_and_ref_switch(env, rules_root):
+    content = "a" * 50_000
+    # (a) Compaction / newer non-resume session_start invalidates prior partial rule_read coverage
+    rules_root.path.write_text(content, encoding="utf-8")
+    con = hook_state.get_connection()
+    try:
+        con.execute(
+            "INSERT INTO hook_events (session_id, hook, check_name, outcome, reason, created_at) "
+            "VALUES (?, 'session_digest', 'session_start', 'recorded', 'source=startup', '2026-12-29 10:00:00')",
+            ("s1",),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap()})
+    assert _rule_reads() == {}
+
+    # Newer non-resume session_start (compaction) -> old chunk 1 must be ignored
+    con = hook_state.get_connection()
+    try:
+        con.execute(
+            "INSERT INTO hook_events (session_id, hook, check_name, outcome, reason, created_at) "
+            "VALUES (?, 'session_digest', 'session_start', 'recorded', 'source=compact', '2026-12-29 11:00:00')",
+            ("s1",),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap(), "byte_offset": 46_080})
+    assert _rule_reads() == {}
+    env.run("Read", {"file_path": str(rules_root.path), "read_cap": _cap()})
+    assert list(_rule_reads()) == [rules_root.rel]
+
+    # (b) REF_FILE_HOOK switch (switched_at updated) invalidates prior partial ref_file coverage
+    ref = _ref_owed_with_text(env, content)
+    ref_state = hook_state.get_state(hook_state.REF_FILE_HOOK, "s1")
+    ref_state["switched_at"] = "2026-12-29 10:00:00"
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "s1", ref_state)
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()})
+    assert _read_at() is None
+
+    # Switch again with newer switched_at -> reading only chunk 2 must NOT clear REF_FILE_HOOK
+    ref_state["switched_at"] = "2026-12-29 11:00:00"
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "s1", ref_state)
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "byte_offset": 46_080})
+    assert _read_at() is None
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()})
+    assert _read_at() is not None
+    assert _coverage_rows(env) == []
+
+    # (c) Newer non-resume session_start (compaction) invalidates prior partial ref_file coverage
+    # even when switched_at is already set
+    ref_state = hook_state.get_state(hook_state.REF_FILE_HOOK, "s1")
+    ref_state["read_at"] = None
+    ref_state["switched_at"] = "2026-12-29 11:00:00"
+    hook_state.set_state(hook_state.REF_FILE_HOOK, "s1", ref_state)
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()})
+    assert _read_at() is None
+    assert len(_coverage_rows(env)) == 1
+
+    con = hook_state.get_connection()
+    try:
+        con.execute(
+            "INSERT INTO hook_events (session_id, hook, check_name, outcome, reason, created_at) "
+            "VALUES (?, 'session_digest', 'session_start', 'recorded', 'source=compact', '2026-12-29 12:00:00')",
+            ("s1",),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap(), "byte_offset": 46_080})
+    assert _read_at() is None
+    env.run("Read", {"file_path": str(ref), "read_cap": _cap()})
+    assert _read_at() is not None
+    assert _coverage_rows(env) == []
+
+
+def test_read_cap_concurrent_chunk_writes_do_not_lose_coverage(env):
+    import threading
+
+    content = "a" * 50_000
+    ref = _ref_owed_with_text(env, content)
+    other = env.tmp / "proj" / "other.md"
+    other.write_text("b" * 50_000, encoding="utf-8")
+
+    # Parallel chunks of the same file AND a second file simultaneously
+    barrier = threading.Barrier(3)
+    results = {}
+
+    def worker(name, path, extra):
+        barrier.wait()
+        ti = {"file_path": str(path), "read_cap": _cap(), **extra}
+        results[name] = evidence_capture._covers_whole_file("s1", path, ti, epoch="e1")
+
+    t1 = threading.Thread(target=worker, args=("c1", ref, {}))
+    t2 = threading.Thread(target=worker, args=("c2", ref, {"byte_offset": 46_080}))
+    t3 = threading.Thread(target=worker, args=("other", other, {}))
+    for t in (t1, t2, t3):
+        t.start()
+    for t in (t1, t2, t3):
+        t.join()
+
+    # Exactly one of c1/c2 finished the whole file; other stays partial
+    assert sorted(v for k, v in results.items() if k in ("c1", "c2")) == [False, True]
+    assert results["other"] is False
+    # Completed ref row deleted; only `other`'s per-file row remains
+    remaining = _coverage_rows(env)
+    assert len(remaining) == 1
+    assert json.loads(remaining[0][1])["ranges"] == [[0, 46_080]]
+
+
+def test_read_cap_showing_bytes_honors_non_exact_truncation_limit(env):
+    content = "a" * 50_000
+    ref = _ref_owed_with_text(env, content)
+
+    # First chunk truncated at 46,070 (non-exact cap) via live Partial read header
+    env.run("Read", {
+        "file_path": str(ref),
+        "read_cap": _cap(),
+        "start_line": 1,
+        "end_line": 1,
+        "showing": [1, 1, 1],
+        "showing_bytes": [0, 46_070],
+    })
+    assert _read_at() is None
+
+    # Starting at 46,080 leaves gap [46,070, 46,080) -> still NOT complete
+    env.run("Read", {
+        "file_path": str(ref),
+        "read_cap": _cap(),
+        "start_line": 1,
+        "end_line": 1,
+        "byte_offset": 46_080,
+        "showing": [1, 1, 1],
+        "showing_bytes": [46_080, 50_000],
+    })
+    assert _read_at() is None
+
+    # Closing the [46,070, 46,080) gap completes coverage and deletes the row
+    env.run("Read", {
+        "file_path": str(ref),
+        "read_cap": _cap(),
+        "start_line": 1,
+        "end_line": 1,
+        "byte_offset": 46_070,
+        "showing": [1, 1, 1],
+        "showing_bytes": [46_070, 50_000],
+    })
+    assert _read_at() is not None
+    assert _coverage_rows(env) == []

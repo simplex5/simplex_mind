@@ -1,38 +1,40 @@
 {
   "version": 1,
   "tier_notes": {
-    "inherit": "Uses the active Antigravity session /model (e.g. Gemini 4 Neon High or Gemini 4 Carbon).",
-    "flash": "Verified on D2: gemini-4-hydrogen-tiered-high (Gemini 4 Hydrogen High).",
-    "flash_lite": "Verified on D2: gemini-3.5-flash-lite (Gemini 3.5 Flash-Lite).",
-    "pro": "Verified on D2: gemini-4-hydrogen-tiered-xhigh (XHigh - avoid unless intended)."
+    "exact_models": "Exact Antigravity display names (e.g. 'Gemini Neon (High)', 'Gemini Helium (High)') omit frontmatter `model:` in .agents/agents/*.md (verified on agy 1.6.4: frontmatter `model:` overrides invoke_subagent Model and silently drops non-tier names), embed [Antigravity Model: <name>] in description, and are enforced by antigravity_hooks.py PreToolUse on invoke_subagent.",
+    "xhigh_exception": "'Gemini Neon (XHigh)' is allowed ONLY on the two manual-only Fable-equivalent brain roles `agent-smith` and `neo` (never on other brain roles, project_default_rules, or project_role_overrides); (Max) and `pro` remain forbidden.",
+    "inherit": "Legacy fallback tier: uses the active Antigravity session /model.",
+    "flash": "Legacy fallback tier: verified on D2 as gemini-4-hydrogen-tiered-high (Hydrogen, not Helium; avoid on committed roles).",
+    "flash_lite": "Legacy fallback tier: verified on D2 as gemini-3.5-flash-lite.",
+    "pro": "Legacy fallback tier: verified on D2 as gemini-4-hydrogen-tiered-xhigh (avoid)."
   },
   "brain_roles": {
-    "implementer-l": "inherit",
-    "implementer-m": "flash",
-    "implementer-s": "flash_lite",
-    "project-implementer-l": "inherit",
-    "project-implementer-m": "flash",
-    "project-implementer-s": "flash_lite",
-    "code-reviewer-l": "inherit",
-    "code-reviewer-m": "flash",
-    "rechecker": "flash",
-    "verifier": "flash",
-    "prototyper": "flash",
-    "project-prototyper": "flash",
-    "Plan": "flash",
-    "Explore": "flash",
-    "researcher": "flash_lite",
-    "agent-smith": "inherit",
-    "neo": "inherit",
-    "neo-low": "inherit",
-    "scribe": "flash_lite",
-    "price-checker": "flash_lite"
+    "implementer-l": "Gemini Neon (High)",
+    "implementer-m": "Gemini Helium (High)",
+    "implementer-s": "Gemini Helium (High)",
+    "project-implementer-l": "Gemini Neon (High)",
+    "project-implementer-m": "Gemini Helium (High)",
+    "project-implementer-s": "Gemini Helium (High)",
+    "code-reviewer-l": "Gemini Neon (Medium)",
+    "code-reviewer-m": "Gemini Helium (High)",
+    "rechecker": "Gemini Helium (High)",
+    "verifier": "Gemini Helium (High)",
+    "prototyper": "Gemini Helium (High)",
+    "project-prototyper": "Gemini Helium (High)",
+    "Plan": "Gemini Helium (High)",
+    "Explore": "Gemini Helium (High)",
+    "researcher": "Gemini Helium (High)",
+    "agent-smith": "Gemini Neon (XHigh)",
+    "neo": "Gemini Neon (XHigh)",
+    "neo-low": "Gemini Neon (Low)",
+    "scribe": "Gemini Helium (High)",
+    "price-checker": "Gemini Helium (High)"
   },
   "project_default_rules": {
-    "opus_or_fable_high": "inherit",
-    "opus_or_fable_medium": "inherit",
-    "haiku_high": "flash_lite",
-    "haiku_low": "flash_lite"
+    "opus_or_fable_high": "Gemini Neon (High)",
+    "opus_or_fable_medium": "Gemini Neon (Medium)",
+    "haiku_high": "Gemini Helium (High)",
+    "haiku_low": "Gemini Helium (High)"
   },
   "tool_map": {
     "Read": ["read_file"],
@@ -47,20 +49,13 @@
     "WebFetch": ["search_web"],
     "ToolSearch": []
   },
-  "mcp_tools": [
-    "call_mcp_tool",
-    "list_resources",
-    "read_resource"
-  ],
+  "mcp_tools": [],
   "all_tools": [
     "read_file",
     "edit_file",
     "write_file",
     "run_command",
     "manage_task",
-    "search_web",
-    "call_mcp_tool",
-    "list_resources",
-    "read_resource"
+    "search_web"
   ]
 }

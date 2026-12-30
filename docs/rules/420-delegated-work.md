@@ -29,11 +29,17 @@ tickets.db and memory.db are the only record, each line written when it happens,
 
 ## Launching an agent
 
-- Model and effort are set only in the agent definition files (`.agents/agents/*.md`, synced from
-  `.claude/agents/*.md` + `.agents/model_map.json`); a launch never passes its own. A hook refuses a
-  launch that does, and a launch of an agent type with no definition file (`Explore`, `Plan`,
-  `claude-code-guide`, `browser` and `image-generator` excepted). A launch that names no type counts as `general-purpose`.
-- Effort, every model: never `xhigh` or `max`. Haiku never below `high`, except the `price-checker` agent
+- Model and effort are set in `.claude/agents/*.md` (Claude Code), `.hermes/model_map.json` ->
+  `.hermes/agents/*.md` (Hermes), and `.agents/model_map.json` (Antigravity CLI). Never pass model
+  or effort at launch on Claude Code or Hermes; on Antigravity CLI, exact-pinned roles omit
+  `model:` in `.agents/agents/*.md`, advertise `[Antigravity Model: <name>]` in their
+  description, and pass that exact `Model` on `invoke_subagent` (enforced by
+  `antigravity_hooks.py`). A hook refuses a launch that breaks these rules, or a launch of an agent
+  type with no definition file (`Explore`, `Plan`, `claude-code-guide`, `browser` and
+  `image-generator` excepted). A launch that names no type counts as `general-purpose`.
+- Effort, every model: never `xhigh` or `max`, except the manual-only Antigravity Fable-equivalent
+  roles `agent-smith` and `neo` (`Gemini Neon (XHigh)`; `neo-low` is `Gemini Neon (Low)`). Haiku
+  never below `high`, except the `price-checker` agent
   at `low`. A headless CLI run names both model and effort (e.g. `claude -p --model opus --effort low`,
   `agy -p --model ... --effort low`, or `hermes chat --query-file - --oneshot -Q --reasoning low`);
   another mechanical headless check may run at high effort on a fast model.

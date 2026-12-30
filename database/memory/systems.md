@@ -142,6 +142,7 @@ they are the Unity project's roles, generated from its manifest as `<project>--<
 **Antigravity CLI transcript & token ingestion** (`conversation_ingest.py`, `doctor.py`, SIMP-D2-275, 2026-12-17): `conversation_ingest.py` discovers `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` (falling back to `transcript.jsonl`) alongside Claude Code's `~/.claude/projects/`, pulls titles from `annotations/<id>.pbtxt`, unwraps `<USER_REQUEST>` prompts and `tool_calls`/`GENERIC` tool rows, captures `PLANNER_RESPONSE` token usage (including subagent sessions linked via step-0 `sender=<parent_uuid>`), and tracks freshness through `ingest_health()`. `doctor.py` checks Antigravity ingest freshness and `agy statusline` sync (`~/.gemini/antigravity-cli/statusline.sh` vs `scripts/agy_statusline.sh`).
 **Antigravity CLI rule overflow sync** (`antigravity_agents.py`, `.agents/rules/agents-overflow.md`, SIMP-D2-277, 2026-12-17): `simplex agents sync [--check]` slices the tail of `AGENTS.md` past Antigravity's 24,000-byte per-file rule cap into `trigger: always_on` chunk(s) under `.agents/rules/` (with CRLF-safe heading overlap), so Antigravity receives 100% of `AGENTS.md` alongside `AGENTS.md` itself without trimming `CLAUDE.md`/`AGENTS.md`; guarded in CI by `tests/test_antigravity_agents.py` and registered in `database/file_keep.json`, `file_sweep.py`, and `git_commit.py`.
 **Antigravity CLI skill discovery** (`.agents/skills.json`, SIMP-D2-278, 2026-12-17): points Antigravity CLI directly at `.claude/skills` with zero duplicate skill copies, exposing both committed brain skills (`delegated-work`, `checklist-authoring`, `checklist-pass`, `pixelbrowse`) and generated `<project>--*` skills; guarded in CI by `tests/test_antigravity_agents.py`.
+**Antigravity-only `trinity` sparring partner** (`.agents/custom/trinity.md`, `src/utils/agent_skills/agy_trinity.py`, SIMP-D1-338, 2026-12-27): Antigravity-only read-only discussion partner running genuine `claude-opus-5-5-high` (`Claude Opus 5.5 (High)`) via headless `agy --model claude-opus-5-5-high --mode plan --output-format json` (since `agy 1.6.4` `invoke_subagent` does not expose Claude models). Supports multi-turn `--resume` sessions (`--session-file`) and writes structured JSON + companion Markdown transcripts (`--transcript`) plus `conclude` outcomes so `neo` (`Gemini Neon (XHigh)`) or the orchestrator can debate with `trinity` and report what they agreed on (and feed the future visualizer `SIMP-D1-339`); never placed in `.claude/agents/` or `.hermes/agents/`.
 **Antigravity CLI lifecycle hooks** (`.agents/hooks.json`, `antigravity_hooks.py`, SIMP-D2-276, 2026-12-17; hardened SIMP-D2-287, 2026-12-18): wires all 5 Antigravity CLI lifecycle events (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) through a fail-open protojson adapter into the 14 existing hook scripts without duplicating guard logic (`PreInvocation` debounced to `invocationNum == 0`, `Model: "inherit"` stripped, `Stop` runs ingest + verify/doctor gates); falls back from OS venv paths to `py`/`python3`/`python` on bare clones so `ONBOARDING INCOMPLETE` reaches Antigravity CLI before `bootstrap.sh` runs; checked by `doctor.py` (`check_agy_hooks` + `check_agy_config` for `.agents/skills.json` and `.agents/rules/agents-overflow*.md`), traced as a code root by `file_sweep.py`, and exercised end-to-end (with `HERMES_HOME` isolation and `simplex agents sync --check`) by `local_ci.py` and `.github/workflows/ci.yml`.
 **Hermes Agent single-branch integration** (`hermes_bridge/`, `hermes_agents.py`, `scripts/hermes_setup.py`, `scripts/hermes_roles.py`, `.hermes/`, `SIMP-D1-319`, 2026-12-17; auto-wired in `scripts/bootstrap.sh` step 9/10 in `SIMP-D2-299`, 2026-12-20): integrates Hermes Agent as a first-class optional CLI directly on `develop` alongside Claude Code and Antigravity CLI (retiring the separate `develop-hermesTUI` worktree, DB symlinks, `hermes_sync.py`, and `tests/hermes_skips.py`). `scripts/bootstrap.sh` auto-runs `scripts/hermes_setup.py --apply` before the final doctor check when `HERMES_SESSION_ID` is set or `--hermes` is passed (`--no-hermes` skips; non-Hermes runs stay a no-op; missing `config.yaml` warns and continues; flags forward across `--_reexec`). `scripts/hermes_setup.py --apply` wires `$HERMES_HOME/config.yaml` hooks (`pre_llm_call`, `pre_tool_call`, `post_tool_call`, `pre_verify`, `subagent_stop`, `on_session_end`), links the `simplex` delegation plugin (`~/.hermes/plugins/simplex`), and links the TUI statusline widget (`~/.hermes/tui-widgets/simplex.mjs`). `hermes_agents.py` (invoked by `simplex agents sync` and `scripts/hermes_roles.py`) syncs all 14 `.hermes/agents/*.md` roles from `.claude/agents/*.md` and `.hermes/model_map.json` (Gemini 4 tiers, `reasoning_effort` <= `high`; optional git-ignored `.hermes/model_map.local.json`), while `project_relay/generator.py` emits `.hermes/agents/<project>--*.md` and `.hermes/skills/<project>--*/` on `simplex project use`. `doctor.py` runs `hermes_bridge.doctor_checks.check_hermes` as check 43 (`OK: not wired (optional)` when unwired, else 5 `hermes` lines), and `file_sweep.py` uses `hermes_bridge.sweep_roots.hermes_graph`. The
 orchestrator retains git and ticket authority. Replaced the removed `/agents` wizard
@@ -621,7 +622,15 @@ session open before records existed answers from its SessionStart stamp until a 
 `simplex project use <name>` / `--clear` run inside a Hermes session rewrites only that record, at once
 (refused in a delegated child; the shared setting is never written there), the protocol gate then demands
 the new project's ref file and prints no setting drift for it, and `simplex project clean` counts a Hermes
-session for its record's project.
+session for its record's project. Since SIMP-D1-341 (2026-12-28, Option B2, memory SIMP-M-D1-425)
+Antigravity CLI sessions follow the exact same per-session isolation model in hooks.db (`agy_project`,
+keyed on `ANTIGRAVITY_CONVERSATION_ID`; delegated subagents follow `ANTIGRAVITY_ROOT_CONVERSATION_ID` /
+`follow` rows up to 5 hops and cannot switch): new tabs start with no project, pre-existing stamped tabs
+inherit their SessionStart stamp, `simplex project use <name>` / `--clear` switches only that tab live
+without touching `database/config.json`, `antigravity_hooks.py` propagates conversation ids and writes
+subagent `follow` rows, the resolver (step 0b), relay, agent guard, digest, protocol gate, and
+`simplex project clean` all read `agy_project`, and `scripts/agy_statusline.sh` displays only that
+session's project (`PROJECT <name> (session)` or `PROJECT none (brain)`).
 
 **Project layer, step C7: the hook relay** (SIMP-D2-177, 2026-10-20; spec sections 3.1-3.3, 4, 5).
 `src/utils/agent_skills/project_relay/`: `core.py` (agent-neutral: manifest hooks validation, commands
@@ -694,7 +703,9 @@ Fast mode is being retired (SIMP-D2-208). Since 2026-11-30 (SIMP-D2-228, 229, 23
 `quick (you typed it)` line, the careful line reads 'an agent builds it, reviewed from size M up, with a checklist
 when you would see the change', a raise to Careful shows in the mode line from the reply that announces it, and
 two things come before a reply's answer: **Latest:** in a session's first reply (also after `/clear`) and the
-misread line after a pushback.
+misread line after a pushback. Since 2026-12-27 (SIMP-D2-312) the footer also always includes
+`project: <active project> / none (brain)` right above `status:` so desktop access without a statusline sees
+the active project.
 
 **Mode marker and doctor hooks (SIMP-D2-207, 2026-11-16):** three terminal markers for the modes.
 The protocol gate reads the start of the message's first line: a mode word (not in capitals, so a
@@ -722,12 +733,16 @@ a sticky header or cookie banner is drawn on every strip and hides what lies und
 xometry.com).
 PixelRAG's visual search index is not used.
 
-**Antigravity CLI statusline (SIMP-L3-088, 2026-12-07):** `scripts/agy_statusline.sh` is a bash port of
-`scripts/statusline.sh` for the Antigravity CLI (`agy`); its live copy is
+**Antigravity CLI statusline (SIMP-L3-088, 2026-12-07; SIMP-D1-341, 2026-12-28):** `scripts/agy_statusline.sh`
+is a bash port of `scripts/statusline.sh` for the Antigravity CLI (`agy`); its live copy is
 `~/.gemini/antigravity-cli/statusline.sh`. It reads the status JSON `agy` passes on stdin (model and effort,
 context window, cost, quota, agent state, subagent and task counts) and shows the active simplex_mind
-project, the branch and the ticket counts beside them. It makes no network call; its state and cache files
-sit in `/tmp` and `~/.cache/agy-statusline/` (`%LOCALAPPDATA%\Temp` on Windows). Tests:
+project, the branch and the ticket counts beside them. Since SIMP-D1-341 it resolves the active project
+per session exclusively from `database/hooks.db` (`agy_project` following up to 5 `follow` hops, else the
+session's `SessionStart` stamp fallback; never `database/config.json` or git branch), caching per session
+for up to 2 s with immediate invalidation whenever `hooks.db` or `hooks.db-wal` updates so live
+`simplex project use` / `--clear` switches show on the next render. It makes no network call; its state
+and cache files sit in `/tmp` and `~/.cache/agy-statusline/` (`%LOCALAPPDATA%\Temp` on Windows). Tests:
 `tests/test_agy_statusline.py`.
 
 ---

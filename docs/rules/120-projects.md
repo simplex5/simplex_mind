@@ -26,19 +26,25 @@ projects:
 
 ## Which project is active
 
-- In a Hermes session: that session's own record (with none yet, its SessionStart stamp); never
-  `SIMPLEX_PROJECT`, the setting or the branch. Otherwise, in this order: the session's project, fixed at session start; `SIMPLEX_PROJECT`, exported into the
-  agent's shell at session start; `active_project` in the local `database/config.json`; the brain's git
-  branch, when a project's `branch:` matches it (branch mode, used only when there is no setting).
+- In a Hermes or Antigravity CLI session: that session's own record in `database/hooks.db`
+  (`hermes_project` keyed on `HERMES_SESSION_ID`, or `agy_project` keyed on
+  `ANTIGRAVITY_CONVERSATION_ID`; with none yet, its SessionStart stamp); never `SIMPLEX_PROJECT`,
+  the setting (`database/config.json`) or the branch. Otherwise, in this order: the session's
+  project, fixed at session start; `SIMPLEX_PROJECT`, exported into the agent's shell at session
+  start; `active_project` in the local `database/config.json`; the brain's git branch, when a
+  project's `branch:` matches it (branch mode, used only when there is no setting).
 - A session that started with no project keeps none, whatever the setting says.
 - A tab (one running Claude Code) keeps its project across `/clear` and a compaction. It is recognised
   by `CLAUDE_PID`, which Claude Code does not document; without it a `/clear` takes the setting, and the
   SessionStart row in hooks.db says `pid=missing`.
-- A fresh session (in Claude Code or Antigravity CLI) starts on the last project switched to; a resumed session keeps its own.
+- A fresh session in Claude Code starts on the last project switched to; a resumed session keeps its own.
 - On `master` or `develop` with no setting, no project is active.
-- A Hermes session keeps its own project: a record in hooks.db keyed on its `HERMES_SESSION_ID`, never
-  the shared setting. A new Hermes session starts with no project; a delegated child follows its parent's
-  project and cannot switch.
+- A Hermes or Antigravity CLI session keeps its own project: a record in `database/hooks.db` keyed on
+  `HERMES_SESSION_ID` (`hermes_project`) or `ANTIGRAVITY_CONVERSATION_ID` (`agy_project`), never the
+  shared setting or git branch. A new Hermes or Antigravity CLI session starts with no project
+  (pre-existing stamped Antigravity tabs inherit their `SessionStart` stamp); a delegated subagent
+  child follows its parent's project (`follow` row / `ANTIGRAVITY_ROOT_CONVERSATION_ID` fallback) and
+  cannot switch.
 
 ## Switching
 
@@ -50,9 +56,9 @@ projects:
   The tab shows `[setting-drift: this tab moves to <name> at /clear]` until then. The switch survives a
   compaction; a `/resume` in that tab, or closing the tab, forgets it: run the command again.
 - The same command in another terminal changes only what new sessions start on. Open tabs keep theirs.
-- Inside a Hermes session, `simplex project use <name>` and `--clear` switch that session at once (no
-  `/clear`) and leave the shared setting and every other session as they are; the next prompt demands the
-  new project's ref file.
+- Inside a Hermes or Antigravity CLI session, `simplex project use <name>` and `--clear` switch that
+  session at once (no `/clear`) and leave the shared setting (`database/config.json`) and every other
+  session as they are; the next prompt demands the new project's ref file.
 - A session uses only its own project's `<project>--` agents and skills; the others are listed but
   refused. A branch-mode session uses none.
 - Leaving a project: `simplex project use --clear` (clears the setting) or `simplex project use <other>`.
@@ -81,6 +87,15 @@ projects:
 
 ## Ref files
 
+- Size ceiling: keep every project's ref file under **46,080 bytes and 800 lines** (Antigravity CLI's
+  single-read cap; recommended target **<= 20-30 KB**) so every runtime loads it in a single read
+  without silent truncation.
+- Lean-ref + `docs/code-map.md` split pattern: keep operating rules, commands, git/testing
+  conventions, architecture invariants, and use facts in the ref file; move large file trees, schema
+  inventories, endpoint catalogs, or component maps into `docs/code-map.md` (or linked `docs/*.md`)
+  and link to them from the ref file.
+- `simplex doctor` warns (`ref file sizes`) whenever any registered project's `ref_file` exceeds
+  46,080 bytes or 800 lines.
 - `ref_file` is one key, so a project has exactly one instruction file and every agent (Antigravity
   CLI, Codex, Cursor, Windsurf, Hermes, Claude Code) reads that same file. There is no per-agent project file.
 - It is the project folder's only instruction file. Agents are launched only from simplex_mind, so a

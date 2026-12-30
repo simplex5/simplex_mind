@@ -36,6 +36,14 @@ BUILTIN_DEFAULT_MODELS: Dict[str, str] = {"browser": "flash"}
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 TRANSCRIPT_MAX_OUTPUT_CHARS = 16_000
 RESULT_PREAMBLE_MAX_CHARS = 1024
+AGY_READ_MAX_LINES = 800
+AGY_READ_MAX_BYTES = 46_080
+_READ_PREAMBLE_MAX_CHARS = 300
+_READ_PREAMBLE_MAX_LINES = 5
+_SHOWING_LINES_RE = re.compile(r"^Showing lines (\d+)-(\d+) of (\d+)\s*$")
+_PARTIAL_READ_RE = re.compile(
+    r"^Partial read \(lines (\d+)-(\d+) of (\d+)\)\.\s+Showing bytes (\d+)-(\d+) of (\d+)"
+)
 
 
 def default_output(event: str) -> Dict[str, Any]:
@@ -45,11 +53,7 @@ def default_output(event: str) -> Dict[str, Any]:
     return {}
 
 
-def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
-    """Map an Antigravity `toolCall` dict to Claude Code `(tool_name, tool_input)`."""
-    if not isinstance(tool_call, dict):
-        return ("", {})
-    name = str(tool_call.get("name") or "")
+def _extract_tool_args(tool_call: Dict[str, Any]) -> Dict[str, Any]:
     raw_args = tool_call.get("args")
     if raw_args is None:
         raw_args = tool_call.get("arguments")
@@ -58,7 +62,17 @@ def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
             raw_args = json.loads(raw_args)
         except ValueError:
             raw_args = {}
-    args: Dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+    return raw_args if isinstance(raw_args, dict) else {}
+
+
+def translate_tool_call(
+    tool_call: Any, *, expected_model: Optional[str] = None
+) -> Tuple[str, Dict[str, Any]]:
+    """Map an Antigravity `toolCall` dict to Claude Code `(tool_name, tool_input)`."""
+    if not isinstance(tool_call, dict):
+        return ("", {})
+    name = str(tool_call.get("name") or "")
+    args = _extract_tool_args(tool_call)
 
     if name == "run_command":
         cmd = args.get("CommandLine")
@@ -105,7 +119,12 @@ def translate_tool_call(tool_call: Any) -> Tuple[str, Dict[str, Any]]:
         }
         model = args.get("Model")
         default_model = BUILTIN_DEFAULT_MODELS.get(str(subagent_type or ""))
-        if isinstance(model, str) and model and model not in ("inherit", default_model):
+        if (
+            isinstance(model, str)
+            and model
+            and model not in ("inherit", default_model)
+            and not (expected_model is not None and model == expected_model)
+        ):
             tool_input["model"] = model
         return ("Agent", tool_input)
     if name == "call_mcp_tool":
@@ -283,11 +302,49 @@ def _transcript_step_response(transcript_path: str, step_idx: Any) -> Optional[D
     return None
 
 
-def _child_env(repo_root: Path) -> Dict[str, str]:
+def _child_env(repo_root: Path, payload: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     env = dict(os.environ)
     env["CLAUDE_PROJECT_DIR"] = str(repo_root)
     env["PYTHONUTF8"] = "1"
+    if isinstance(payload, dict):
+        conv_id = payload.get("conversationId") or payload.get("session_id")
+        if isinstance(conv_id, str) and conv_id.strip():
+            env["ANTIGRAVITY_CONVERSATION_ID"] = conv_id.strip()
+        root_id = payload.get("rootConversationId") or payload.get("root_conversation_id")
+        if isinstance(root_id, str) and root_id.strip():
+            env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] = root_id.strip()
     return env
+
+
+def _ensure_subagent_follow(payload: Dict[str, Any], repo_root: Path) -> None:
+    """When an Antigravity hook fires inside a delegated subagent
+    (rootConversationId != conversationId), ensure hooks.db has an agy_project
+    `follow` row pointing at the root conversation (SIMP-D1-341). Lazy-imports
+    hook_state only when sid != root_sid so root turns pay zero import cost.
+    Fail-open: any error is silently ignored."""
+    if not isinstance(payload, dict):
+        return
+    try:
+        sid = payload.get("conversationId") or payload.get("session_id")
+        root_sid = (
+            payload.get("rootConversationId")
+            or payload.get("root_conversation_id")
+            or os.environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID")
+        )
+        if not (isinstance(sid, str) and sid.strip() and isinstance(root_sid, str) and root_sid.strip()):
+            return
+        clean_sid = re.sub(r"[^A-Za-z0-9_-]", "_", sid.strip())[:64]
+        clean_root = re.sub(r"[^A-Za-z0-9_-]", "_", root_sid.strip())[:64]
+        if not clean_sid or not clean_root or clean_sid == clean_root:
+            return
+        try:
+            from memory import hook_state
+        except ImportError:
+            from .memory import hook_state
+        if not hook_state.agy_row_exists(clean_sid):
+            hook_state.set_agy_follow(clean_sid, clean_root)
+    except Exception:
+        pass
 
 
 def _run_script(
@@ -296,6 +353,7 @@ def _run_script(
     timeout: int,
     extra_args: Tuple[str, ...] = (),
     repo_root: Optional[Path] = None,
+    source_payload: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Invoke a child hook script under `src/utils/agent_skills/` and parse its JSON stdout."""
     root = Path(repo_root) if repo_root is not None else Path(REPO_ROOT)
@@ -310,7 +368,7 @@ def _run_script(
             input=stdin_bytes,
             capture_output=True,
             timeout=timeout,
-            env=_child_env(root),
+            env=_child_env(root, source_payload),
             cwd=str(root),
         )
     except Exception:
@@ -348,16 +406,25 @@ def _inject_response(text: str) -> Dict[str, Any]:
 
 
 def _handle_session_start(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     hook_input = {
         "hook_event_name": "SessionStart",
         "source": "startup",
         **_common_fields(payload, repo_root),
     }
-    res = _run_script("memory/session_digest.py", hook_input, timeout=25, extra_args=("--hook",), repo_root=repo_root)
+    res = _run_script(
+        "memory/session_digest.py",
+        hook_input,
+        timeout=25,
+        extra_args=("--hook",),
+        repo_root=repo_root,
+        source_payload=payload,
+    )
     return _inject_response(_extract_context(res))
 
 
 def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     common = _common_fields(payload, repo_root)
     advisories = _pop_advisories(repo_root, common["session_id"])
     inv_num = payload.get("invocationNum")
@@ -373,7 +440,7 @@ def _handle_pre_invocation(payload: Dict[str, Any], repo_root: Path) -> Dict[str
     }
     blocks: List[str] = list(advisories)
     for script, timeout in (("memory/protocol_gate.py", 20), ("memory/memory_recall.py", 12)):
-        ctx = _extract_context(_run_script(script, hook_input, timeout=timeout, repo_root=repo_root))
+        ctx = _extract_context(_run_script(script, hook_input, timeout=timeout, repo_root=repo_root, source_payload=payload))
         if ctx:
             blocks.append(ctx)
     return _inject_response("\n\n".join(blocks))
@@ -396,9 +463,47 @@ def _pretooluse_scripts(tool_name: str) -> List[str]:
     return scripts
 
 
+def _check_pinned_invoke_model(
+    tool_call: Any, repo_root: Path
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Enforce `.agents/model_map.json` exact `Model` pinning for `invoke_subagent`."""
+    if not isinstance(tool_call, dict) or tool_call.get("name") != "invoke_subagent":
+        return (None, None)
+    args = _extract_tool_args(tool_call)
+    subagent_type = str(args.get("TypeName") or "").strip()
+    got_model = args.get("Model")
+    try:
+        try:
+            from . import antigravity_agents
+        except ImportError:
+            import antigravity_agents
+        expected = antigravity_agents.expected_invoke_model(subagent_type, repo_root)
+    except Exception:
+        return (None, None)
+    if expected is None:
+        return (None, None)
+    if got_model == expected:
+        return (expected, None)
+    return (
+        expected,
+        {
+            "decision": "deny",
+            "reason": (
+                f"[antigravity-hooks: '{subagent_type}' requires Model={expected!r} "
+                f"per .agents/model_map.json (got {got_model!r}). "
+                f"Pass Model={expected!r} in invoke_subagent.]"
+            ),
+        },
+    )
+
+
 def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
-    tool_name, tool_input = translate_tool_call(tool_call)
+    expected_model, deny = _check_pinned_invoke_model(tool_call, repo_root)
+    if deny is not None:
+        return deny
+    tool_name, tool_input = translate_tool_call(tool_call, expected_model=expected_model)
     hook_input: Dict[str, Any] = {
         "hook_event_name": "PreToolUse",
         "tool_name": tool_name,
@@ -411,7 +516,7 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
     ask_reason: Optional[str] = None
     advisories: List[str] = []
     for script in _pretooluse_scripts(tool_name):
-        res = _run_script(script, hook_input, timeout=15, repo_root=repo_root)
+        res = _run_script(script, hook_input, timeout=15, repo_root=repo_root, source_payload=payload)
         if not isinstance(res, dict):
             continue
         hso = res.get("hookSpecificOutput")
@@ -436,7 +541,99 @@ def _handle_pre_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, 
     return {"decision": "allow"}
 
 
+def _valid_int(val: Any) -> Optional[int]:
+    return val if isinstance(val, int) and not isinstance(val, bool) else None
+
+
+def _parse_read_header(result: Any) -> Tuple[Optional[List[int]], Optional[List[int]]]:
+    """Parse `Showing lines <start>-<end> of <total>` or Antigravity's live
+    `Partial read (lines <start>-<end> of <total>). Showing bytes <b0>-<b1> of <total>`
+    preamble from a read_file result. Checks only the first few lines / <= 300 chars,
+    skipping optional blank / `Created At:` / `Completed At:` lines, and stops at the
+    first other line so file body content can never spoof the header."""
+    text = ""
+    if isinstance(result, str):
+        text = result
+    elif isinstance(result, dict):
+        for key in ("content", "text", "output", "result"):
+            val = result.get(key)
+            if isinstance(val, str) and val:
+                text = val
+                break
+    if not text:
+        return (None, None)
+    for line in text[:_READ_PREAMBLE_MAX_CHARS].splitlines()[:_READ_PREAMBLE_MAX_LINES]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("Created At:") or stripped.startswith("Completed At:"):
+            continue
+        cleaned = line.rstrip("\r\n")
+        m = _SHOWING_LINES_RE.match(cleaned)
+        if m:
+            s, e, t = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if s >= 1 and e >= s:
+                return ([s, e, t], None)
+            return (None, None)
+        pm = _PARTIAL_READ_RE.match(cleaned)
+        if pm:
+            s, e, t = int(pm.group(1)), int(pm.group(2)), int(pm.group(3))
+            b0, b1 = int(pm.group(4)), int(pm.group(5))
+            if s >= 1 and e >= s and 0 <= b0 < b1:
+                return ([s, e, t], [b0, b1])
+            return (None, None)
+        return (None, None)
+    return (None, None)
+
+
+def _parse_read_showing(result: Any) -> Optional[List[int]]:
+    showing, _ = _parse_read_header(result)
+    return showing
+
+
+def _resolve_read_path(file_path: Any, cwd: str) -> Any:
+    """Resolve a relative `file_path` against `cwd` when that file exists."""
+    if not isinstance(file_path, str) or not file_path.strip():
+        return file_path
+    try:
+        p = Path(file_path).expanduser()
+        if p.is_absolute():
+            return file_path
+        candidate = Path(cwd) / p
+        if candidate.is_file():
+            return str(candidate)
+    except (OSError, ValueError):
+        pass
+    return file_path
+
+
+def _enrich_read_tool_input(
+    tool_input: Dict[str, Any],
+    tool_call: Dict[str, Any],
+    result: Any,
+    cwd: str,
+) -> Dict[str, Any]:
+    """Attach Antigravity read_file cap, raw range args, resolved path, and
+    parsed `showing` / `showing_bytes` preamble for evidence_capture coverage tracking."""
+    enriched = dict(tool_input)
+    enriched["file_path"] = _resolve_read_path(enriched.get("file_path"), cwd)
+    enriched["read_cap"] = {
+        "max_lines": AGY_READ_MAX_LINES,
+        "max_bytes": AGY_READ_MAX_BYTES,
+    }
+    args = _extract_tool_args(tool_call)
+    for src_key, dst_key in (("StartLine", "start_line"), ("EndLine", "end_line"), ("ByteOffset", "byte_offset")):
+        val = _valid_int(args.get(src_key))
+        if val is not None:
+            enriched[dst_key] = val
+    showing, showing_bytes = _parse_read_header(result)
+    if showing is not None:
+        enriched["showing"] = showing
+    if showing_bytes is not None:
+        enriched["showing_bytes"] = showing_bytes
+    return enriched
+
+
 def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
+    _ensure_subagent_follow(payload, repo_root)
     tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     tool_name, tool_input = translate_tool_call(tool_call)
     common = _common_fields(payload, repo_root)
@@ -446,6 +643,8 @@ def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
         result_resp = _parse_result_response(payload.get("result"))
         if result_resp is None:
             result_resp = _transcript_step_response(common["transcript_path"], payload.get("stepIdx"))
+    elif tool_name == "Read":
+        tool_input = _enrich_read_tool_input(tool_input, tool_call, payload.get("result"), common["cwd"])
     if err:
         tool_response: Dict[str, Any] = {"exit_code": 1, "is_error": True, "stderr": str(err)}
         if result_resp:
@@ -469,7 +668,7 @@ def _handle_post_tool_use(payload: Dict[str, Any], repo_root: Path) -> Dict[str,
         hook_input["tool_use_id"] = str(tool_call["id"])
 
     if tool_name in ("Bash", "Edit", "Write", "Read") or tool_name.startswith("mcp__"):
-        _run_script("evidence_capture.py", hook_input, timeout=10, repo_root=repo_root)
+        _run_script("evidence_capture.py", hook_input, timeout=10, repo_root=repo_root, source_payload=payload)
     return {}
 
 
@@ -480,6 +679,7 @@ def _handle_stop(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
         timeout=25,
         extra_args=("--quiet", "--log"),
         repo_root=repo_root,
+        source_payload=payload,
     )
     continuation = bool(payload.get("continuationActive"))
     hook_input = {
@@ -487,8 +687,8 @@ def _handle_stop(payload: Dict[str, Any], repo_root: Path) -> Dict[str, Any]:
         "stop_hook_active": continuation,
         **_common_fields(payload, repo_root),
     }
-    verify_res = _run_script("verification_stop.py", hook_input, timeout=10, repo_root=repo_root)
-    doctor_res = _run_script("doctor_stop.py", hook_input, timeout=25, repo_root=repo_root)
+    verify_res = _run_script("verification_stop.py", hook_input, timeout=10, repo_root=repo_root, source_payload=payload)
+    doctor_res = _run_script("doctor_stop.py", hook_input, timeout=25, repo_root=repo_root, source_payload=payload)
     if continuation:
         return {"decision": "allow"}
 

@@ -122,6 +122,304 @@ def test_invoke_subagent_antigravity_builtins_reach_agent_guard(builtin_type):
     assert (decision["kind"], decision["reason"]) == ("deny", "own-model")
 
 
+def test_translate_tool_call_strips_expected_model_only():
+    name, args = agy_hooks.translate_tool_call(
+        {
+            "name": "invoke_subagent",
+            "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do", "Model": "Gemini Helium (High)"},
+        },
+        expected_model="Gemini Helium (High)",
+    )
+    assert name == "Agent"
+    assert "model" not in args
+
+    _, mismatch = agy_hooks.translate_tool_call(
+        {
+            "name": "invoke_subagent",
+            "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do", "Model": "flash"},
+        },
+        expected_model="Gemini Helium (High)",
+    )
+    assert mismatch["model"] == "flash"
+
+
+def _write_pinned_model_map(root: Path) -> None:
+    map_path = root / ".agents" / "model_map.json"
+    map_path.parent.mkdir(parents=True, exist_ok=True)
+    map_path.write_text(
+        json.dumps({
+            "version": 1,
+            "brain_roles": {
+                "implementer-m": "Gemini Helium (High)",
+                "neo": "Gemini Neon (XHigh)",
+                "legacy-tier": "flash",
+            },
+            "project_default_rules": {
+                "opus_or_fable_high": "Gemini Neon (High)",
+                "opus_or_fable_medium": "Gemini Neon (Medium)",
+                "haiku_high": "Gemini Helium (High)",
+                "haiku_low": "Gemini Helium (High)",
+            },
+            "project_role_overrides": {
+                "demo--override": "Gemini Carbon (High)",
+            },
+            "tool_map": {"Read": ["read_file"]},
+            "mcp_tools": [],
+            "all_tools": ["read_file"],
+        }),
+        encoding="utf-8",
+    )
+
+
+def test_pre_tool_use_pinned_invoke_model_brain_role(tmp_path, monkeypatch):
+    import agent_guard
+
+    root = _make_fake_repo(tmp_path, ["agent_guard.py", "rule_guard.py"])
+    _write_pinned_model_map(root)
+    seen = []
+
+    definitions = {"implementer-m": {"model": "opus", "effort": "medium", "tools": ["Read", "Edit"]}}
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        name = Path(cmd[1]).name
+        payload = json.loads(input.decode("utf-8"))
+        seen.append((name, payload))
+        if name == "agent_guard.py":
+            # Verify agent_guard.decide_launch still runs and catches report-name even with pinned model stripped
+            d = agent_guard.decide_launch(payload["tool_input"], definitions, lambda _: None)
+            if d["kind"] == "deny":
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps({
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": f"Agent guard: {d['message']}",
+                        }
+                    }).encode("utf-8"),
+                )
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    # 1. Matching Model -> allowed, model stripped before agent_guard.py, and agent_guard + rule_guard still run
+    out_ok = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "implementer-m",
+                    "Role": "Build piece",
+                    "Prompt": "Write to .work/SIMP-D1-337/build-report.md",
+                    "Model": "Gemini Helium (High)",
+                },
+            },
+        },
+        repo_root=root,
+    )
+    assert out_ok == {"decision": "allow"}
+    assert [s[0] for s in seen] == ["agent_guard.py", "rule_guard.py"]
+    assert "model" not in seen[0][1]["tool_input"]
+
+    # 2. Matching Model with bad report name -> agent_guard still catches and denies report-name
+    seen.clear()
+    out_bad_report = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {
+                    "TypeName": "implementer-m",
+                    "Role": "Build piece",
+                    "Prompt": "Write to .work/SIMP-D1-337/report.md",
+                    "Model": "Gemini Helium (High)",
+                },
+            },
+        },
+        repo_root=root,
+    )
+    assert out_bad_report["decision"] == "deny"
+    assert "report.md" in out_bad_report["reason"]
+
+    # 3. Missing Model, "inherit", or wrong Model -> denied before running child scripts
+    for bad_model_args in ({}, {"Model": "inherit"}, {"Model": "Gemini Neon (XHigh)"}, {"Model": "flash"}):
+        seen.clear()
+        out_bad = agy_hooks.handle_event(
+            "PreToolUse",
+            {
+                "conversationId": "c1",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do", **bad_model_args},
+                },
+            },
+            repo_root=root,
+        )
+        assert out_bad["decision"] == "deny"
+        assert "'implementer-m' requires Model='Gemini Helium (High)'" in out_bad["reason"]
+        assert seen == []
+
+
+def test_pre_tool_use_pinned_invoke_model_project_and_legacy_and_failopen(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["agent_guard.py", "rule_guard.py"])
+    _write_pinned_model_map(root)
+    claude_dir = root / ".claude" / "agents"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    (claude_dir / "demo--builder.md").write_text(
+        "---\nname: demo--builder\ndescription: Builder.\nmodel: opus\neffort: high\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+    seen = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        seen.append((Path(cmd[1]).name, json.loads(input.decode("utf-8"))))
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    # Project role via project_default_rules
+    assert agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--builder", "Role": "Build", "Prompt": "Do", "Model": "Gemini Neon (High)"},
+            },
+        },
+        repo_root=root,
+    ) == {"decision": "allow"}
+    assert "model" not in seen[-1][1]["tool_input"]
+
+    bad_proj = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--builder", "Role": "Build", "Prompt": "Do"},
+            },
+        },
+        repo_root=root,
+    )
+    assert bad_proj["decision"] == "deny"
+    assert "'demo--builder' requires Model='Gemini Neon (High)'" in bad_proj["reason"]
+
+    # Project role via project_role_overrides
+    assert agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--override", "Role": "Build", "Prompt": "Do", "Model": "Gemini Carbon (High)"},
+            },
+        },
+        repo_root=root,
+    ) == {"decision": "allow"}
+
+    bad_ov = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "demo--override", "Role": "Build", "Prompt": "Do", "Model": "Gemini Neon (High)"},
+            },
+        },
+        repo_root=root,
+    )
+    assert bad_ov["decision"] == "deny"
+    assert "'demo--override' requires Model='Gemini Carbon (High)'" in bad_ov["reason"]
+
+    # Legacy tier role & built-in: non-default Model still reaches agent_guard as model override
+    for role_name, model_arg in (("legacy-tier", "pro"), ("browser", "pro"), ("image-generator", "flash")):
+        seen.clear()
+        assert agy_hooks.handle_event(
+            "PreToolUse",
+            {
+                "conversationId": "c1",
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {"TypeName": role_name, "Role": "Check", "Prompt": "Do", "Model": model_arg},
+                },
+            },
+            repo_root=root,
+        ) == {"decision": "allow"}
+        assert seen[0][0] == "agent_guard.py"
+        assert seen[0][1]["tool_input"]["model"] == model_arg
+
+    # Missing .agents/model_map.json -> fails open to legacy behavior
+    (root / ".agents" / "model_map.json").unlink()
+    seen.clear()
+    assert agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do"},
+            },
+        },
+        repo_root=root,
+    ) == {"decision": "allow"}
+    assert seen[0][0] == "agent_guard.py"
+
+
+def test_antigravity_hooks_lazy_import_and_fail_open_on_import_error(tmp_path, monkeypatch):
+    # 1. Importing antigravity_hooks and handling non-invoke_subagent events never imports yaml/antigravity_agents
+    skills_dir = str(REPO / "src" / "utils" / "agent_skills")
+    probe_code = (
+        "import json, pathlib, sys\n"
+        "sys.modules['yaml'] = None\n"
+        "sys.modules['antigravity_agents'] = None\n"
+        f"sys.path.insert(0, {skills_dir!r})\n"
+        "import antigravity_hooks\n"
+        f"root = pathlib.Path({str(tmp_path)!r})\n"
+        "print(json.dumps(antigravity_hooks.handle_event('SessionStart', {}, repo_root=root)))\n"
+        "payload = {'toolCall': {'name': 'edit_file', 'args': {'Path': 'x.py'}}}\n"
+        "print(json.dumps(antigravity_hooks.handle_event('PreToolUse', payload, repo_root=root)))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"stderr={proc.stderr!r}"
+    lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
+    assert lines == [{}, {"decision": "allow"}]
+
+    # 2. invoke_subagent fails open when importing antigravity_agents raises ImportError
+    root = _make_fake_repo(tmp_path, ["agent_guard.py", "rule_guard.py"])
+    _write_pinned_model_map(root)
+    monkeypatch.setitem(sys.modules, "antigravity_agents", None)
+    seen = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (seen.append(Path(cmd[1]).name), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+    out = agy_hooks.handle_event(
+        "PreToolUse",
+        {
+            "conversationId": "c1",
+            "toolCall": {
+                "name": "invoke_subagent",
+                "args": {"TypeName": "implementer-m", "Role": "Build", "Prompt": "Do"},
+            },
+        },
+        repo_root=root,
+    )
+    assert out == {"decision": "allow"}
+    assert seen == ["agent_guard.py", "rule_guard.py"]
+
+
 def test_read_file_partial_ranges_rejected_by_evidence_capture_whole_read():
     import evidence_capture
 
@@ -932,3 +1230,286 @@ def test_repo_agents_hooks_json_bare_clone_live_shell(tmp_path):
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert json.loads(proc.stdout.strip()) == {"ok": True, "event": "SessionStart"}
+
+
+# ── SIMP-D1-341 piece 2: conversation env propagation & subagent follow rows ──
+
+
+def test_child_env_sets_antigravity_conversation_and_root_ids(tmp_path):
+    env = agy_hooks._child_env(
+        tmp_path,
+        {"conversationId": "conv-sub", "rootConversationId": "conv-root"},
+    )
+    assert env["CLAUDE_PROJECT_DIR"] == str(tmp_path)
+    assert env["PYTHONUTF8"] == "1"
+    assert env["ANTIGRAVITY_CONVERSATION_ID"] == "conv-sub"
+    assert env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] == "conv-root"
+
+    # snake_case fallback keys also work
+    env_snake = agy_hooks._child_env(
+        tmp_path,
+        {"session_id": "conv-2", "root_conversation_id": "conv-root-2"},
+    )
+    assert env_snake["ANTIGRAVITY_CONVERSATION_ID"] == "conv-2"
+    assert env_snake["ANTIGRAVITY_ROOT_CONVERSATION_ID"] == "conv-root-2"
+
+    # Without payload (backward-compatible signature) neither var is invented
+    env_plain = agy_hooks._child_env(tmp_path)
+    assert "ANTIGRAVITY_CONVERSATION_ID" not in env_plain
+    assert "ANTIGRAVITY_ROOT_CONVERSATION_ID" not in env_plain
+
+
+@pytest.mark.parametrize("event,payload,scripts", [
+    (
+        "SessionStart",
+        {"conversationId": "c-start", "rootConversationId": "c-root"},
+        ["memory/session_digest.py"],
+    ),
+    (
+        "PreInvocation",
+        {"conversationId": "c-inv", "rootConversationId": "c-root", "invocationNum": 0, "lastUserInput": "hi"},
+        ["memory/protocol_gate.py", "memory/memory_recall.py"],
+    ),
+    (
+        "PreToolUse",
+        {"conversationId": "c-pre", "rootConversationId": "c-root",
+         "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}}},
+        ["private_data_guard.py", "quick_loop_guard.py", "push_guard.py", "pip_guard.py", "rm_guard.py",
+         "rule_guard.py"],
+    ),
+    (
+        "PostToolUse",
+        {"conversationId": "c-post", "rootConversationId": "c-root",
+         "toolCall": {"name": "run_command", "args": {"CommandLine": "echo hi"}}},
+        ["evidence_capture.py"],
+    ),
+    (
+        "Stop",
+        {"conversationId": "c-stop", "rootConversationId": "c-root"},
+        ["conversation/conversation_ingest.py", "verification_stop.py", "doctor_stop.py"],
+    ),
+])
+def test_handle_event_propagates_conversation_env_to_child_scripts(tmp_path, monkeypatch, event, payload, scripts):
+    root = _make_fake_repo(tmp_path, scripts)
+    envs = []
+
+    def fake_run(cmd, input, capture_output, timeout, env, cwd):
+        envs.append(env)
+        return SimpleNamespace(returncode=0, stdout=b"{}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    agy_hooks.handle_event(event, payload, repo_root=root)
+    assert len(envs) == len(scripts)
+    for env in envs:
+        assert env["ANTIGRAVITY_CONVERSATION_ID"] == payload["conversationId"]
+        assert env["ANTIGRAVITY_ROOT_CONVERSATION_ID"] == payload["rootConversationId"]
+
+
+def test_ensure_subagent_follow_writes_row_only_for_distinct_root(tmp_path, monkeypatch):
+    from memory import hook_state
+
+    root = _make_fake_repo(tmp_path, ["memory/session_digest.py"])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"{}"))
+
+    # Root turn (no rootConversationId, or equal to conversationId) writes no follow row
+    agy_hooks.handle_event("SessionStart", {"conversationId": "tab-root"}, repo_root=root)
+    assert not hook_state.agy_row_exists("tab-root")
+    agy_hooks.handle_event(
+        "SessionStart",
+        {"conversationId": "tab-root", "rootConversationId": "tab-root"},
+        repo_root=root,
+    )
+    assert not hook_state.agy_row_exists("tab-root")
+
+    # Delegated subagent with distinct rootConversationId writes a follow row
+    agy_hooks.handle_event(
+        "PreInvocation",
+        {"conversationId": "sub-1", "rootConversationId": "tab-root", "invocationNum": 0, "lastUserInput": "go"},
+        repo_root=root,
+    )
+    status, rec = hook_state.read_agy_record("sub-1")
+    assert status == "ok" and rec["follow"] == "tab-root" and rec["by"] == "child"
+
+    # Existing row is never overwritten
+    assert hook_state.set_agy_project("sub-existing", "alpha", "use")
+    agy_hooks._ensure_subagent_follow({"conversationId": "sub-existing", "rootConversationId": "tab-root"}, root)
+    status, rec = hook_state.read_agy_record("sub-existing")
+    assert status == "ok" and rec["project"] == "alpha" and "follow" not in rec
+
+    # Env fallback for ANTIGRAVITY_ROOT_CONVERSATION_ID also works
+    monkeypatch.setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", "tab-root")
+    agy_hooks._ensure_subagent_follow({"conversationId": "sub-env"}, root)
+    status, rec = hook_state.read_agy_record("sub-env")
+    assert status == "ok" and rec["follow"] == "tab-root" and rec["by"] == "child"
+
+    # Fail-open when hook_state raises
+    monkeypatch.setattr(hook_state, "agy_row_exists", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    agy_hooks._ensure_subagent_follow({"conversationId": "sub-fail", "rootConversationId": "tab-root"}, root)
+
+
+# ── SIMP-D1-343: read_file cap forwarding, preamble parsing & end-to-end ─────
+
+
+def test_post_tool_use_read_file_enriches_cap_args_path_and_showing(tmp_path, monkeypatch):
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    rel = Path("docs/sample.md")
+    full = tmp_path / rel
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_text("hello\n", encoding="utf-8")
+
+    payloads = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, input, **kw: (payloads.append(json.loads(input.decode("utf-8"))), SimpleNamespace(returncode=0, stdout=b""))[1],
+    )
+
+    # Relative path resolved against cwd, metadata lines skipped, valid ints forwarded, bool ignored
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": "Created At: 2026-12-29\nCompleted At: 2026-12-29\nShowing lines 1-46 of 120\nbody text\n",
+            "toolCall": {
+                "name": "read_file",
+                "args": {"Path": str(rel), "StartLine": 1, "EndLine": True, "ByteOffset": 0},
+            },
+        },
+        repo_root=root,
+    )
+    ti = payloads[-1]["tool_input"]
+    assert ti["file_path"] == str(full)
+    assert ti["read_cap"] == {"max_lines": agy_hooks.AGY_READ_MAX_LINES, "max_bytes": agy_hooks.AGY_READ_MAX_BYTES}
+    assert ti["start_line"] == 1
+    assert "end_line" not in ti  # bool rejected
+    assert ti["byte_offset"] == 0
+    assert ti["showing"] == [1, 46, 120]
+
+    # Anti-spoof: Showing lines header appearing after body text must NOT parse
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": "Normal file content line 1\nShowing lines 1-999 of 999\nmore content\n",
+            "toolCall": {"name": "read_file", "args": {"Path": str(full)}},
+        },
+        repo_root=root,
+    )
+    assert "showing" not in payloads[-1]["tool_input"]
+    assert "showing_bytes" not in payloads[-1]["tool_input"]
+
+    # Live Antigravity truncated read_file header: Partial read (...) + Showing bytes (...)
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": (
+                "Partial read (lines 1-800 of 1166). Showing bytes 0-46070 of 116545 in this line range, "
+                "truncated at the 46080-byte limit. To read the rest of this line range, call this tool "
+                "again with the same StartLine and EndLine and ByteOffset=46070.\nbody\n"
+            ),
+            "toolCall": {"name": "read_file", "args": {"Path": str(full), "StartLine": 1, "EndLine": 800}},
+        },
+        repo_root=root,
+    )
+    ti_partial = payloads[-1]["tool_input"]
+    assert ti_partial["showing"] == [1, 800, 1166]
+    assert ti_partial["showing_bytes"] == [0, 46070]
+
+    # Anti-spoof: Partial read header inside file body must NOT parse
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "c-read",
+            "cwd": str(tmp_path),
+            "result": (
+                "Normal file content line 1\n"
+                "Partial read (lines 1-800 of 800). Showing bytes 0-46080 of 46080 in this line range.\n"
+            ),
+            "toolCall": {"name": "read_file", "args": {"Path": str(full)}},
+        },
+        repo_root=root,
+    )
+    assert "showing" not in payloads[-1]["tool_input"]
+    assert "showing_bytes" not in payloads[-1]["tool_input"]
+
+
+def test_post_tool_use_read_file_end_to_end_with_evidence_capture(tmp_path, monkeypatch):
+    import contextlib
+    import io
+    import evidence_capture
+    from memory import hook_state
+
+    monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "hooks.db")
+    root = _make_fake_repo(tmp_path, ["evidence_capture.py"])
+    ref = tmp_path / "AGENTS.md.ref"
+    content = "a" * 50_000
+    ref.write_text(content, encoding="utf-8")
+    hook_state.set_state(
+        hook_state.REF_FILE_HOOK,
+        "agy-e2e",
+        {"mode": "read", "path": ref.as_posix(), "lines": 1, "read_at": None},
+    )
+
+    def run_real_evidence_capture(cmd, input, **kw):
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(input)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = evidence_capture.main()
+        return SimpleNamespace(returncode=rc, stdout=b"")
+
+    monkeypatch.setattr(subprocess, "run", run_real_evidence_capture)
+
+    def _coverage_rows():
+        con = hook_state.get_connection()
+        try:
+            return con.execute(
+                "SELECT hook, state FROM hook_session_state WHERE session_id = ? AND hook LIKE ?",
+                ("agy-e2e", f"{evidence_capture.READ_COVERAGE_HOOK}:%"),
+            ).fetchall()
+        finally:
+            con.close()
+
+    # (c) Errored read_file leaves REF_FILE_HOOK unread and records no coverage
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "agy-e2e",
+            "cwd": str(tmp_path),
+            "error": "permission denied",
+            "toolCall": {"name": "read_file", "args": {"Path": str(ref)}},
+        },
+        repo_root=root,
+    )
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-e2e")["read_at"] is None
+    assert _coverage_rows() == []
+
+    # (a) Parameterless read of >46,080 B ref file leaves REF_FILE_HOOK unread and writes a per-file row
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "agy-e2e",
+            "cwd": str(tmp_path),
+            "result": "Showing lines 1-1 of 1\n" + "a" * 46_080,
+            "toolCall": {"name": "read_file", "args": {"Path": str(ref)}},
+        },
+        repo_root=root,
+    )
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-e2e")["read_at"] is None
+    assert len(_coverage_rows()) == 1
+
+    # (b) Subsequent ByteOffset chunk clears REF_FILE_HOOK and deletes the per-file row
+    agy_hooks.handle_event(
+        "PostToolUse",
+        {
+            "conversationId": "agy-e2e",
+            "cwd": str(tmp_path),
+            "result": "Showing lines 1-1 of 1\n" + "a" * 3_920,
+            "toolCall": {"name": "read_file", "args": {"Path": str(ref), "ByteOffset": 46_080}},
+        },
+        repo_root=root,
+    )
+    assert hook_state.get_state(hook_state.REF_FILE_HOOK, "agy-e2e")["read_at"] is not None
+    assert _coverage_rows() == []

@@ -229,6 +229,8 @@ def check_projects_yaml(root: Path) -> dict:
 
 
 INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md")
+REF_FILE_MAX_BYTES = 46_080
+REF_FILE_MAX_LINES = 800
 
 
 def check_instruction_files(root: Path) -> dict:
@@ -266,6 +268,45 @@ def check_instruction_files(root: Path) -> dict:
                        "fold anything still needed into the ref file, then git rm the extra file in that project, "
                        "or, for an upstream's file in a fork, add the line '- Upstream file kept: `<name>`' to the ref file")
     return _result("instruction files", OK, f"{checked} project(s), ref file only")
+
+
+def check_ref_file_size(root: Path) -> dict:
+    """SIMP-D1-343: warn when any registered project's ref_file exceeds
+    Antigravity CLI's single-read cap (46,080 B / 800 lines)."""
+    try:
+        projects = _parsed_yaml(root).get("projects") or {}
+    except Exception:   # unparseable: check_projects_yaml reports it
+        return _result("ref file sizes", OK, "no projects")
+    if not projects:
+        return _result("ref file sizes", OK, "no projects")
+    oversized, checked = [], 0
+    for name in sorted(projects, key=str):
+        cfg = projects[name] if isinstance(projects[name], dict) else {}
+        path, ref_file = cfg.get("path"), cfg.get("ref_file")
+        if not path or not ref_file:
+            continue
+        ref_path = Path(path).expanduser() / ref_file
+        try:
+            if not ref_path.is_file():
+                continue
+            raw = ref_path.read_bytes()
+        except OSError:
+            continue
+        checked += 1
+        n_bytes = len(raw)
+        n_lines = len(raw.splitlines())
+        if n_bytes > REF_FILE_MAX_BYTES or n_lines > REF_FILE_MAX_LINES:
+            oversized.append(f"{name} ({ref_file}: {n_bytes:,} B / {n_lines} lines)")
+    if oversized:
+        return _result(
+            "ref file sizes",
+            WARN,
+            "; ".join(oversized),
+            "keep each project ref_file under 46,080 B and 800 lines (Antigravity single-read cap; "
+            "target <= 20-30 KB) by moving large inventories/maps into docs/code-map.md and linking "
+            "from the ref file (docs/rules/120-projects.md)",
+        )
+    return _result("ref file sizes", OK, f"{checked} project(s), all within 46,080 B / 800 lines")
 
 
 def check_ticket_dbs(root: Path) -> dict:
@@ -1842,6 +1883,7 @@ CHECKS = [
     check_onboarding,
     check_projects_yaml,
     check_instruction_files,
+    check_ref_file_size,
     check_ticket_dbs,
     check_closure_guard,
     check_memory_db,

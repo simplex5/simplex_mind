@@ -280,6 +280,77 @@ def test_instruction_files_check_runs_right_after_projects_yaml():
     assert names[names.index("check_projects_yaml") + 1] == "check_instruction_files"
 
 
+# ── SIMP-D1-343: ref file size ceiling (46,080 B / 800 lines) ───────────────
+
+def test_ref_file_size_check_runs_right_after_instruction_files():
+    import doctor
+    names = [c.__name__ for c in doctor.CHECKS]
+    assert names[names.index("check_instruction_files") + 1] == "check_ref_file_size"
+
+
+def test_ref_file_size_no_projects_and_missing_ref_file(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    assert doctor.check_ref_file_size(root)["level"] == doctor.OK
+
+    missing_proj = root / "missing_proj"
+    missing_proj.mkdir()
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n  p:\n    path: {missing_proj.as_posix()}\n"
+        "    ref_file: AGENTS.md.ref\n    ticket_prefix: P\n",
+        encoding="utf-8",
+    )
+    res = doctor.check_ref_file_size(root)
+    assert res["level"] == doctor.OK
+    assert "0 project(s)" in res["detail"]
+
+
+def test_ref_file_size_exact_boundaries_pass(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    p_bytes = root / "p_bytes"
+    p_lines = root / "p_lines"
+    p_bytes.mkdir()
+    p_lines.mkdir()
+    (p_bytes / "AGENTS.md.ref").write_bytes(b"a" * doctor.REF_FILE_MAX_BYTES)
+    (p_lines / "AGENTS.md.ref").write_text("x\n" * doctor.REF_FILE_MAX_LINES, encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n"
+        f"  b:\n    path: {p_bytes.as_posix()}\n    ref_file: AGENTS.md.ref\n    ticket_prefix: B\n"
+        f"  l:\n    path: {p_lines.as_posix()}\n    ref_file: AGENTS.md.ref\n    ticket_prefix: L\n",
+        encoding="utf-8",
+    )
+    res = doctor.check_ref_file_size(root)
+    assert res["level"] == doctor.OK
+    assert "2 project(s)" in res["detail"]
+
+
+def test_ref_file_size_warns_only_for_oversized_bytes_or_lines(fake_repo):
+    import doctor
+    root = fake_repo(config={"onboarding_complete": True})
+    ok_proj = root / "ok_proj"
+    big_bytes = root / "big_bytes"
+    big_lines = root / "big_lines"
+    for d in (ok_proj, big_bytes, big_lines):
+        d.mkdir()
+    (ok_proj / "AGENTS.md.ref").write_text("small\n", encoding="utf-8")
+    (big_bytes / "AGENTS.md.ref").write_bytes(b"a" * (doctor.REF_FILE_MAX_BYTES + 1))
+    (big_lines / "CLAUDE.md.ref").write_text("x\n" * (doctor.REF_FILE_MAX_LINES + 1), encoding="utf-8")
+    (root / "projects.yaml").write_text(
+        f"machine: T9\nprojects:\n"
+        f"  okp:\n    path: {ok_proj.as_posix()}\n    ref_file: AGENTS.md.ref\n    ticket_prefix: OKP\n"
+        f"  overb:\n    path: {big_bytes.as_posix()}\n    ref_file: AGENTS.md.ref\n    ticket_prefix: OVB\n"
+        f"  overl:\n    path: {big_lines.as_posix()}\n    ref_file: CLAUDE.md.ref\n    ticket_prefix: OVL\n",
+        encoding="utf-8",
+    )
+    res = doctor.check_ref_file_size(root)
+    assert res["level"] == doctor.WARN
+    assert "okp" not in res["detail"]
+    assert "overb (AGENTS.md.ref: 46,081 B / 1 lines)" in res["detail"]
+    assert "overl (CLAUDE.md.ref: 1,602 B / 801 lines)" in res["detail"]
+    assert "docs/code-map.md" in res["remedy"]
+
+
 # ── SIMP-D1-139: an entry with no branch: is normal (project layer) ──────────
 
 def test_projects_yaml_accepts_a_branchless_entry_and_still_warns_on_a_missing_path(fake_repo):
@@ -835,7 +906,7 @@ def test_readiness_checks_run_after_the_generation_record():
     assert names[i + 9] == "check_project_repos"   # SIMP-D2-191, right after them
     assert names[-1] == "check_hermes"               # SIMP-D1-319: optional Hermes wiring check
     assert names[names.index("check_agy_hooks") + 1] == "check_agy_config"
-    assert len(doctor.CHECKS) == 43   # SIMP-D1-326 added check_file_index; SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
+    assert len(doctor.CHECKS) == 44   # SIMP-D1-343 added check_ref_file_size; SIMP-D1-326 added check_file_index; SIMP-D2-287 added check_agy_config; SIMP-D1-325 added check_repo_consistency; SIMP-D1-320 removed check_claude_code_version; SIMP-D1-319 added check_hermes; SIMP-D2-276 added the agy-hooks check; SIMP-D2-275 added the agy-statusline check; SIMP-L3-083 added the pixelbrowse check; SIMP-D2-197 removed the two subconscious checks; SIMP-D1-180 added the split's, then the memory-id and project-database checks; SIMP-D1-242 added the instruction-files check; SIMP-D2-211 the tab-project check; SIMP-D2-223 the rule-index check; SIMP-D2-233 the file-sweep check
 
 
 

@@ -19,19 +19,24 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "statusline.sh"
 
 
-def _bash():
-    """Git Bash on Windows (bin/bash.exe beside git — `bash` on PATH can be the WSL
-    launcher, which cannot read a Windows checkout); plain `bash` elsewhere."""
-    if os.name != "nt":
+def _bash(*, is_windows: bool | None = None):
+    """Git Bash on Windows (bin/bash.exe or usr/bin/bash.exe beside git —
+    `bash` on PATH can be the WSL launcher, which cannot read a Windows
+    checkout); plain `bash` elsewhere."""
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    if not is_windows:
         return shutil.which("bash")
     given = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
     if given and Path(given).is_file():
         return given
     git = shutil.which("git")
     if git:
-        beside = Path(git).resolve().parent.parent / "bin" / "bash.exe"
-        if beside.is_file():
-            return str(beside)
+        for root in Path(git).resolve().parents[1:3]:
+            for rel in (("bin", "bash.exe"), ("usr", "bin", "bash.exe")):
+                beside = root.joinpath(*rel)
+                if beside.is_file():
+                    return str(beside)
     return None
 
 
@@ -516,3 +521,21 @@ def test_statusline_writes_session_state_inside_cache_dir():
     text = SCRIPT.read_text(encoding="utf-8")
     assert '"$CACHE_DIR/claude_session_state.json"' in text
     assert '"$STATE_DIR/claude_session_state.json"' not in text
+
+
+def test_statusline_bash_finds_git_bash_for_mingw64_and_cmd_layouts(tmp_path, monkeypatch):
+    """SIMP-D2-314: Windows git on PATH can live under <Git>/mingw64/bin/git.exe
+    as well as <Git>/cmd/git.exe; _bash() must find <Git>/bin/bash.exe for both."""
+    git_root = tmp_path / "Git"
+    bash_exe = git_root / "bin" / "bash.exe"
+    bash_exe.parent.mkdir(parents=True)
+    bash_exe.write_text("", encoding="utf-8")
+
+    monkeypatch.delenv("CLAUDE_CODE_GIT_BASH_PATH", raising=False)
+
+    for rel in (("cmd", "git.exe"), ("mingw64", "bin", "git.exe")):
+        git_exe = git_root.joinpath(*rel)
+        git_exe.parent.mkdir(parents=True, exist_ok=True)
+        git_exe.write_text("", encoding="utf-8")
+        monkeypatch.setattr(shutil, "which", lambda name, g=str(git_exe): g if name == "git" else None)
+        assert _bash(is_windows=True) == str(bash_exe)

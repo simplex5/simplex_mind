@@ -1,9 +1,8 @@
 ---
 name: implementer-l
-description: L track (large or risky work - migrations, several parts, more than one repo). Brain code only - builds one piece of work on simplex_mind's own code (the Python tools under src/, the hooks, the simplex CLI, scripts/ and tests/) from a brief file. Writes the change and its tests, runs pytest and ruff, saves its report as a file, never commits. Not for a project's code or engine work - those go to the implementer the project's branch or manifest defines, else to project-implementer-l.
+description: "L track (large or risky work - migrations, several parts, more than one repo). Brain code only - builds one piece of work on simplex_mind's own code (the Python tools under src/, the hooks, the simplex CLI, scripts/ and tests/) from a brief file. Writes the change and its tests, runs pytest and ruff, saves its report as a file, never commits. Not for a project's code or engine work - those go to the implementer the project's branch or manifest defines, else to project-implementer-l. [Antigravity Model: Gemini Neon (High)]"
 subagent: true
 mainAgent: false
-model: inherit
 tools:
   - read_file
   - edit_file

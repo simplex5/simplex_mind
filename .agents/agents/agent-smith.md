@@ -1,9 +1,8 @@
 ---
 name: agent-smith
-description: Launched ONLY when the user asks for agent-smith by name; never choose it on your own, never as part of a procedure. A sniper - checks one narrow target the user names (one change, one function, one claim, one finding) and nothing around it. Read-only; returns verified findings with file:line and evidence.
+description: "Launched ONLY when the user asks for agent-smith by name; never choose it on your own, never as part of a procedure. A sniper - checks one narrow target the user names (one change, one function, one claim, one finding) and nothing around it. Read-only; returns verified findings with file:line and evidence. [Antigravity Model: Gemini Neon (XHigh)]"
 subagent: true
 mainAgent: false
-model: inherit
 tools:
   - read_file
   - run_command
