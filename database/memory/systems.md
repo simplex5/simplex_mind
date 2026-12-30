@@ -674,7 +674,10 @@ and archives their brain branches.
 copy cut off from live data and the runner) and `simplex checklist marks <results.json>`, which puts the results
 into the dashboard's checklist runner as marks (merge, never over the user's), for any project's checklist.
 Evidence lives only in the runner: `git_commit.py commit` refuses an added `[agent]` line in a checklist, and
-`simplex checklist audit` and the digest's `Pending checklists:` line flag one.
+`simplex checklist audit` and the digest's `Pending checklists:` line flag one. Since SIMP-D1-347 (SIMP-M-D1-430),
+`git_commit.py commit` also checks newly added lines under `testing/` for local `projects.yaml` project content
+(preserving the project-branch exemption) and local home/checkout/non-C-drive paths (allowing `~/...` and
+placeholder names/usernames).
 
 **Dashboard** (`dashboard/`, moved in 2026-12-05, SIMP-D2-241). The browser dashboard (`simplex-dashboard`:
 Board, Devlog, Concepts, Research, checklist runner, memory review, captures, the Chrome capture extension) was a separate repo

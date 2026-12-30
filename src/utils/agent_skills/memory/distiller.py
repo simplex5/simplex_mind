@@ -227,7 +227,7 @@ def call_claude(prompt: str, model: str = DEFAULT_MODEL, timeout: int = CLAUDE_T
     resolved, exe, requested = headless_llm.resolve_backend(backend, which=shutil.which)
     if not exe or not resolved:
         raise RuntimeError(headless_llm.missing_backend_message(requested))
-    cmd = headless_llm.build_prompt_cmd(resolved, exe, model=model)
+    cmd = headless_llm.build_prompt_cmd(resolved, exe, model=model, no_tools=True)
     with tempfile.TemporaryDirectory(prefix="simplex-distill-") as workdir:
         res = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout,
                              encoding="utf-8", errors="replace", cwd=workdir)

@@ -199,6 +199,147 @@ def test_merge_master_runs_the_command_it_builds(repo, monkeypatch, capsys):
     assert "pytest failed" in capsys.readouterr().err
 
 
+# ── SIMP-D1-347 (F5): merge-master modify/delete conflicts inside testing/ ──
+
+def _mm_repo(tmp_path, monkeypatch):
+    root = tmp_path / "mm_brain"
+    root.mkdir()
+    for args in (
+        ["init", "-q", "-b", "master"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "user.name", "t"],
+        ["config", "core.autocrlf", "false"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    _write(root, "src/a.py", "x = 1\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=root, check=True)
+    _checkout(root, "develop")
+    _write(root, "src/a.py", "x = 2\n")
+    _write(root, "testing/2026-01-01/check.md", "- [ ] first\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add code and checklist"], cwd=root, check=True)
+    monkeypatch.setattr(git_commit, "_PROJECT_ROOT", root)
+    green = {ctx: "success" for ctx in git_commit.local_ci.REQUIRED_CONTEXTS}
+    monkeypatch.setattr(git_commit.local_ci, "ci_states", lambda sha, repo_root=None: dict(green))
+    return root
+
+
+def _mm_git(root, *args):
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+    ).stdout.strip()
+
+
+def test_merge_master_resolves_modify_delete_conflicts_inside_testing(tmp_path, monkeypatch):
+    root = _mm_repo(tmp_path, monkeypatch)
+    # First merge strips testing/ from master.
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert _mm_git(root, "ls-tree", "-r", "--name-only", "master", "--", "testing") == ""
+
+    # Second merge modifies BOTH testing/ (already deleted on master) and src/a.py.
+    _write(root, "testing/2026-01-01/check.md", "- [ ] updated\n")
+    _write(root, "src/a.py", "x = 3\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "update code and checklist"], cwd=root, check=True)
+
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+
+    assert _mm_git(root, "branch", "--show-current") == "develop"
+    assert _mm_git(root, "show", "master:src/a.py") == "x = 3"
+    assert _mm_git(root, "ls-tree", "-r", "--name-only", "master", "--", "testing") == ""
+    assert "(testing/ stripped — develop-only)" in _mm_git(root, "log", "-1", "--format=%s", "master")
+    assert not (root / ".git" / "MERGE_HEAD").exists()
+
+
+def test_merge_master_still_aborts_on_conflict_outside_testing(tmp_path, monkeypatch, capsys):
+    root = _mm_repo(tmp_path, monkeypatch)
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+
+    # Create conflicting edit on master for src/a.py.
+    _checkout(root, "master", new=False)
+    _write(root, "src/a.py", "x = 'master'\n")
+    subprocess.run(["git", "add", "src/a.py"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "master change"], cwd=root, check=True)
+    master_sha = _mm_git(root, "rev-parse", "master")
+
+    # Modify both testing/ and src/a.py on develop.
+    _checkout(root, "develop", new=False)
+    _write(root, "testing/2026-01-01/check.md", "- [ ] updated\n")
+    _write(root, "src/a.py", "x = 'develop'\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "develop conflicting change"], cwd=root, check=True)
+
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert exc.value.code == 1
+    assert "merge conflict — aborted" in capsys.readouterr().err
+    assert not (root / ".git" / "MERGE_HEAD").exists()
+    assert _mm_git(root, "branch", "--show-current") == "develop"
+    assert _mm_git(root, "rev-parse", "master") == master_sha
+
+
+def test_merge_master_aborts_on_non_conflict_merge_error(tmp_path, monkeypatch, capsys):
+    root = _mm_repo(tmp_path, monkeypatch)
+    master_sha = _mm_git(root, "rev-parse", "master")
+    real_git = git_commit._git
+
+    def fake_git(*args, check=True):
+        if args[:2] == ("merge", "--no-ff"):
+            return subprocess.CompletedProcess(list(args), 128, "", "fatal: simulated merge failure\n")
+        return real_git(*args, check=check)
+
+    monkeypatch.setattr(git_commit, "_git", fake_git)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert exc.value.code == 1
+    assert "merge conflict — aborted" in capsys.readouterr().err
+    assert _mm_git(root, "branch", "--show-current") == "develop"
+    assert _mm_git(root, "rev-parse", "master") == master_sha
+
+
+def test_merge_master_aborts_if_unmerged_paths_remain_after_strip(tmp_path, monkeypatch, capsys):
+    root = _mm_repo(tmp_path, monkeypatch)
+    git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    master_sha = _mm_git(root, "rev-parse", "master")
+
+    _write(root, "testing/2026-01-01/check.md", "- [ ] updated\n")
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "update checklist"], cwd=root, check=True)
+
+    # Simulate an unmerged entry surviving the DEVELOP_ONLY_DIRS strip loop.
+    monkeypatch.setattr(git_commit, "_unmerged_paths", lambda: ["testing/2026-01-01/check.md"])
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        git_commit.cmd_merge_master(SimpleNamespace(message=None, skip_tests=True))
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "testing/2026-01-01/check.md" in err
+    assert not (root / ".git" / "MERGE_HEAD").exists()
+    assert _mm_git(root, "branch", "--show-current") == "develop"
+    assert _mm_git(root, "rev-parse", "master") == master_sha
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("testing", True),
+        ("testing/2026-01-01/check.md", True),
+        ("././testing/check.md", True),
+        ("testing\\2026-01-01\\check.md", True),
+        ("testing_other/check.md", False),
+        (".testing/check.md", False),
+        ("src/testing/check.md", False),
+        ("", False),
+    ],
+)
+def test_in_develop_only_normalizes_and_checks_boundaries(path, expected):
+    assert git_commit._in_develop_only(path) is expected
+
+
 # ── SIMP-D2-233: the file gate, and commits of paths the archive mover removed ──
 
 KEEP_REL = "database/file_keep.json"

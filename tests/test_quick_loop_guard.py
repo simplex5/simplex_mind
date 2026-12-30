@@ -298,6 +298,7 @@ def test_doc_and_work_scratch_edits_stay_open_when_tripped(env):
         ("Edit", {"file_path": ".work/SIMP-D4-013/handover.md"}),
         ("Write", {"file_path": "/repo/.work/SIMP-D4-013/scratch.py"}),
         ("Write", {"file_path": r"C:\repo\.work\SIMP-D4-013\out-report.md"}),
+        ("Write", {"file_path": ".work/../README.md"}),
     ]:
         assert env.run(tool, inp) == (0, None), f"should allow {tool}: {inp}"
 
@@ -306,6 +307,28 @@ def test_doc_and_work_scratch_edits_stay_open_when_tripped(env):
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]
     assert "resets on the user's next real prompt" in reason
     assert "or a passing run of this check) resets" not in reason
+
+
+def test_work_parent_traversal_is_blocked_when_tripped(env):
+    """SIMP-D1-347 (F2): '..' segments escaping .work/ must not bypass the tripped breaker."""
+    for _ in range(3):
+        env.fail("pytest tests/test_x.py")
+
+    for tool, inp in [
+        ("Edit", {"file_path": ".work/../src/foo.py"}),
+        ("Write", {"file_path": "/repo/.work/sub/../../src/foo.py"}),
+        ("Write", {"file_path": r"C:\repo\.work\..\src\foo.py"}),
+    ]:
+        rc, out = env.run(tool, inp)
+        assert rc == 0 and out is not None, f"should block {tool}: {inp}"
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    for tool, inp in [
+        ("Edit", {"file_path": ".work/SIMP-D1-1/notes.txt"}),
+        ("Write", {"file_path": ".work/SIMP-D1-1/brief.py"}),
+        ("Edit", {"file_path": ".work/../README.md"}),
+    ]:
+        assert env.run(tool, inp) == (0, None), f"should allow {tool}: {inp}"
 
 
 def test_agent_raised_careful_sized_ticket_is_not_blocked_unless_user_typed_quick(env):

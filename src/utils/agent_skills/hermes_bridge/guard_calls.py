@@ -38,7 +38,9 @@ def patch_paths(args: dict) -> list:
     or `'patch'`, every file its patch text adds, updates, deletes or moves (both ends)."""
     found = [args.get("path")]
     text = args.get("patch")
-    if args.get("mode") in (None, "", "patch") and isinstance(text, str):
+    raw_mode = args.get("mode")
+    mode = raw_mode.strip().lower() if isinstance(raw_mode, str) else raw_mode
+    if mode in (None, "", "patch") and isinstance(text, str):
         found += _HEADER_RE.findall(text)
         found += [end for ends in _MOVE_RE.findall(text) for end in ends]
     return list(dict.fromkeys(p.strip() for p in found if isinstance(p, str) and p.strip()))
