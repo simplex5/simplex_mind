@@ -826,6 +826,24 @@ def _merge_master_pytest_cmd() -> list[str]:
     return [exe, "-m", "pytest"] + local_ci.pytest_parallel_args(exe)
 
 
+def _in_develop_only(path: str) -> bool:
+    """True iff normalized POSIX path equals or sits inside any DEVELOP_ONLY_DIRS entry."""
+    p = path.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    for entry in DEVELOP_ONLY_DIRS:
+        d = entry.replace("\\", "/").rstrip("/")
+        if d and (p == d or p.startswith(f"{d}/")):
+            return True
+    return False
+
+
+def _unmerged_paths() -> list[str]:
+    """Return unquoted unmerged paths from the current merge index."""
+    res = _git("-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U", "-z", check=False)
+    return [p for p in (res.stdout or "").split("\0") if p]
+
+
 def cmd_merge_master(args: argparse.Namespace) -> None:
     """develop -> master merge that never lets DEVELOP_ONLY_DIRS reach master
     (SIMP-D2-080). A .gitignore cannot differ per branch, so the exclusion is
@@ -880,16 +898,30 @@ def cmd_merge_master(args: argparse.Namespace) -> None:
     _git("checkout", "master")
     merge = _git("merge", "--no-ff", "--no-commit", "develop", check=False)
     if merge.returncode != 0:
-        _git("merge", "--abort", check=False)
-        _git("checkout", "develop")
-        print("[git_commit] merge conflict — aborted, back on develop:\n" + merge.stdout + merge.stderr,
-              file=sys.stderr)
-        sys.exit(1)
+        # Allow modify/delete (or other) conflicts exclusively inside DEVELOP_ONLY_DIRS
+        # (e.g. testing/ modified on develop after a prior merge-master stripped it from master).
+        unmerged = _unmerged_paths()
+        if not unmerged or any(not _in_develop_only(p) for p in unmerged):
+            _git("merge", "--abort", check=False)
+            _git("checkout", "develop")
+            print("[git_commit] merge conflict — aborted, back on develop:\n" + merge.stdout + merge.stderr,
+                  file=sys.stderr)
+            sys.exit(1)
     stripped = []
     for d in DEVELOP_ONLY_DIRS:
         if _git("ls-files", "--", d, check=False).stdout.strip():
             _git("rm", "-r", "-q", "-f", "--", d)   # -f: staged by the merge; index + worktree, the files return on develop
             stripped.append(d)
+    remaining = _unmerged_paths()
+    if remaining:
+        _git("merge", "--abort", check=False)
+        _git("checkout", "develop")
+        print(
+            "[git_commit] unmerged paths remain after stripping develop-only dirs — aborted, back on develop:\n"
+            + "\n".join(remaining),
+            file=sys.stderr,
+        )
+        sys.exit(1)
     note = f" ({', '.join(stripped)}/ stripped — develop-only)" if stripped else ""
     # The note joins the subject line: appended to the end it would land on a
     # trailer line (Co-Authored-By) and break trailer parsing.
