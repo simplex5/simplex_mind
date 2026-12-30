@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "simplex-mind"
 version = "0.1.0"
 description = "Persistent memory, tickets, and conversation history for coding agents"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dynamic = ["dependencies"]
 

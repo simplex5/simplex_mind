@@ -1,6 +1,8 @@
 # simplex_mind
 
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)
 
 TLDR the real value in simplex_mind is that it helps you keep track of what the hell your AI is doing and helps immensely for debugging.
 you won't notice any improvements for smaller projects. when you start to work on extremely large projects with thousands of files, this is where simplex shines.
