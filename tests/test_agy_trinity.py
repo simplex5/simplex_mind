@@ -144,3 +144,34 @@ def test_ask_trinity_raises_on_nonzero_or_bad_status(tmp_path):
 
     with pytest.raises(tr.TrinityError, match="status=ERROR"):
         tr.ask_trinity("Hi", repo=REPO, agy_bin="agy", runner=bad_status_runner)
+
+
+def test_ask_trinity_strips_antigravity_session_and_ls_env_vars(monkeypatch):
+    stripped = (
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+        "ANTIGRAVITY_LS_ADDRESS",
+        "ANTIGRAVITY_CSRF_TOKEN",
+        "ANTIGRAVITY_TRAJECTORY_ID",
+        "ANTIGRAVITY_SOURCE_METADATA",
+    )
+    for key in stripped:
+        monkeypatch.setenv(key, f"leak-{key}")
+    monkeypatch.setenv("TRINITY_TEST_KEEP", "keep-me")
+
+    seen_envs = []
+
+    def capture_runner(cmd, **kwargs):
+        seen_envs.append(kwargs.get("env"))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps({"conversation_id": "t-1", "status": "SUCCESS", "response": "ok"}),
+            stderr="",
+        )
+
+    tr.ask_trinity("Hi", repo=REPO, agy_bin="agy", runner=capture_runner)
+    assert len(seen_envs) == 1 and isinstance(seen_envs[0], dict)
+    for key in stripped:
+        assert key not in seen_envs[0]
+    assert seen_envs[0].get("TRINITY_TEST_KEEP") == "keep-me"

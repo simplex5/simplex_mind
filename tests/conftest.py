@@ -38,6 +38,10 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     # them, so tests must never inherit the host conversation ids (SIMP-D2-285, SIMP-D1-341).
     monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_TRAJECTORY_ID", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_SOURCE_METADATA", raising=False)
     # Isolate HERMES_HOME so no test ever reads ~/.hermes (SIMP-D1-319).
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated-hermes"))
     # The active-project setting, its shell export and the session pin (SIMP-D1-121):
@@ -78,6 +82,11 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
     monkeypatch.setattr(memory_db, "DB_PATH", tmp_path / "isolated-memory.db")
     monkeypatch.setattr(memory_db, "_schema_ready", False)
     monkeypatch.setattr(hook_state, "DB_PATH", tmp_path / "isolated-hooks.db")
+    # Never walk /proc (or Win32 Toolhelp32) to a live outer interactive `agy`
+    # tab during function tests (SIMP-D1-348); _isolate_session_env sets
+    # SIMPLEX_AGY_NO_TAB=1 for session fixtures, while _isolate_live_dbs strips
+    # all SIMPLEX_* vars so project_relay exact-env tests stay clean.
+    monkeypatch.setattr(hook_state, "_find_agy_ancestor", lambda: None)
     # The project relay's live paths (SIMP-D2-177): the fast stamp read (the same temp
     # hooks.db), the generation record, the relay's own config.json read (the same temp
     # config.json) and the state folders it creates under database/relay-state/.
@@ -98,6 +107,8 @@ def _isolate_live_dbs(tmp_path, monkeypatch):
             monkeypatch.setattr(mod, "DB_PATH", tmp_path / f"isolated-{name}.db", raising=False)
             if hasattr(mod, "_schema_ready"):
                 monkeypatch.setattr(mod, "_schema_ready", False)
+            if name == "hook_state" and hasattr(mod, "_find_agy_ancestor"):
+                monkeypatch.setattr(mod, "_find_agy_ancestor", lambda: None)
     if os.environ.get(SCOPED_SWITCH) == "1":
         _require_scoped_connections(monkeypatch)
 
@@ -157,10 +168,13 @@ def _isolate_session_env(tmp_path_factory):
     mp = pytest.MonkeyPatch()
     for key in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "HERMES_SESSION_ID",
                 "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+                "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN",
+                "ANTIGRAVITY_TRAJECTORY_ID", "ANTIGRAVITY_SOURCE_METADATA",
                 "CLAUDE_ENV_FILE"):
         mp.delenv(key, raising=False)
     for name in [n for n in os.environ if n.startswith("SIMPLEX_")]:
         mp.delenv(name, raising=False)
+    mp.setenv("SIMPLEX_AGY_NO_TAB", "1")
     mp.setenv("HERMES_HOME", str(tmp_path_factory.mktemp("isolated-hermes-session")))
     yield
     mp.undo()

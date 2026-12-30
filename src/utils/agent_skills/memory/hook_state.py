@@ -55,7 +55,7 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 try:
     from .._common import REPO_ROOT as _REPO_ROOT, HARNESS_PROMPT_PREFIXES, connect_db
@@ -394,6 +394,14 @@ HERMES_FOLLOW_HOPS = 5
 # hop limit and read-only helpers.
 AGY_PROJECT_HOOK = "agy_project"
 SESSION_FOLLOW_HOPS = HERMES_FOLLOW_HOPS
+# One interactive Antigravity CLI terminal tab (SIMP-D1-348): pointer row
+# keyed on nearest interactive agy ancestor (`agy-<pid>-<start_time>`), state
+# {"last_root": "<cleaned sid>", "updated_at": "<UTC>"}. Dedicated hook name
+# (never reuses PROCESS_HOOK, whose parser strips non-current/pending keys).
+# Stale rows older than AGY_TAB_RETENTION_DAYS are pruned opportunistically on
+# write.
+AGY_TAB_HOOK = "agy_tab"
+AGY_TAB_RETENTION_DAYS = 14
 # Per-session Memory Audit toggle (SIMP-D2-285): one row per session id
 # (spelt _clean_session), state {"enabled": bool, "set_at": "<UTC>", "by": "chat|cli"}.
 # Resets naturally on /clear (new session id).
@@ -880,6 +888,318 @@ def read_agy_answer(session_id):
     ("unreadable", "") as read_agy_project. fastcheck.agy_answer mirrors it.
     Never raises."""
     return _read_session_answer(AGY_PROJECT_HOOK, session_id)
+
+
+_AGY_RENAMED_RE = re.compile(r"^agy\.\d+\.old(?:\.exe)?$")
+_AGY_NONINTERACTIVE_ARGS = frozenset({
+    "-p", "--print", "--prompt", "--hub",
+    "acp", "server", "update", "install", "login", "logout",
+    "mcp", "plugin", "plugins", "agent", "agents",
+    "conversations", "models", "usage", "changelog", "help",
+    "remote-control", "mic-serve",
+})
+_AGY_NONINTERACTIVE_PREFIXES = ("-p=", "--print=", "--prompt=")
+_AGY_ANCESTOR_MAX_HOPS = 16
+
+
+def agy_tab_suppressed() -> bool:
+    """True when Antigravity tab-anchor persistence is suppressed by the
+    environment (`SIMPLEX_AGY_NO_TAB=1`, SIMP-D1-348). Fail-open: never raises."""
+    try:
+        return os.environ.get("SIMPLEX_AGY_NO_TAB") == "1"
+    except Exception:
+        return False
+
+
+def _is_agy_binary_name(name: str, *, case_insensitive: Optional[bool] = None) -> bool:
+    """True when `name` (basename or path) names the Antigravity CLI binary:
+    exact `agy`, `agy.exe`, or auto-update renamed `agy.<digits>.old[.exe]`.
+    Never matches helper scripts like `agy_trinity.py` or `agy_statusline.sh`."""
+    if not isinstance(name, str) or not name:
+        return False
+    base = name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip()
+    if not base:
+        return False
+    if case_insensitive is None:
+        case_insensitive = (sys.platform == "win32")
+    if case_insensitive:
+        base = base.lower()
+    return base in ("agy", "agy.exe") or bool(_AGY_RENAMED_RE.fullmatch(base))
+
+
+def _is_noninteractive_agy_argv(argv) -> bool:
+    """True when an `agy` command line's `argv[1:]` carries a headless, daemon,
+    or utility subcommand/flag so it must never anchor an interactive tab."""
+    if not argv or len(argv) < 2:
+        return False
+    for arg in argv[1:]:
+        if not isinstance(arg, str):
+            continue
+        if arg in _AGY_NONINTERACTIVE_ARGS or arg.startswith(_AGY_NONINTERACTIVE_PREFIXES):
+            return True
+    return False
+
+
+def _find_agy_ancestor_linux(
+    start_pid: Optional[int] = None,
+    proc_root: str = "/proc",
+) -> Optional[Tuple[int, str]]:
+    """Walk `/proc/<pid>/stat` and `/proc/<pid>/cmdline` upward (zero
+    subprocesses, max 16 ancestor hops, cycle-guarded) and return
+    `(pid, start_time)` for the nearest interactive `agy` ancestor, or None.
+    Stops immediately at the nearest matching `agy` binary even if it is
+    non-interactive (never walks past headless `agy -p` to an outer tab)."""
+    try:
+        pid = os.getpid() if start_pid is None else int(start_pid)
+        root = Path(proc_root)
+        seen = set()
+        for _ in range(_AGY_ANCESTOR_MAX_HOPS + 1):
+            if pid <= 1 or pid in seen:
+                return None
+            seen.add(pid)
+            try:
+                stat_text = (root / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
+            lp = stat_text.find("(")
+            rp = stat_text.rfind(")")
+            if lp < 0 or rp <= lp:
+                return None
+            comm = stat_text[lp + 1:rp]
+            rest = stat_text[rp + 1:].split()
+            if len(rest) <= 19:
+                return None
+            try:
+                ppid = int(rest[1])
+            except ValueError:
+                return None
+            start_time = rest[19]
+            if not start_time.isdigit():
+                return None
+            argv = []
+            try:
+                raw_cmd = (root / str(pid) / "cmdline").read_bytes().rstrip(b"\x00")
+                if raw_cmd:
+                    argv = [part.decode("utf-8", errors="replace") for part in raw_cmd.split(b"\x00")]
+            except OSError:
+                argv = []
+            if _is_agy_binary_name(comm, case_insensitive=False) or (
+                argv and _is_agy_binary_name(argv[0], case_insensitive=False)
+            ):
+                if _is_noninteractive_agy_argv(argv):
+                    return None
+                return (pid, start_time)
+            pid = ppid
+    except Exception:
+        pass
+    return None
+
+
+def _walk_windows_proc_map(start_pid: int, proc_map, get_creation_time) -> Optional[Tuple[int, str]]:
+    """Walk a `pid -> (ppid, exe_name)` map upward (max 16 ancestor hops,
+    cycle-guarded) and return `(pid, str(creation_time))` for the nearest
+    matching `agy` ancestor, or None. Factored out for cross-platform tests."""
+    pid = int(start_pid)
+    seen = set()
+    for _ in range(_AGY_ANCESTOR_MAX_HOPS + 1):
+        if pid <= 0 or pid in seen:
+            return None
+        seen.add(pid)
+        info = proc_map.get(pid)
+        if info is None:
+            return None
+        ppid, exe_name = info
+        if _is_agy_binary_name(exe_name, case_insensitive=True):
+            ct = get_creation_time(pid)
+            if ct is None:
+                return None
+            return (pid, str(ct))
+        pid = int(ppid)
+    return None
+
+
+def _find_agy_ancestor_windows(start_pid: Optional[int] = None) -> Optional[Tuple[int, str]]:
+    """Walk Windows ancestor processes via Win32 Toolhelp32 + GetProcessTimes
+    (zero subprocesses, handles always closed). Returns `(pid, creation_time)`
+    for the nearest `agy.exe` ancestor, or None. Note: Toolhelp32 does not
+    expose process argv on Windows; headless suppression relies on
+    SIMPLEX_AGY_NO_TAB / agy_trinity env stripping."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        TH32CS_SNAPPROCESS = 0x00000002
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessTimes.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+            ctypes.POINTER(wintypes.FILETIME),
+        ]
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == INVALID_HANDLE_VALUE:
+            return None
+        proc_map = {}
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                proc_map[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), entry.szExeFile)
+                ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snap)
+
+        def _get_creation_time(target_pid: int) -> Optional[int]:
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(target_pid))
+            if not handle:
+                return None
+            try:
+                ct = wintypes.FILETIME()
+                et = wintypes.FILETIME()
+                kt = wintypes.FILETIME()
+                ut = wintypes.FILETIME()
+                if not kernel32.GetProcessTimes(
+                    handle, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)
+                ):
+                    return None
+                return (int(ct.dwHighDateTime) << 32) | int(ct.dwLowDateTime)
+            finally:
+                kernel32.CloseHandle(handle)
+
+        pid = os.getpid() if start_pid is None else int(start_pid)
+        return _walk_windows_proc_map(pid, proc_map, _get_creation_time)
+    except Exception:
+        return None
+
+
+def _find_agy_ancestor() -> Optional[Tuple[int, str]]:
+    """Platform dispatcher for nearest interactive `agy` ancestor lookup."""
+    if sys.platform.startswith("linux"):
+        return _find_agy_ancestor_linux()
+    if sys.platform == "win32":
+        return _find_agy_ancestor_windows()
+    return None
+
+
+def agy_tab_key() -> Optional[str]:
+    """Stable per-tab anchor key `agy-<pid>-<start_time>` for the nearest
+    interactive Antigravity CLI ancestor (SIMP-D1-348), or None when suppressed,
+    running under Claude Code / Hermes, or no interactive `agy` ancestor exists.
+    Fail-open: never raises."""
+    try:
+        if agy_tab_suppressed():
+            return None
+        if (os.environ.get("CLAUDE_PID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+                or os.environ.get("HERMES_SESSION_ID")):
+            return None
+        found = _find_agy_ancestor()
+        if not found:
+            return None
+        pid, start_time = found
+        key = _clean_session(f"agy-{pid}-{start_time}")
+        return key or None
+    except Exception:
+        return None
+
+
+def agy_tab_from_text(text) -> Optional[str]:
+    """Parse an `agy_tab` row's JSON blob (`{"last_root": "<sid>", ...}`) and
+    return the cleaned non-empty `last_root`, or None if malformed/missing."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("last_root")
+    if not isinstance(raw, str):
+        return None
+    cleaned = _clean_session(raw.strip())
+    return cleaned or None
+
+
+def read_agy_tab(tab_key: str) -> Tuple[str, str]:
+    """Read-only lookup of an `agy_tab` pointer row (SIMP-D1-348):
+    `("ok", last_root)`, `("none", "")`, or `("unreadable", "")`.
+    Never creates or migrates hooks.db. Never raises."""
+    try:
+        key = _clean_session(tab_key or "")
+        if not key:
+            return "none", ""
+        conn = _open_read_only()
+        if conn is None:
+            return "none", ""
+        try:
+            text = _session_project_row_text(conn, key, AGY_TAB_HOOK)
+        finally:
+            conn.close()
+        if text is None:
+            return "none", ""
+        last_root = agy_tab_from_text(text)
+        if not last_root:
+            return "unreadable", ""
+        return "ok", last_root
+    except Exception:
+        return "unreadable", ""
+
+
+def set_agy_tab(tab_key: str, session_id: str) -> bool:
+    """Upsert `agy_tab` pointer `(clean_key -> {"last_root": clean_sid, "updated_at": now})`
+    and opportunistically prune `agy_tab` rows older than AGY_TAB_RETENTION_DAYS.
+    Refuses empty keys/ids. Fail-open: returns False, never raises."""
+    try:
+        clean_key = _clean_session((tab_key or "").strip())
+        clean_sid = _clean_session((session_id or "").strip())
+        if not clean_key or not clean_sid:
+            return False
+        conn = get_connection()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state, updated_at) "
+                "VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                (clean_key, AGY_TAB_HOOK, json.dumps({"last_root": clean_sid, "updated_at": _hermes_now()})),
+            )
+            conn.execute(
+                "DELETE FROM hook_session_state WHERE hook = ? AND updated_at < datetime('now', ?)",
+                (AGY_TAB_HOOK, f"-{AGY_TAB_RETENTION_DAYS} days"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return True
+    except Exception:
+        return False
 
 
 def get_state(hook: str, session_id: str, default=None):

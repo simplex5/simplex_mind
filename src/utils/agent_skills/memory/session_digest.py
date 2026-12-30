@@ -1249,9 +1249,12 @@ _session_source = "unknown"   # this SessionStart payload's source, sanitised (S
 # Hermes session (SIMP-D1-260) hermes-record, hermes-start, hermes-inherit (a
 # kept stamp whose project the new record inherited), hermes-record-unreadable
 # or hermes-record-write-failed (_hermes_choice); for an Antigravity session
-# (SIMP-D1-341) agy-record, agy-start, agy-inherit, agy-record-unreadable or
-# agy-record-write-failed (_agy_choice).
+# (SIMP-D1-341) agy-record, agy-tab, agy-start, agy-inherit,
+# agy-record-unreadable or agy-record-write-failed (_agy_choice).
 _stamp_why = None
+# Antigravity tab-anchor outcome for _trace_session_start (SIMP-D1-348):
+# None for Claude Code / Hermes sessions; else `<agy-pid-start>|missing|suppressed|subagent`.
+_agy_anchor_trace = None
 
 
 def _choose_project(hook_state, sid: str):
@@ -1334,44 +1337,85 @@ def _is_agy_session(hook_state, sid: str) -> bool:
 
 def _agy_choice(hook_state, sid: str, before):
     """(project or None, why) for an Antigravity session's stamp (SIMP-D1-341,
-    Option B2), from its own agy_project record and never the setting.
-    Decided on the session's own row:
-    - none with a stamp already there (`before`: a pre-existing tab open before
-      agy_project rows existed, resumed) -> a record inheriting the stamp's
-      project ("" when it names none) is written (`by="inherit"`), and the
-      caller keeps the stamp (`agy-inherit`);
-    - none with no stamp and a different `agy_root_session_id()` -> subagent
-      `follow` row written (`by="child"`), resolved through read_agy_answer
-      (`agy-record`);
-    - none with no stamp (brand-new root Antigravity tab) -> record
-      `{"project": ""}` written (`by="start"`) and no project (`agy-start`);
-    - unreadable row -> left intact, no project (`agy-record-unreadable`);
-    - readable row -> project followed through any `follow` link when it names
-      a registered project (`agy-record`).
+    Option B2; SIMP-D1-348 `agy_tab` inheritance across `/clear`), from its own
+    agy_project record (or tab pointer on `/clear`) and never the setting.
+    Decided in order:
+    1. existing readable own row -> keep behavior (`agy-record`), and if root
+       (not a subagent / `follow` row) with a tab anchor, sync `agy_tab`;
+    2. unreadable own row -> leave intact (`agy-record-unreadable`), do not
+       overwrite `agy_tab`;
+    3. none with a stamp already there (`before`) -> write inherit record
+       (`agy-inherit`), and if root with a tab anchor, sync `agy_tab`;
+    4. none with no stamp and a different `agy_root_session_id()` -> subagent
+       `follow` row written (`by="child"`, `agy-record`), never touch `agy_tab`;
+    5. none with no stamp and root with a tab anchor whose `agy_tab` points at
+       a previous root conversation with a readable answer -> inherit its
+       project (`by="tab"`, `agy-tab`) and update `agy_tab` to `sid`;
+    6. fallback (fresh tab / no anchor / no prior tab row) -> write
+       `{"project": ""}` (`by="start"`, `agy-start`) and record `agy_tab`.
     A failed record write is traced `agy-record-write-failed`."""
-    status, _ = hook_state.read_agy_record(sid)
-    if status == "none":
-        if isinstance(before, dict) and before.get("session_start"):
-            stamped = before.get("project")
-            written = hook_state.set_agy_project(sid, stamped if isinstance(stamped, str) else "", "inherit")
-            return None, "agy-inherit" if written else "agy-record-write-failed"
-        root = hook_state.agy_root_session_id()
-        if root and root != sid:
-            written = hook_state.set_agy_follow(sid, root)
-            if not written:
-                return None, "agy-record-write-failed"
-            status, name = hook_state.read_agy_answer(sid)
-            if status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
-                return name, "agy-record"
-            return None, "agy-record"
-        written = hook_state.set_agy_project(sid, "", "start")
-        return None, "agy-start" if written else "agy-record-write-failed"
-    if status != "ok":
+    global _agy_anchor_trace
+    root = hook_state.agy_root_session_id()
+    is_subagent = bool(root and root != sid)
+    if is_subagent:
+        _agy_anchor_trace = "subagent"
+        tab_key = None
+    elif hook_state.agy_tab_suppressed():
+        tab_key = None
+        _agy_anchor_trace = "suppressed"
+    else:
+        tab_key = hook_state.agy_tab_key()
+        _agy_anchor_trace = tab_key or "missing"
+
+    status, rec = hook_state.read_agy_record(sid)
+    if status == "ok":
+        if isinstance(rec, dict) and "follow" in rec:
+            _agy_anchor_trace = "subagent"
+        elif not is_subagent and tab_key:
+            hook_state.set_agy_tab(tab_key, sid)
+        a_status, name = hook_state.read_agy_answer(sid)
+        if a_status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
+            return name, "agy-record"
+        return None, "agy-record"
+    if status != "none":
         return None, "agy-record-unreadable"
-    status, name = hook_state.read_agy_answer(sid)
-    if status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
-        return name, "agy-record"
-    return None, "agy-record"
+
+    if isinstance(before, dict) and before.get("session_start"):
+        stamped = before.get("project")
+        written = hook_state.set_agy_project(sid, stamped if isinstance(stamped, str) else "", "inherit")
+        if written and not is_subagent and tab_key:
+            hook_state.set_agy_tab(tab_key, sid)
+        return None, "agy-inherit" if written else "agy-record-write-failed"
+
+    if is_subagent:
+        written = hook_state.set_agy_follow(sid, root)
+        if not written:
+            return None, "agy-record-write-failed"
+        a_status, name = hook_state.read_agy_answer(sid)
+        if a_status in ("ok", "stamp") and name and _resolver and _resolver.is_valid_project_name(name):
+            return name, "agy-record"
+        return None, "agy-record"
+
+    if tab_key:
+        t_status, last_root = hook_state.read_agy_tab(tab_key)
+        if t_status == "ok" and last_root and last_root != sid:
+            a_status, prev_proj = hook_state.read_agy_answer(last_root)
+            if a_status in ("ok", "stamp"):
+                inherited = (
+                    prev_proj
+                    if (prev_proj and _resolver and _resolver.is_valid_project_name(prev_proj))
+                    else ""
+                )
+                written = hook_state.set_agy_project(sid, inherited, "tab")
+                if written:
+                    hook_state.set_agy_tab(tab_key, sid)
+                    return inherited or None, "agy-tab"
+                return None, "agy-record-write-failed"
+
+    written = hook_state.set_agy_project(sid, "", "start")
+    if written and tab_key:
+        hook_state.set_agy_tab(tab_key, sid)
+    return None, "agy-start" if written else "agy-record-write-failed"
 
 
 def _stamp_session_start_from_stdin() -> str:
@@ -1400,7 +1444,8 @@ def _stamp_session_start_from_stdin() -> str:
     project from its own record (_hermes_choice), which is written when there
     is none: inheriting the kept stamp's project, else with no project; the
     setting is never read for it."""
-    global _session_source, _stamp_why
+    global _session_source, _stamp_why, _agy_anchor_trace
+    _agy_anchor_trace = None
     try:
         hook_state = _hook_state()
         stdin = sys.stdin
@@ -1493,9 +1538,11 @@ def _trace_session_start(sid: str) -> None:
         state = hook_state.get_state(hook_state.SESSION_HOOK, sid)
         project = state.get("project") if isinstance(state, dict) else None
         pid = hook_state.claude_pid() or "missing"
-        hook_state.log_event("session_digest", sid, "session_start", "recorded",
-                             reason=f"source={_session_source} pid={pid} "
-                                    f"project={project or 'none'} why={_stamp_why or 'unknown'}")
+        reason = (f"source={_session_source} pid={pid} "
+                  f"project={project or 'none'} why={_stamp_why or 'unknown'}")
+        if _agy_anchor_trace is not None:
+            reason += f" agy_anchor={_agy_anchor_trace}"
+        hook_state.log_event("session_digest", sid, "session_start", "recorded", reason=reason)
     except Exception:
         pass
 
@@ -1581,9 +1628,9 @@ def main(argv=None):
                          'marker last), within the hook-text limit (plain text otherwise)')
     args = ap.parse_args(argv)
     if args.hook:
-        global _hook_data, _session_source, _stamp_why
+        global _hook_data, _session_source, _stamp_why, _agy_anchor_trace
         _hook_data = None
-        _session_source, _stamp_why = "unknown", None
+        _session_source, _stamp_why, _agy_anchor_trace = "unknown", None, None
         sid = _stamp_session_start_from_stdin()
         _export_session_project(sid)
         _trace_session_start(sid)

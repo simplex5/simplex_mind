@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,14 @@ TRINITY_MODEL_SLUG = "claude-opus-5-5-high"
 TRINITY_MODEL_DISPLAY = "Claude Opus 5.5 (High)"
 TRINITY_PROMPT_REL = ".agents/custom/trinity.md"
 DEFAULT_TIMEOUT_SECS = 300
+_STRIPPED_AGY_ENV = (
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+    "ANTIGRAVITY_SOURCE_METADATA",
+)
 
 DEFAULT_SPEAKER_MODELS: Dict[str, str] = {
     "neo": "Gemini Neon (XHigh)",
@@ -337,12 +346,14 @@ def ask_trinity(
     )
     cmd = build_agy_command(full_prompt, resume_id=resume_id, agy_bin=resolved_bin)
     run_cwd = str(cwd) if cwd else str(Path.cwd())
+    child_env = {k: v for k, v in os.environ.items() if k not in _STRIPPED_AGY_ENV}
 
     t0 = time.monotonic()
     try:
         proc = runner(
             cmd,
             cwd=run_cwd,
+            env=child_env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,

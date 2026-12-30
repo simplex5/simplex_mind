@@ -652,3 +652,196 @@ def test_audit_reviews_record_query_chunking_and_fail_open(hooks_db, tmp_path, m
     assert hooks_db.reviewed_entry_ids() == set()
     assert hooks_db.get_audit_reviews() == {}
     assert hooks_db.record_audit_review("SIMP-M-T9-001", "keep") is False
+
+
+# ── SIMP-D1-348: Antigravity tab anchor (`agy_tab`) ──────────────────────────
+
+def _write_fake_proc(proc_root, pid, ppid, comm, start_time, argv=None):
+    pdir = proc_root / str(pid)
+    pdir.mkdir(parents=True, exist_ok=True)
+    # Fields after ')': state(0) ppid(1) pgrp(2)..itrealvalue(18) starttime(19)
+    rest = ["S", str(ppid)] + ["0"] * 17 + [str(start_time), "0"]
+    (pdir / "stat").write_text(f"{pid} ({comm}) " + " ".join(rest) + "\n", encoding="utf-8")
+    if argv is not None:
+        (pdir / "cmdline").write_bytes(b"\x00".join(a.encode("utf-8") for a in argv) + b"\x00")
+
+
+@pytest.mark.parametrize("name,ci,want", [
+    ("agy", False, True),
+    ("/usr/local/bin/agy", False, True),
+    ("agy.exe", False, True),
+    (r"C:\Apps\AGY.EXE", True, True),
+    ("AGY", False, False),
+    ("agy.12345.old", False, True),
+    ("agy.99.old.exe", False, True),
+    ("AGY.99.OLD.EXE", True, True),
+    ("agy_trinity.py", False, False),
+    ("agy_statusline.sh", False, False),
+    ("agy-helper", False, False),
+    ("python3", False, False),
+    ("", False, False),
+])
+def test_is_agy_binary_name(name, ci, want):
+    assert hook_state._is_agy_binary_name(name, case_insensitive=ci) is want
+
+
+@pytest.mark.parametrize("argv,want", [
+    (["agy"], False),
+    (["agy", "--dangerously-skip-permissions"], False),
+    (["agy", "--resume", "conv-123"], False),
+    (["agy", "-p", "hello"], True),
+    (["agy", "-p=hello"], True),
+    (["agy", "--print", "hello"], True),
+    (["agy", "--print=hello"], True),
+    (["agy", "--prompt", "hello"], True),
+    (["agy", "--prompt=hello"], True),
+    (["agy", "--model", "claude-opus-5-5-high", "-p=hi"], True),
+    (["agy", "acp"], True),
+    (["agy", "server"], True),
+    (["agy", "update"], True),
+    (["agy", "--hub"], True),
+    (["agy", "help"], True),
+    (["agy", "mic-serve"], True),
+])
+def test_is_noninteractive_agy_argv(argv, want):
+    assert hook_state._is_noninteractive_agy_argv(argv) is want
+
+
+def test_find_agy_ancestor_linux_interactive_headless_nearest_and_renamed(tmp_path):
+    proc = tmp_path / "proc"
+    # Interactive tab: 100 (bash) -> 200 (agy) -> 300 (sh) -> 400 (python3)
+    _write_fake_proc(proc, 100, 1, "bash", "1000", ["bash"])
+    _write_fake_proc(proc, 200, 100, "agy", "55555", ["agy", "--dangerously-skip-permissions"])
+    _write_fake_proc(proc, 300, 200, "sh", "55600", ["sh", "-c", "hook"])
+    _write_fake_proc(proc, 400, 300, "python3", "55601", ["python3", "agy_trinity.py"])
+    assert hook_state._find_agy_ancestor_linux(400, proc_root=str(proc)) == (200, "55555")
+
+    # Headless `agy -p` spawned inside the interactive tab MUST return None (never walk past to 200!)
+    _write_fake_proc(proc, 500, 300, "agy", "66666", ["agy", "--mode", "plan", "-p=hi"])
+    _write_fake_proc(proc, 501, 500, "python3", "66667", ["python3", "hook.py"])
+    assert hook_state._find_agy_ancestor_linux(501, proc_root=str(proc)) is None
+
+    # Auto-update renamed binary > 15 chars (comm truncated by kernel, argv[0] full)
+    _write_fake_proc(
+        proc, 600, 100, "agy.1735512345.", "77777",
+        ["/home/u/.local/bin/agy.1735512345.old", "--resume", "c1"],
+    )
+    _write_fake_proc(proc, 601, 600, "python3", "77778", ["python3", "hook.py"])
+    assert hook_state._find_agy_ancestor_linux(601, proc_root=str(proc)) == (600, "77777")
+
+    # Helper scripts named agy_* never match
+    _write_fake_proc(proc, 700, 100, "agy_statusline.", "88888", ["bash", "agy_statusline.sh"])
+    _write_fake_proc(proc, 701, 700, "python3", "88889", ["python3", "-c", "..."])
+    assert hook_state._find_agy_ancestor_linux(701, proc_root=str(proc)) is None
+
+    # Process comm containing spaces and parentheses parses cleanly
+    _write_fake_proc(proc, 800, 200, "weird (sub) sh", "99990", ["weird (sub) sh"])
+    _write_fake_proc(proc, 801, 800, "python3", "99991", ["python3"])
+    assert hook_state._find_agy_ancestor_linux(801, proc_root=str(proc)) == (200, "55555")
+
+    # Cycle guard terminates cleanly
+    _write_fake_proc(proc, 900, 901, "sh", "10", ["sh"])
+    _write_fake_proc(proc, 901, 900, "sh", "11", ["sh"])
+    assert hook_state._find_agy_ancestor_linux(900, proc_root=str(proc)) is None
+
+
+def test_walk_windows_proc_map_cases():
+    proc_map = {
+        4: (0, "System"),
+        100: (4, "wt.exe"),
+        200: (100, "AGY.EXE"),
+        300: (200, "cmd.exe"),
+        400: (300, "python.exe"),
+        500: (200, "agy.123.old.exe"),
+        501: (500, "python.exe"),
+        600: (100, "agy_trinity.py"),
+        601: (600, "python.exe"),
+        700: (701, "cmd.exe"),
+        701: (700, "cmd.exe"),
+    }
+    times = {200: 133799123456789012, 500: 133799999999999999}
+    assert hook_state._walk_windows_proc_map(400, proc_map, times.get) == (200, "133799123456789012")
+    assert hook_state._walk_windows_proc_map(501, proc_map, times.get) == (500, "133799999999999999")
+    assert hook_state._walk_windows_proc_map(601, proc_map, times.get) is None
+    assert hook_state._walk_windows_proc_map(700, proc_map, times.get) is None
+    # Missing creation time fails open to None
+    assert hook_state._walk_windows_proc_map(400, proc_map, lambda _pid: None) is None
+
+
+def test_agy_tab_key_suppression_and_runtime_exclusion(monkeypatch):
+    monkeypatch.setattr(hook_state, "_find_agy_ancestor", lambda: (4242, "987654"))
+    assert hook_state.agy_tab_suppressed() is False
+    assert hook_state.agy_tab_key() == "agy-4242-987654"
+
+    monkeypatch.setenv("SIMPLEX_AGY_NO_TAB", "1")
+    assert hook_state.agy_tab_suppressed() is True
+    assert hook_state.agy_tab_key() is None
+    monkeypatch.delenv("SIMPLEX_AGY_NO_TAB")
+
+    for var, val in (("CLAUDE_PID", "1234"), ("CLAUDE_CODE_SESSION_ID", "cc-1"), ("HERMES_SESSION_ID", "h-1")):
+        monkeypatch.setenv(var, val)
+        assert hook_state.agy_tab_key() is None
+        monkeypatch.delenv(var)
+
+
+def test_agy_tab_round_trip_malformed_and_pruning(hooks_db, tmp_path, monkeypatch):
+    # Read-only before DB exists: returns none and never creates hooks.db
+    assert hooks_db.read_agy_tab("agy-10-20") == ("none", "")
+    assert not hooks_db.DB_PATH.exists()
+
+    # Empty key/sid refused
+    assert hooks_db.set_agy_tab("", "conv-1") is False
+    assert hooks_db.set_agy_tab("agy-10-20", "") is False
+    assert not hooks_db.DB_PATH.exists()
+
+    # Round-trip & overwrite (with extra metadata allowed)
+    assert hooks_db.set_agy_tab("agy-10-20", "conv/1") is True
+    assert hooks_db.read_agy_tab("agy-10-20") == ("ok", "conv_1")
+    state = hooks_db.get_state(hooks_db.AGY_TAB_HOOK, "agy-10-20")
+    assert state["last_root"] == "conv_1" and "updated_at" in state
+    assert hooks_db.set_agy_tab("agy-10-20", "conv-2") is True
+    assert hooks_db.read_agy_tab("agy-10-20") == ("ok", "conv-2")
+
+    # Malformed rows return unreadable
+    conn = hooks_db.get_connection()
+    for key, raw in (
+        ("agy-bad-1", "{not json"),
+        ("agy-bad-2", "[1]"),
+        ("agy-bad-3", "{}"),
+        ("agy-bad-4", '{"last_root": 123}'),
+        ("agy-bad-5", '{"last_root": "   "}'),
+    ):
+        conn.execute(
+            "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state) VALUES (?, ?, ?)",
+            (key, hooks_db.AGY_TAB_HOOK, raw),
+        )
+    # Age-based pruning: old agy_tab row (>14d) pruned on next write; old non-agy_tab row kept
+    conn.execute(
+        "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state, updated_at) "
+        "VALUES ('agy-old', ?, ?, datetime('now', '-20 days'))",
+        (hooks_db.AGY_TAB_HOOK, '{"last_root": "stale-conv"}'),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO hook_session_state (session_id, hook, state, updated_at) "
+        "VALUES ('keep-me', 'agy_project', '{\"project\": \"alpha\", \"by\": \"use\"}', datetime('now', '-20 days'))",
+    )
+    conn.commit()
+    conn.close()
+
+    for key in ("agy-bad-1", "agy-bad-2", "agy-bad-3", "agy-bad-4", "agy-bad-5"):
+        assert hooks_db.read_agy_tab(key) == ("unreadable", "")
+    assert hooks_db.read_agy_tab("agy-old") == ("ok", "stale-conv")
+
+    # Next write prunes agy-old while preserving fresh agy-10-20 and non-agy_tab keep-me
+    assert hooks_db.set_agy_tab("agy-fresh", "conv-3") is True
+    assert hooks_db.read_agy_tab("agy-old") == ("none", "")
+    assert hooks_db.read_agy_tab("agy-10-20") == ("ok", "conv-2")
+    assert hooks_db.read_agy_tab("agy-fresh") == ("ok", "conv-3")
+    assert hooks_db.read_agy_project("keep-me") == ("ok", "alpha")
+
+    # Corrupt DB fails open
+    bad = tmp_path / "bad-tab.db"
+    bad.write_bytes(b"corrupt" * 50)
+    monkeypatch.setattr(hooks_db, "DB_PATH", bad)
+    assert hooks_db.read_agy_tab("agy-fresh") == ("unreadable", "")
+    assert hooks_db.set_agy_tab("agy-fresh", "conv-4") is False
