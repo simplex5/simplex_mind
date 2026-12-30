@@ -108,7 +108,7 @@ can be added any time.
 
 **Antigravity CLI, Claude Code, and Hermes Agent: nothing extra to do.** Ingestion runs
 automatically after every response or session end (via `.agents/hooks.json`, `.claude/settings.json`,
-or `~/.hermes/config.yaml`), capturing Antigravity CLI, Claude Code, and Hermes `state.db`
+or `~/.hermes/config.yaml`), capturing Antigravity 2.0/CLI/IDE, Claude Code, and Hermes `state.db`
 transcripts.
 
 **Other CLIs (Codex, Cursor, Windsurf): the scheduled job is required** — they have no hook system,
@@ -177,7 +177,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   listed but refused, and a branch-mode session uses none. `simplex project use --clear` clears the setting only; it, or
   `simplex project use <other>`, is all leaving a project needs. `simplex project clean <name>` (or `--all`) removes
   generated files, only right before a `git checkout` of a brain branch and on your word; it refuses while a session
-  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. Outside Claude Code and Hermes, the CLI tools follow a project switch immediately (start a fresh session to pick up the new project's digest, ref file, and generated agents/skills). In Claude Code, a tab keeps its project across `/clear` (run `! simplex project use <name>` inside it, then `/clear`). In Hermes, each session keeps its own project; tell Hermes to run `simplex project use <name>` (or `--clear`) in its own terminal to switch just that session right away. In branch mode, `git checkout <branch>` switches projects as before; the way back to
+  of that project was active in the last 24 hours unless `--user-confirmed "<your words>"` is passed. Inside Antigravity CLI and Hermes, each session keeps its own project in `database/hooks.db` (`agy_project` / `hermes_project`): running `simplex project use <name>` (or `--clear`) switches only that session right away without touching `database/config.json` or other tabs, and Antigravity tabs persist their active project across `/clear` and `/resume` (`agy_tab`). In Claude Code, a tab keeps its project across `/clear` (run `! simplex project use <name>` inside it, then `/clear`). Hookless CLIs follow `database/config.json` immediately on a fresh session. In branch mode, `git checkout <branch>` switches projects as before; the way back to
   it is `simplex project use --clear`, then on your word `simplex project clean --all`, then `git checkout <branch>`.
   `simplex project list` shows the setting and the registered projects with the active one
   starred. On `master` or `develop` with no setting, no project is active; a freshly
@@ -190,9 +190,11 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   (The JSON queues under `database/memory/` — the distiller and sweep queues — are not
   included; copy them by hand if you want them.)
 - **Every task runs in one of four modes.** Quick is the default: the agent builds it, you try
-  it, and your word in chat closes the ticket. Start a message with `careful:`, `debug:` or
-  `talk:` (the word, then a colon) to change it; the footer of every reply names the mode in
-  use. `AGENTS.md` (and `CLAUDE.md`), section Modes, has the rules.
+  it, and your word in chat closes the ticket (if the same test/lint/build check fails 3 times in a
+  row in one turn, `quick_loop_guard` pauses code edits and asks how you want to proceed). Start a
+  message with `careful:`, `debug:` or `talk:` (the word, then a colon) to change mode; the footer
+  of every reply names the mode in use and the active `project:`. `AGENTS.md` (and `CLAUDE.md`),
+  section Modes, has the rules.
 - **In careful mode, when the agent changes something you use** (a command, the digest, a report), it hands
   you a checklist under `testing/<date>/` with `[ ]` boxes, exact commands and expected
   output. The agent runs the steps it can first; you do the rest, mark the boxes, paste what you saw, and send it back as
@@ -204,7 +206,7 @@ venv — activate the venv and re-run `pip install -r requirements.txt`.
   checklist runner shows the marks the agent's pass left and lets you mark your own steps there
   instead of in the file (it writes the `<name>_reviewed.md` copy). `bootstrap.sh` does not
   install it; [dashboard/README.md](dashboard/README.md) has the steps.
-- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (under `.agents/agents/`, `.claude/agents/`, or `.hermes/agents/`; built-in `Explore` and `Plan` are allowed), and briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done.
+- **When the agent hands work to subagents**, a guard hook refuses agent types that have no definition file (under `.agents/agents/`, `.claude/agents/`, or `.hermes/agents/`; built-in `Explore`, `Plan`, `browser`, and `image-generator` are allowed) and enforces model pinning (exact `Model` matching from `.agents/model_map.json` on Antigravity CLI). Briefs, reports and review diffs go to `<repo>/.work/<TICKET-ID>/` in the repository the ticket belongs to, a folder git ignores; delete a ticket's folder when its work is done.
 - **`simplex` needs the venv active** in every new terminal: `source venv/Scripts/activate`
   (Git Bash on Windows) or `source venv/bin/activate` (Linux/macOS); the prompt then starts
   with `(venv)`. Otherwise call it by path: `venv/bin/simplex doctor` (Linux/macOS) or

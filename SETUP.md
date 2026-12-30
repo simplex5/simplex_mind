@@ -162,14 +162,19 @@ instead of `scripts/setup_cron.sh`.
 `scripts/hermes_setup.py --apply` (Hermes Agent) wire the same brain rules in sessions started in
 this repo, on every platform:
 
-- **Antigravity CLI (`.agents/`).** `.agents/hooks.json` runs all 14 brain hooks across
-  `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and `Stop` via
-  `src/utils/agent_skills/antigravity_hooks.py` (cross-platform `cmd /c` on Windows, `sh -c` on
-  macOS/Linux). `.agents/skills.json` exposes `.claude/skills/` directly with zero duplication.
+- **Antigravity CLI (`.agents/`).** `.agents/hooks.json` runs all 15 brain hooks (including
+  `quick_loop_guard.py`) across `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, and
+  `Stop` via `src/utils/agent_skills/antigravity_hooks.py` (cross-platform `cmd /c` on Windows,
+  `sh -c` on macOS/Linux). Root `SessionStart` injects project ref files `<= 46,080` UTF-8 bytes
+  inline as Step 1 of a 2-step `injectSteps` payload for prefix caching, and `agy_tab` in
+  `database/hooks.db` persists each tab's active project across `/clear` and `/resume`.
+  `.agents/skills.json` exposes `.claude/skills/` directly with zero duplication.
   `simplex agents sync` generates `.agents/agents/*.md` from `.claude/agents/*.md` +
-  `.agents/model_map.json` (with local per-machine overrides in gitignored
+  `.agents/model_map.json` (pinning exact display models via `[Antigravity Model: <name>]` enforced
+  on `invoke_subagent`, with local per-machine overrides in gitignored
   `.agents/model_map.local.json`) and generates `.agents/rules/agents-overflow-*.md` (<24,000 B) so
-  `AGENTS.md` is never silently truncated.
+  `AGENTS.md` is never silently truncated. `.agents/custom/trinity.md` + `simplex trinity` provide
+  an optional Antigravity-only read-only sparring partner on `Claude Opus 5.5 (High)`.
 - **Hermes Agent (optional, `.hermes/` + `~/.hermes/`).** `scripts/bootstrap.sh` runs
   `scripts/hermes_setup.py --apply` automatically when started inside Hermes (`HERMES_SESSION_ID`)
   or with `--hermes` (`--no-hermes` skips it); on an already-initialized checkout, run
@@ -184,10 +189,11 @@ this repo, on every platform:
   copies. `simplex doctor` reports `hermes: not wired (optional)` until you run `--apply`. See
   [docs/hermes-setup.md](docs/hermes-setup.md) and [docs/HERMES-GAPS.md](docs/HERMES-GAPS.md).
 - **Agent guard.** A PreToolUse hook (`agent_guard.py`, or `hermes_bridge/delegate_adapter.py` on
-  Hermes) refuses a subagent launch that sets its own model or effort, and a launch of an agent
-  type that has no definition file (`Explore` and `Plan` excepted on Claude Code/Antigravity;
-  definition files live under `.agents/agents/`, `.claude/agents/`, and `.hermes/agents/`). The
-  refusal reads
+  Hermes) refuses a subagent launch that breaks model/effort pinning (on Antigravity CLI,
+  `antigravity_hooks.py` enforces exact `[Antigravity Model: <name>]` matching on `invoke_subagent`),
+  and a launch of an agent type that has no definition file (`Explore`, `Plan`, `claude-code-guide`,
+  `browser`, and `image-generator` excepted; definition files live under `.agents/agents/`,
+  `.claude/agents/`, and `.hermes/agents/`). The refusal reads
   `[agent-guard: refused launch of '<type>': no-definition-file]`: use a type the refusal
   lists, or add a definition file for it.
   A launch that names a report file blocked for subagents (a `.md` name starting with `report`,
@@ -197,8 +203,9 @@ this repo, on every platform:
   `venv/bin/simplex agents --refused` shows what was refused. Once several projects are
   generated (`simplex project use`), every session lists each project's `<project>--<name>`
   agents and skills, and the guard refuses another project's: switch to that project
-  (`simplex project use <project>`, then start a fresh session; or in Claude Code,
-  `! simplex project use <project>` then `/clear`) to use it.
+  (`simplex project use <project>` switches live inside Antigravity CLI or Hermes; in Claude Code,
+  run `! simplex project use <project>` then `/clear`; on hookless CLIs, start a fresh session) to
+  use it.
 - **Scratch folder.** Delegated work keeps its papers (briefs, reports, review diffs) in
   `<repo>/.work/<TICKET-ID>/`, inside the repository the ticket belongs to; `.work/` is in
   `.gitignore`, and a project needs the same line before its first folder is made (the tool
@@ -290,7 +297,9 @@ Systems the project ships go in its `simplex-systems.md`, which the digest reads
 **A computer that already has memories in the combined file** (before SIMP-D1-180): run `simplex memory split` once to see the plan, then `simplex memory split --apply`; run `simplex memory split` before pulling a commit_db project on that computer. When that project's store has already arrived through a pull, the split merges this computer's memories of that project into it (the table says `merged`). A project with `commit_db: true`: after cloning it, run `simplex project db setup <name> --apply` on this computer.
 
 **Step 7 — Fill in the ref file** (`<project>/AGENTS.md.ref`, or the name `--ref-file` / auto-detected legacy
-`CLAUDE.md.ref` gave; step 3 wrote a template; `ref_file` names it).
+`CLAUDE.md.ref` gave; step 3 wrote a template; `ref_file` names it). Keep it within **46,080 bytes
+and 800 lines** (checked by `simplex doctor`'s `ref file sizes` so every runtime reads or injects it
+whole in one pass; move large trees or inventories into `docs/code-map.md` and link them).
 
 > **Write it agent-agnostic.** `ref_file` is a single key, so this one file is read by *every*
 > agent: Antigravity CLI, Codex, Cursor, Windsurf, Hermes, Claude Code. The name is conventional,
@@ -319,11 +328,11 @@ file's `- Pushing:` line, which step 3 wrote as `- Pushing: the user's` (you pus
 that session) and `- Pushing: never (<reason>)` (nobody pushes it). The push guard denies an agent's push the line
 does not allow, and every force-push, delete, `--all` and push to a remote other than `origin`.
 
-**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`, then start a fresh session
-(outside Claude Code and Hermes, the CLI tools follow the switch at once; in Claude Code, run
-`! venv/bin/simplex project use my-project` inside an open tab then `/clear`; inside Hermes, ask
-Hermes to run `venv/bin/simplex project use my-project` in its own terminal to switch just that
-session).
+**Step 10 — Switch it on:** `venv/bin/simplex project use my-project`. Inside Antigravity CLI or
+Hermes, running that command switches only that session right away without `/clear` or touching
+`database/config.json` (Antigravity tabs keep their project across `/clear` and `/resume`). In
+Claude Code, run `! venv/bin/simplex project use my-project` inside an open tab then `/clear`. On
+hookless CLIs, start a fresh session.
 
 **Step 11 — Verify:** `venv/bin/python src/utils/agent_skills/doctor.py` → `RESULT: HEALTHY` (warnings allowed); the
 new session's digest shows `Project: my-project` and `[ref-file: … injected — N lines]`.

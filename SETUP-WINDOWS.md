@@ -103,7 +103,7 @@ used on another machine with
 
 For overall health, `simplex doctor` is the one-shot check; the installer runs it as its last
 step. Its first line reads `simplex_mind doctor — N checks` (N grows with the memory stores): read-only
-subsystem checks (databases, each memory store, transcript ingest discovery and freshness, hooks including `agy hooks`, venv drift, git identity, the active project and what was generated for it, the `gh` login `simplex ci` needs, the weekly
+subsystem checks (databases, each memory store, ref-file sizes, transcript ingest discovery and freshness, hooks including `agy hooks` and `agy tab anchor`, repo consistency and `file_index.db`, venv drift, git identity, the active project and what was generated for it, the `gh` login `simplex ci` needs, the weekly
 memory-sweep state, statusline copies including `agy statusline`, the memory tree, project repos with unpushed commits, master free of the develop-only `testing/` tree) with a
 one-line fix per failure, exit 1 when
 degraded. Expect `RESULT: HEALTHY` or `RESULT: HEALTHY with N warning(s)` (exit 0). A fresh
@@ -116,8 +116,8 @@ verbatim — see [PRIVACY.md](PRIVACY.md) for what is collected and how to remov
 
 ### Transcript ingest
 
-`conversation_ingest.py` discovers transcripts from **Antigravity CLI**
-(`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` /
+`conversation_ingest.py` discovers transcripts from **Antigravity 2.0, CLI, and IDE**
+(`~/.gemini/antigravity{,-cli,-ide}/brain/<id>/.system_generated/logs/transcript_full.jsonl` /
 `transcript.jsonl`, plus titles from `annotations/<id>.pbtxt`), **Claude Code**
 (`~/.claude/projects/`, matched by reading the `cwd` field inside each file rather than guessing
 Windows path encoding), and **Hermes Agent** (`%LOCALAPPDATA%\hermes\state.db` or
@@ -130,7 +130,7 @@ Windows path encoding), and **Hermes Agent** (`%LOCALAPPDATA%\hermes\state.db` o
    ```
 3. Confirm it reports at least 1 file processed and 1 session. Zero everything
    means discovery found no matching transcript folder: check that
-   `~/.gemini/antigravity-cli/brain/` (or `~/.claude/projects/`) contains session transcripts for
+   `~/.gemini/antigravity{,-cli,-ide}/brain/` (or `~/.claude/projects/`) contains session transcripts for
    this repo, then open a ticket.
 
 After updating a checkout from before 2026-10-13, run `venv/Scripts/python.exe src/utils/agent_skills/conversation/conversation_ingest.py --force` once (or `simplex history ingest --force` with the venv active): the stored token figures of transcripts still on disk become exact, and `simplex cost` stops refusing. It re-reads every transcript on disk, so sessions removed with `simplex history purge` come back unless their upstream transcript files were deleted.

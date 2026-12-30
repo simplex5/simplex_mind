@@ -53,12 +53,21 @@ Words used here:
    that runs in the session: the relay, the brain's own hooks (ticket gate, memory recall, protocol gate,
    evidence capture, the digest) and the brain tools the agent runs through the shell. The resolver
    (`project_resolver.py`) answers in this order:
-   0. **a Hermes session's own record** (SIMP-D1-260), when the process is a Hermes session
-      (`HERMES_SESSION_ID` set and neither `CLAUDE_PID` nor `CLAUDE_CODE_SESSION_ID`) or the pinned session
-      has a `hermes_project` row in hooks.db: the record's project (a delegated child's `follow` row: its
-      parent's), else, with no record, the session's stamp; the steps below are not consulted. A Hermes
-      session starts with no project, and `simplex project use <name>` / `--clear` run inside it rewrites
-      only its record, at once (refused in a delegated child); the shared setting is never written there;
+   0. **a Hermes or Antigravity CLI session's own record** (`SIMP-D1-260`, `SIMP-D1-341`, `SIMP-D1-348`):
+      - **Step 0a (Hermes):** when the process is a Hermes session (`HERMES_SESSION_ID` set and neither
+        `CLAUDE_PID` nor `CLAUDE_CODE_SESSION_ID`) or the pinned session has a `hermes_project` row in
+        `hooks.db`, return the record's project (a delegated child's `follow` row: its parent's), else
+        the session's stamp; steps 1–4 are not consulted.
+      - **Step 0b (Antigravity CLI):** when the process is an Antigravity CLI session
+        (`ANTIGRAVITY_CONVERSATION_ID` set) or the pinned session has an `agy_project` row in `hooks.db`,
+        return the record's project (delegated subagents follow `follow` rows /
+        `ANTIGRAVITY_ROOT_CONVERSATION_ID` up to 5 hops and cannot switch), else the session's stamp;
+        steps 1–4 are not consulted. An Antigravity tab also persists its active project across `/clear`
+        and `/resume` via a dedicated `agy_tab` pointer row in `hooks.db` (keyed on the interactive `agy`
+        ancestor process, synced on root `SessionStart` and root `PreInvocation` turn 0).
+      - Both fresh Hermes sessions and fresh Antigravity tabs start with no project, and
+        `simplex project use <name>` / `--clear` run inside either switches only that session live
+        without writing `database/config.json`;
    1. **the session's stamp**, when the caller knows its session id: the project recorded in hooks.db by the
       SessionStart stamp. Hooks know their session id (it is in every hook's input), so they pass it;
    2. `SIMPLEX_PROJECT`, exported into the agent's shell at session start, for shell-run brain tools, which do

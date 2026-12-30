@@ -17,7 +17,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 ├── PRIVACY.md                         ← what is stored, where, how to remove it
 ├── projects.yaml                      ← project names → paths (local, git-ignored; rule 120)
 ├── pyproject.toml                     ← the `simplex` entry point, pytest and ruff config
-├── docs/                              ← rules/ (these rule files), project-layer-spec.md, hermes-setup.md, HERMES-GAPS.md
+├── docs/                              ← rules/ (these rule files), repo_consistency.yaml, project-layer-spec.md, hermes-setup.md, HERMES-GAPS.md
 ├── logs/                              ← job journals: conversation_ingest.log, memory_sweep.log (git-ignored; not the memory logs)
 ├── .github/workflows/ci.yml           ← cloud CI, manual button only (it costs); the CI that runs is `simplex ci`
 ├── .agents/
@@ -25,6 +25,7 @@ simplex_mind/                          ← the brain repo; agents are launched h
 │   ├── skills.json                    ← Antigravity CLI skill discovery (points entries at `.claude/skills/`)
 │   ├── rules/agents-overflow-*.md     ← generated continuation chunks of `AGENTS.md` (<24,000 B each; `simplex agents sync`)
 │   ├── model_map.json                 ← Antigravity CLI exact-model/tier and tool map for `.agents/agents/` (`simplex agents sync`; optional git-ignored `model_map.local.json` for local `<project>--` overrides)
+│   ├── custom/trinity.md              ← Antigravity-only read-only sparring partner instructions (`simplex trinity` / `agy_trinity.py`, `Claude Opus 5.5 (High)`)
 │   └── agents/                        ← generated Antigravity CLI subagent definitions (`subagent: true`, `mainAgent: false`, native tools; exact-pinned roles omit `model:` and embed `[Antigravity Model: <name>]` in `description`, enforced by `antigravity_hooks.py`, while legacy tier roles keep `model:`); `<project>--<name>.md` emitted by `simplex project use` (git-ignored)
 ├── .claude/
 │   ├── settings.json                  ← hook registrations (every "hook" below; the project relay on six events, idle until a project with a manifest is on); reads and edits under ~/projects/**/.work allowed
@@ -79,9 +80,12 @@ simplex_mind/                          ← the brain repo; agents are launched h
     ├── pip_guard.py                   ← PreToolUse hook: no installs into the brain's venv, no --user or system-Python installs
     ├── rm_guard.py                    ← PreToolUse (+ PermissionRequest in Claude Code) hook: denies destructive deletes without confirmation (a wildcard after a variable, the working folder or above, a subshell)
     ├── private_data_guard.py          ← PreToolUse hook: no read, search, edit or shell call that names a project's private folder
+    ├── quick_loop_guard.py            ← PreToolUse hook: Quick-mode same-check circuit breaker (blocks code edits/checks after 3 consecutive failures of the same check in one turn; `quick_failure_threshold`)
     ├── agent_guard.py                 ← PreToolUse hook: agent launches (own model or effort, no definition file, wrong size, another project's agents, blocked report paths); logs launches; keeps report-only agents' writes in .work/
-    ├── antigravity_hooks.py           ← Antigravity CLI lifecycle adapter invoked by `.agents/hooks.json` (translates camelCase payloads and native tool names into the 14 hook scripts)
+    ├── antigravity_hooks.py           ← Antigravity CLI lifecycle adapter invoked by `.agents/hooks.json` (translates camelCase payloads and native tool names into the 15 hook scripts)
     ├── antigravity_agents.py          ← `simplex agents sync [--check]`: generates `.agents/agents/*.md`, `.agents/rules/agents-overflow*.md`, and (via `hermes_agents.py`) `.hermes/agents/*.md` from `.claude/agents/*.md`, `model_map.json`, and `AGENTS.md`
+    ├── agy_trinity.py                 ← Antigravity-only `simplex trinity` runner (`ask` / `conclude`) driving headless `agy --model claude-opus-5-5-high --mode plan` with `.agents/custom/trinity.md`
+    ├── headless_llm.py                ← configurable headless CLI backend (`claude`, `agy`, `hermes`, `codex`) for manual spending tools (`distill`, `bench`, `memory eval judge`, `files summarize`)
     ├── hermes_agents.py               ← Hermes Agent role generator/sync (`simplex agents sync` / `scripts/hermes_roles.py`); called by `project_relay/generator.py` on `simplex project use`
     ├── hermes_bridge/                 ← Hermes Agent hook adapters, `wiring.py`, `doctor_checks.py`, `sweep_roots.py`, `delegation/` plugin, and `tui_widgets/simplex.mjs` widget (installed via `scripts/hermes_setup.py --apply`)
     └── rule_guard.py                  ← PreToolUse hook: a covered call waits until its rule file was read whole since the latest SessionStart (triggers in its RULES table)

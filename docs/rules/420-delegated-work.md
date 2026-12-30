@@ -45,9 +45,15 @@ tickets.db and memory.db are the only record, each line written when it happens,
   another mechanical headless check may run at high effort on a fast model.
 - Mechanical work, record-keeping and document edits go to the `scribe`.
 - An agent whose tools hold Write without Edit (a reviewer, and most project seats) can write files only
-  under `.work/`: the agent guard refuses a Write-tool call anywhere else. A seat that must leave a record
-  elsewhere drafts it under `.work/` and places it with a command of its project that checks it.
-  A brief that asks such an agent for a file outside `.work/` names that command.
+  under `.work/`: the agent guard refuses a Write-tool call anywhere else (on Hermes,
+  `hermes_bridge/write_boundary_adapter.py` enforces the same `.work/`-only `write_file`/`patch`
+  boundary). A seat that must leave a record elsewhere drafts it under `.work/` and places it with a
+  command of its project that checks it. A brief that asks such an agent for a file outside `.work/`
+  names that command.
+- **Antigravity-only `trinity` sparring partner (`simplex trinity`, `.agents/custom/trinity.md`):**
+  runs read-only (`--mode plan`) on `Claude Opus 5.5 (High)` via `agy_trinity.py`, launched only when
+  the user asks for `trinity` by name (directly or in a multi-turn `neo` <-> `trinity` discussion
+  saved under `<repo>/.work/<ID>/discussions/`). Never placed in `.claude/agents/` or `.hermes/agents/`.
 - Before any brief, give the ticket its size with `ticket_update.py --size S|M|L` and a one-line reason.
   The size picks the agent variant, and the variant carries the model. The agent guard refuses a sized
   agent whose ticket has no size, a size its variant does not serve, or no ticket named.
